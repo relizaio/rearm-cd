@@ -119,7 +119,7 @@ To enable dry run mode, set the `DRY_RUN` environment variable to `true`:
 DRY_RUN=true
 ```
 
-In this mode, ReARM CD will log all mutating helm and kubectl commands (install, upgrade, uninstall, delete, create namespace) but will not execute them. Read-only operations such as chart downloads, value merging, and metadata streaming will continue to run normally.
+In this mode, ReARM CD will log all mutating helm and kubectl commands (install, upgrade, uninstall, delete, create namespace) but will not execute them. Read-only operations such as chart downloads, value merging, and metadata streaming will continue to run normally. Each logged line shows the program and its argument list, one argument after another; an argument that holds a blank, a quote or a control character is shown in double quotes.
 
 ## Debug Logging
 
@@ -152,3 +152,5 @@ The backup process:
 1. Creates a tar.gz archive of the workspace directory
 2. Encrypts it using `openssl enc -aes-256-cbc -a -pbkdf2 -iter 600000 -salt`
 3. Uploads the encrypted file to the specified S3 bucket
+
+The password is handed to `openssl` exactly as `ENCRYPTION_PASSWORD` holds it. Versions of ReARM CD that ran `openssl` through a shell let the shell read a `$`, a backquote, a backslash or a double quote in the password first, so an archive made by such a version with such a password opens with what the shell made of it, not with the password as written.

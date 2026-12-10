@@ -16,18 +16,14 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN 
 package cli
 
 import (
-	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"text/template"
 	"time"
 
@@ -37,9 +33,6 @@ import (
 )
 
 const (
-	ShellToUse   = "sh"
-	KubesealApp  = "tools/kubeseal"
-	RearmCliApp  = "tools/rearm"
 	HelmMimeType = "application/vnd.cncf.helm.config.v1+json"
 )
 
@@ -148,29 +141,10 @@ func init() {
 	}
 }
 
-// shellTimeout caps how long any shelled-out command (rearm CLI, helm,
-// kubectl, kubeseal, tar, ...) may run. Without a cap, a single network
-// call that never returns — e.g. `rearm devops exportinst` against a hub
-// connection that stalls without a TCP reset — blocks the controller's
-// single-threaded reconcile loop indefinitely: no syncs, no logs, while
-// the pod stays Ready, so Kubernetes never restarts it. Observed in the
-// field as multi-hour silent reconciliation gaps.
-// Override with REARM_CD_SHELL_TIMEOUT_SECONDS; default 10 minutes (long
-// enough for slow helm upgrades and workspace backups).
-func shellTimeout() time.Duration {
-	if v := os.Getenv("REARM_CD_SHELL_TIMEOUT_SECONDS"); v != "" {
-		if secs, err := strconv.Atoi(v); err == nil && secs > 0 {
-			return time.Duration(secs) * time.Second
-		}
-		sugar.Warn("Invalid REARM_CD_SHELL_TIMEOUT_SECONDS value, using default: ", v)
-	}
-	return 10 * time.Minute
-}
-
-// HelmForceConflictsFlag returns the server-side apply flags (with a trailing
-// space) when HELM_FORCE_CONFLICTS is enabled, else an empty string. Kept as a
-// helper so every helm upgrade site opts in the same way rather than each
-// growing its own conditional.
+// helmForceConflictsArgs returns the server-side apply flags when
+// HELM_FORCE_CONFLICTS is enabled, else none. Kept as a helper so every helm
+// upgrade site opts in the same way rather than each growing its own
+// conditional.
 //
 // --force-conflicts only means something under server-side apply, and helm 4
 // refuses it otherwise ("forceConflicts enabled when serverSideApply
@@ -179,55 +153,11 @@ func shellTimeout() time.Duration {
 // (installed by helm 3, or with --server-side=false) would fail every
 // reconcile. --server-side=true moves such a release to server-side apply on
 // the first forced upgrade; later upgrades stay server-side under "auto".
-func HelmForceConflictsFlag() string {
+func helmForceConflictsArgs() []word {
 	if ForceConflicts {
-		return "--server-side=true --force-conflicts "
+		return []word{"--server-side=true", "--force-conflicts"}
 	}
-	return ""
-}
-
-func shellout(command string) (string, string, error) {
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	timeout := shellTimeout()
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, ShellToUse, "-c", command)
-	cmd.Dir = "/app" // Set working directory to /app where tools are located
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	// Run the command in its own process group and, on timeout, kill the
-	// whole group: helm / kubectl / rearm grandchildren of the shell would
-	// otherwise survive the shell's death and keep the inherited
-	// stdout/stderr pipes open, which would keep cmd.Run blocked.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
-	// Belt and suspenders: if anything in the group still survives the
-	// kill, stop waiting on the pipes shortly after.
-	cmd.WaitDelay = 10 * time.Second
-	err := cmd.Run()
-	if ctx.Err() == context.DeadlineExceeded {
-		// Do not echo the full command line — some commands carry
-		// credentials (e.g. helm registry login --password ...).
-		bin, _, _ := strings.Cut(command, " ")
-		err = fmt.Errorf("shellout timed out after %s running %s — killed process group", timeout, bin)
-	}
-
-	if err != nil {
-		sugar.Error("stdout: ", stdout.String(), "stderr: ", stderr.String(), "error: ", err.Error())
-	}
-
-	return stdout.String(), stderr.String(), err
-}
-
-func dryRunShellout(command string) (string, string, error) {
-	if DryRun {
-		sugar.Info("DRY_RUN: would execute: ", command)
-		return "", "", nil
-	}
-	return shellout(command)
+	return nil
 }
 
 func SetSealedCertificateOnTheHub(cert string) {
@@ -245,7 +175,7 @@ func SetSealedCertificateOnTheHub(cert string) {
 
 	if doSet {
 		sugar.Info("Setting Bitnami Sealed Certificate on ReARM")
-		_, _, err := shellout(RearmCliApp + " devops setsecretcert --cert " + cert)
+		_, err := run(newCommand(RearmCliApp, "devops", "setsecretcert").opt("--cert", cert).build())
 		if err == nil {
 			err := os.RemoveAll(certPath)
 			if err != nil {
@@ -266,8 +196,8 @@ func SetSealedCertificateOnTheHub(cert string) {
 }
 
 func GetInstanceCycloneDX() (string, error) {
-	instManifest, _, err := shellout(RearmCliApp + " devops exportinst")
-	return instManifest, err
+	res, err := run(newCommand(RearmCliApp, "devops", "exportinst").build())
+	return res.Stdout, err
 }
 
 func ExtractRlzDigestFromCdxDigest(cdxHash cdx.Hash) string {
@@ -277,12 +207,13 @@ func ExtractRlzDigestFromCdxDigest(cdxHash cdx.Hash) string {
 }
 
 func GetSealedCert() string {
-	fetchCertArg := "--fetch-cert | base64 -w 0"
-	sugar.Debug("Fetching sealed cert with command: ", KubesealApp+" "+fetchCertArg)
-	cert, stderr, err := shellout(KubesealApp + " " + fetchCertArg)
+	fetchCert := newCommand(KubesealApp, "--fetch-cert").quiet().build()
+	sugar.Debug("Fetching sealed cert with command: ", fetchCert.display())
+	res, err := run(fetchCert)
 	if err != nil {
-		sugar.Error("Error fetching sealed cert: ", err, " stderr: ", stderr)
+		sugar.Error("Error fetching sealed cert: ", err, " stderr: ", res.Stderr)
 	}
+	cert := encodeBase64([]byte(res.Stdout))
 	sugar.Debug("Sealed cert fetched, length: ", len(cert))
 	return cert
 }
@@ -399,12 +330,17 @@ func ParseInstanceCycloneDXIntoDeployments(cyclonedxManifest string) []RearmDepl
 }
 
 // GetComponentAuthByDeliverableDigest fetches deliverable download credentials
-// from the hub. Returns a non-nil error on shellout or unmarshal failure so
+// from the hub. Returns a non-nil error on a command or unmarshal failure so
 // callers can fail closed instead of proceeding with empty credentials, which
 // would otherwise mask hub outages as auth-less downloads.
 func GetComponentAuthByDeliverableDigest(delDigest, releaseNamespace string) (ComponentAuth, error) {
 	//TODO: use --releasens when api is updated
-	authResp, stderr, err := shellout(RearmCliApp + " devops delsecrets --deldigest " + delDigest + " --namespace " + SecretsNamespace + " --instanceuri " + releaseNamespace)
+	res, err := run(newCommand(RearmCliApp, "devops", "delsecrets").
+		opt("--deldigest", delDigest).
+		opt("--namespace", SecretsNamespace).
+		opt("--instanceuri", releaseNamespace).
+		build())
+	authResp, stderr := res.Stdout, res.Stderr
 	if err != nil {
 		sugar.Errorw("Failed to fetch deliverable download secrets from hub",
 			"deliverableDigest", delDigest,
@@ -607,8 +543,12 @@ spec:
 }
 
 func WaitUntilSecretCreated(name string, namespace string) {
-	secretWaitCmd := "while ! " + KubectlApp + " get secret " + name + " -n " + namespace + "; do sleep 1; done"
-	shellout(secretWaitCmd)
+	// The Secret is waited for by name, whoever made it: kept unchanged by this change.
+	runUntil(newCommand(KubectlApp, "get", "secret").
+		opt("--namespace", namespace).
+		values(name).
+		quiet().
+		build(), succeeded, "the repository secret")
 }
 
 func IsFirstInstallDone(rd *RearmDeployment) bool {
