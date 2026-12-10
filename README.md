@@ -155,6 +155,24 @@ What it does when a value or a command does not fit:
 
 The image build runs the script's tests (`rearm-watcher/tests/run.sh`) in the image itself, with stand-ins for kubectl and the rearm CLI. Each image that passed carries the marker file `/script-test-ok`.
 
+### The watcher's chart
+
+The chart `rearm-watcher` (`deploy/rearm-watcher-helm`) installs the watcher's Deployment, its ServiceAccount and the rights to read pods. ReARM CD installs it as the release `rearm-watcher` in its own namespace and sets `namespace` and `rearmUri` (and `image.repository` when its `watcherImage` value is set); it can also be installed on its own. The values that shape what the watcher does:
+
+| Value | Default | Rule |
+|---|---|---|
+| `namespace` | `allnamespaces` | The namespaces to watch: Kubernetes namespace names (RFC 1123 labels: lower-case letters, digits and dashes, at most 63 characters, starting and ending with a letter or a digit) joined by commas with no blanks. The whole value `allnamespaces` gives the watcher a ClusterRole and watches every namespace; otherwise the chart writes one Role and one RoleBinding into each namespace of the list. An empty entry is passed over, and an empty value writes no Role and watches nothing. |
+| `sender` | `default` | Put before the namespace to make the sender id. At most 193 characters and no control character; it may be empty. |
+| `rearmUri` | none | The address of ReARM. Must be set. |
+| `image.repository` | the pinned image | The watcher's image, by tag and digest. |
+| `enabled` | `true` | `false` renders no object. |
+
+The chart ships a values schema (`values.schema.json`) for `namespace` and `sender`. Helm checks it on every `helm install`, `helm upgrade` and `helm template`, before anything is sent to the cluster: a value that breaks the rule above (for example `ns-a, ns-b` with a blank, a capital letter, or a sender with a line break) is refused with a message that names the value, and a running release is left as it is. The other values are not constrained by the schema.
+
+Every value the chart writes into a manifest is quoted, so it stays one text whatever it holds: a namespace named `123`, `true` or `null` is watched like any other.
+
+The chart's tests (`deploy/rearm-watcher-helm/tests/run.sh`) render the chart with `helm template` for each case and check the output; run them with `bash deploy/rearm-watcher-helm/tests/run.sh` (set `HELM` to choose the helm binary). They are not packaged with the chart.
+
 ## Workspace Backup to S3
 
 ReARM CD can periodically back up the workspace directory to an S3 bucket. Backups are encrypted with AES-256-CBC before upload.
