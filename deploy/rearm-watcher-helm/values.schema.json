@@ -1,0 +1,16 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["namespace", "sender"],
+  "properties": {
+    "namespace": {
+      "type": "string",
+      "pattern": "^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)?(,([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)?)*$"
+    },
+    "sender": {
+      "type": "string",
+      "maxLength": 193,
+      "pattern": "^[^\\x00-\\x1f\\x7f]*$"
+    }
+  }
+}
