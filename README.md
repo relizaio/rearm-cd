@@ -152,3 +152,27 @@ The backup process:
 1. Creates a tar.gz archive of the workspace directory
 2. Encrypts it using `openssl enc -aes-256-cbc -a -pbkdf2 -iter 600000 -salt`
 3. Uploads the encrypted file to the specified S3 bucket
+
+## The watcher
+
+The watcher (image `rearm-watcher-app`, chart `rearm-watcher`) runs beside ReARM CD and reports to ReARM which images run in the namespaces it watches. On every pass, every 30 seconds plus 5 seconds per namespace, it lists the pods of each namespace and, when they changed since its last pass, sends that namespace's pod list with the rearm CLI under the sender id `<SENDER_ID><namespace>` (by default `default<namespace>`). A new pod sends every namespace once, because it starts with nothing to compare with.
+
+### The watcher's script
+
+The script (`rearm-watcher/entrypoint.sh`) reads its settings from the container's environment, which the chart fills:
+
+| Variable | Rule |
+|---|---|
+| `NAMESPACE` | The namespaces to watch, joined by commas with no blanks. Each one must be a Kubernetes namespace name (an RFC 1123 label: lower-case letters, digits and dashes, at most 63 characters, starting and ending with a letter or a digit). The whole value `allnamespaces` means every namespace of the cluster. An empty entry is passed over, and an empty value watches nothing. |
+| `SENDER_ID` | Put before the namespace to make the sender id. At most 193 bytes and no control character; it may be empty. |
+| `REARM_URI`, `REARM_API_ID`, `REARM_API_KEY` | Must not be empty. The rearm CLI reads them from the environment; the key is never put on a command line. |
+
+What it does when a value or a command does not fit:
+
+- An entry of `NAMESPACE` that is not a namespace name (for example one with a capital letter, a dot, a blank after a comma or a leading dash) is skipped, and no command runs with it. The other namespaces are still watched. After each pass with such an entry the script writes one line, for example `namespace list: 1 elements refused (positions 2): not an RFC 1123 label; the others are watched`. The line gives positions in the list and never the entry itself.
+- A `SENDER_ID` that breaks its rule, or an empty `REARM_URI`, `REARM_API_ID` or `REARM_API_KEY`, stops the container at start with a line that names the variable or the rule.
+- If the pods of a namespace cannot be read, the script logs `could not read the pods of namespace <namespace>; nothing is sent for it in this pass`. Nothing is sent for that namespace in that pass, and its last good state is kept for the next comparison.
+- If ReARM does not accept a report, the script logs `the report for namespace <namespace> was not accepted (status <n>)`. The report is sent again only when the namespace's pods change.
+- With `allnamespaces`, if the namespaces of the cluster cannot be listed, the script logs `could not list namespaces; nothing is watched in this pass`.
+
+The image build runs the script's tests (`rearm-watcher/tests/run.sh`) in the image itself, with stand-ins for kubectl and the rearm CLI. Each image that passed carries the marker file `/script-test-ok`.

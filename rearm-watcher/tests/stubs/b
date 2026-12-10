@@ -1,0 +1,5 @@
+#!/bin/bash
+# Named after the second half of the shapes a b and a;b used in tests/run.sh.
+# It only records that it was started; no case may ever find that record.
+printf 'program b\nargc %s\n' "$#" >> "${STUB_LOG:-/dev/null}"
+exit 0
