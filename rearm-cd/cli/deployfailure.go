@@ -21,8 +21,8 @@ import (
 //     best-effort: buffer overflow drops oldest, a failed report is logged and
 //     forgotten, and nothing propagates an error back into the reconcile.
 //     A reporting outage must not become a deployment outage.
-//  2. Command strings are never used as failure detail. Several helm
-//     invocations embed --password on the command line, so only the
+//  2. Argument lists are never used as failure detail. Several helm
+//     invocations carry --password in their argument list, so only the
 //     subprocess's own stderr/stdout is ever captured. The CLI redacts again
 //     before transmit; this is the first of the two barriers, not the only one.
 
@@ -87,7 +87,7 @@ func (e *PhaseError) Error() string {
 func (e *PhaseError) Unwrap() error { return e.Err }
 
 // NewPhaseError wraps err with the phase and the subprocess output. Pass only
-// captured stdout/stderr -- never the command string, which may contain
+// captured stdout/stderr -- never the argument list, which may contain
 // credentials.
 func NewPhaseError(phase string, err error, stdout string, stderr string) error {
 	if err == nil {
@@ -220,7 +220,8 @@ func ReportDeployFailures() {
 	}
 	f.Close()
 
-	_, stderr, err := shellout(RearmCliApp + " devops instevent --eventsfile " + f.Name())
+	res, err := run(newCommand(RearmCliApp, "devops", "instevent").opt("--eventsfile", f.Name()).build())
+	stderr := res.Stderr
 	if err != nil {
 		// Deliberately a warning, not an error: failing to REPORT a failure is
 		// not itself a deployment problem, and the real failure is already in

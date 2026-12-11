@@ -17,17 +17,15 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	HelmApp               = "tools/helm"
-	KubectlApp            = "tools/kubectl"
 	WorkValues            = "work-values.yaml"
 	ValuesDiff            = "values-diff.yaml"
 	ValuesDiffPrev        = "values-diff-prev.yaml"
@@ -48,9 +46,9 @@ func InstallSealedCertificates() {
 
 func ResolveHelmAuthSecret(secretName string) ComponentAuth {
 	var pa ComponentAuth
-	username, _, _ := shellout(KubectlApp + " get secret " + secretName + " -o jsonpath={.data.username} -n " + SecretsNamespace + " | base64 -d")
-	password, _, _ := shellout(KubectlApp + " get secret " + secretName + " -o jsonpath={.data.password} -n " + SecretsNamespace + " | base64 -d")
-	url, _, _ := shellout(KubectlApp + " get secret " + secretName + " -o jsonpath={.data.url} -n " + SecretsNamespace + " | base64 -d")
+	username := readSecretField(secretName, "--output=jsonpath={.data.username}")
+	password := readSecretField(secretName, "--output=jsonpath={.data.password}")
+	url := readSecretField(secretName, "--output=jsonpath={.data.url}")
 	pa.Type = "CREDS"
 	if strings.Contains(url, ".dkr.ecr.") && strings.Contains(url, "amazonaws.com") {
 		pa.Type = "ECR"
@@ -61,13 +59,27 @@ func ResolveHelmAuthSecret(secretName string) ComponentAuth {
 	return pa
 }
 
-func KubectlApply(path string) {
-	dryRunShellout(KubectlApp + " apply -f " + path)
+// readSecretField reads one field of a Secret in the secrets namespace and
+// decodes it. A failed read or a value that does not decode gives the empty text.
+// The Secret is read by name, whoever made it: kept unchanged by this change.
+func readSecretField(secretName string, output word) string {
+	res, _ := run(newCommand(KubectlApp, "get", "secret").
+		words(output).
+		opt("--namespace", SecretsNamespace).
+		values(secretName).
+		quiet().
+		build())
+	return decodeBase64Text(res.Stdout)
 }
 
-func cleanupHelmChart(helmChartPath string) {
-	shellout("rm -rf " + helmChartPath + "/")
-	shellout("rm -rf " + helmChartPath + "*.tgz")
+func KubectlApply(path string) {
+	runMutating(newCommand(KubectlApp, "apply").opt("--filename", path).build())
+}
+
+// cleanupHelmChart removes the unpacked chart and its archives from the
+// deployment's directory.
+func cleanupHelmChart(dir string, chart string) {
+	removeChartFiles(dir, chart)
 }
 
 func GetHelmRepoInfoFromDeployment(rd *RearmDeployment) HelmRepoInfo {
@@ -162,10 +174,19 @@ func (hri HelmRepoInfo) classicRepoUri() string {
 func pullHelmChartOci(path string, rd *RearmDeployment, pa *ComponentAuth, hri HelmRepoInfo) error {
 	var err error
 	if pa.Type != "NOCREDS" {
-		_, _, err = shellout(HelmApp + " registry login " + hri.RegistryHost + " --username " + pa.Login + " --password " + pa.Password)
+		// The password stands on the argument list: kept unchanged by this change.
+		_, err = run(newCommand(HelmApp, "registry", "login").
+			opt("--username", pa.Login).
+			opt("--password", pa.Password).
+			values(hri.RegistryHost).
+			build())
 	}
 	if err == nil {
-		_, _, err = shellout(HelmApp + " pull " + hri.ociRef() + " --version " + rd.ArtVersion + " -d " + path)
+		_, err = run(newCommand(HelmApp, "pull").
+			opt("--version", rd.ArtVersion).
+			opt("--destination", path).
+			values(hri.ociRef()).
+			build())
 	}
 	return err
 }
@@ -173,22 +194,27 @@ func pullHelmChartOci(path string, rd *RearmDeployment, pa *ComponentAuth, hri H
 func pullHelmChartClassic(path string, rd *RearmDeployment, pa *ComponentAuth, hri HelmRepoInfo) error {
 	var err error
 	repoUri := hri.classicRepoUri()
+	repoAdd := newCommand(HelmApp, "repo", "add").words("--force-update")
 	if pa.Type != "NOCREDS" {
-		_, _, err = shellout(HelmApp + " repo add " + hri.ChartName + " " + repoUri + " --force-update --username " + pa.Login + " --password " + pa.Password)
-	} else {
-		_, _, err = shellout(HelmApp + " repo add " + hri.ChartName + " " + repoUri + " --force-update")
+		// The password stands on the argument list: kept unchanged by this change.
+		repoAdd.opt("--username", pa.Login).opt("--password", pa.Password)
 	}
+	_, err = run(repoAdd.values(hri.ChartName, repoUri).build())
 	if err == nil {
-		shellout(HelmApp + " repo update " + hri.ChartName)
+		run(newCommand(HelmApp, "repo", "update").values(hri.ChartName).build())
 		// This pull error used to be discarded, which made a failed pull after a
 		// successful `repo add` look like success. The retry below needs it.
-		_, _, err = shellout(HelmApp + " pull " + hri.ChartName + "/" + hri.ChartName + " --version " + rd.ArtVersion + " -d " + path)
+		_, err = run(newCommand(HelmApp, "pull").
+			opt("--version", rd.ArtVersion).
+			opt("--destination", path).
+			values(hri.ChartName + "/" + hri.ChartName).
+			build())
 	}
 	return err
 }
 
 func DownloadHelmChart(path string, rd *RearmDeployment, pa *ComponentAuth, helmRepoInfo HelmRepoInfo) error {
-	cleanupHelmChart(path + helmRepoInfo.ChartName)
+	cleanupHelmChart(path, helmRepoInfo.ChartName)
 
 	primary, secondary := pullHelmChartClassic, pullHelmChartOci
 	primaryKind, secondaryKind := "classic", "oci"
@@ -210,7 +236,7 @@ func DownloadHelmChart(path string, rd *RearmDeployment, pa *ComponentAuth, helm
 			"tried", primaryKind,
 			"retryingWith", secondaryKind,
 			"error", err)
-		cleanupHelmChart(path + helmRepoInfo.ChartName)
+		cleanupHelmChart(path, helmRepoInfo.ChartName)
 		if fallbackErr := secondary(path, rd, pa, helmRepoInfo); fallbackErr == nil {
 			err = nil
 		} else {
@@ -222,7 +248,7 @@ func DownloadHelmChart(path string, rd *RearmDeployment, pa *ComponentAuth, helm
 		}
 	}
 	if err == nil {
-		_, _, err = shellout("tar -xzvf " + path + "*.tgz -C " + path)
+		err = unpackChartArchives(path)
 	}
 	if err != nil {
 		sugar.Errorw("Failed to download helm chart",
@@ -236,6 +262,20 @@ func DownloadHelmChart(path string, rd *RearmDeployment, pa *ComponentAuth, helm
 	return err
 }
 
+// unpackChartArchives unpacks every chart archive of the deployment's directory
+// into it, beside the agent's records there: kept unchanged by this change.
+// Without an archive the step fails and tar is not started.
+func unpackChartArchives(path string) error {
+	archives := chartArchives(path)
+	if len(archives) == 0 {
+		err := errors.New("no chart archive to unpack in the deployment directory")
+		sugar.Error(err.Error())
+		return err
+	}
+	_, err := run(newCommand(TarApp, "-xzvf").plain(archives...).words("-C").plain(path).build())
+	return err
+}
+
 // resolveCustomValuesFromHub fetches CUSTOM_VALUES from the hub and writes them
 // to disk. Returns (present, error). A nil error with present=false means the
 // hub responded successfully but no CUSTOM_VALUES are configured. A non-nil
@@ -244,10 +284,15 @@ func DownloadHelmChart(path string, rd *RearmDeployment, pa *ComponentAuth, helm
 // otherwise a transient hub outage produces a values diff and triggers a
 // spurious redeploy.
 func resolveCustomValuesFromHub(groupPath string, rd *RearmDeployment) (bool, error) {
-	custValCmd := RearmCliApp + " devops instprops --property CUSTOM_VALUES --usenamespaceproduct=true --namespace " + rd.Namespace + " --product '" + rd.Product + "'"
+	custValCmd := newCommand(RearmCliApp, "devops", "instprops").
+		words("--property=CUSTOM_VALUES", "--usenamespaceproduct=true").
+		opt("--namespace", rd.Namespace).
+		optEmptyOk("--product", rd.Product).
+		build()
 	sugar.Debug("Fetching CUSTOM_VALUES for product: ", rd.Product, " namespace: ", rd.Namespace)
-	sugar.Debug("Command: ", custValCmd)
-	propsFromCli, stderr, err := shellout(custValCmd)
+	sugar.Debug("Command: ", custValCmd.display())
+	res, err := run(custValCmd)
+	propsFromCli, stderr := res.Stdout, res.Stderr
 	if err != nil {
 		sugar.Errorw("Failed to fetch CUSTOM_VALUES from hub",
 			"product", rd.Product,
@@ -281,7 +326,9 @@ func resolveCustomValuesFromHub(groupPath string, rd *RearmDeployment) (bool, er
 	helmChartName := GetChartNameFromDeployment(rd)
 	customValuesFilePath := groupPath + helmChartName + "/" + CustomValuesFile
 	sugar.Debug("Writing CUSTOM_VALUES to: ", customValuesFilePath)
-	shellout("rm -rf " + customValuesFilePath)
+	if err := os.RemoveAll(customValuesFilePath); err != nil {
+		sugar.Error("Failed to remove the previous custom values file: ", err)
+	}
 	customValuesFile, err := os.Create(customValuesFilePath)
 	if err != nil {
 		return false, fmt.Errorf("create custom values file %s: %w", customValuesFilePath, err)
@@ -305,53 +352,66 @@ func MergeHelmValues(groupPath string, rd *RearmDeployment) error {
 		return custValErr
 	}
 	helmChartName := GetChartNameFromDeployment(rd)
-	valuesFlags := " -f " + rd.ConfigFile
+	merge := newCommand(RearmCliApp, "devops", "helmvalues").opt("--values", rd.ConfigFile)
 	if hasCustomValues {
-		valuesFlags += " -f " + CustomValuesFile
+		merge.opt("--values", CustomValuesFile)
 		sugar.Debug("Merging with CUSTOM_VALUES")
 	} else {
 		sugar.Debug("No CUSTOM_VALUES to merge, using default values only")
 	}
-	helmValuesCmd := RearmCliApp + " devops helmvalues " + groupPath + helmChartName + valuesFlags + " --outfile " + groupPath + WorkValues
-	sugar.Debug("Merge command: ", helmValuesCmd)
-	stdout, stderr, err := shellout(helmValuesCmd)
+	helmValuesCmd := merge.opt("--outfile", groupPath+WorkValues).values(groupPath + helmChartName).build()
+	sugar.Debug("Merge command: ", helmValuesCmd.display())
+	res, err := run(helmValuesCmd)
+	stdout, stderr := res.Stdout, res.Stderr
 	if err != nil {
 		sugar.Error("Failed to merge helm values: ", err)
 		sugar.Error("stdout: ", stdout)
 		sugar.Error("stderr: ", stderr)
 		// Carry the subprocess output so the controller can classify and report
-		// this to ReARM. Only stdout/stderr -- never the command, which can
-		// contain credentials.
+		// this to ReARM. Only stdout/stderr -- never the argument list, which
+		// can contain credentials.
 		return NewPhaseError(PhaseValuesMerge, err, stdout, stderr)
 	}
-	sugar.Debug("✅ Helm values merged successfully")
+	sugar.Debug("Helm values merged successfully")
 	return nil
 }
 
 func ResolvePreviousDiffFile(groupPath string) error {
 	os.RemoveAll(groupPath + ValuesDiffPrev)
-	_, _, err := shellout("cp " + groupPath + ValuesDiff + " " + groupPath + ValuesDiffPrev +
-		" || echo 'no prev values file present yet' > " + groupPath + ValuesDiffPrev)
+	err := copyPrevValues(groupPath+ValuesDiff, groupPath+ValuesDiffPrev)
+	if err != nil {
+		sugar.Error("Failed to keep the previous values diff: ", err)
+	}
 	return err
 }
 
 func ReplaceTagsForDiff(groupPath string, namespace string) error {
-	replaceTagsCmd := RearmCliApp + " devops replacetags --infile " + groupPath + WorkValues + " --outfile " + groupPath + ValuesDiff + " --fordiff=true --resolveprops=true --namespace " + namespace
-	_, _, err := shellout(replaceTagsCmd)
+	_, err := run(newCommand(RearmCliApp, "devops", "replacetags").
+		opt("--infile", groupPath+WorkValues).
+		opt("--outfile", groupPath+ValuesDiff).
+		words("--fordiff=true", "--resolveprops=true").
+		opt("--namespace", namespace).
+		build())
 	return err
 }
 
 func ReplaceTagsForInstall(groupPath string, namespace string) error {
-	replaceTagsCmd := RearmCliApp + " devops replacetags --infile " + groupPath + WorkValues + " --outfile " + groupPath + InstallValues + " --resolveprops=true --namespace " + namespace
-	sugar.Info("Replacing tags for install, command: ", replaceTagsCmd)
-	stdout, stderr, err := shellout(replaceTagsCmd)
+	replaceTagsCmd := newCommand(RearmCliApp, "devops", "replacetags").
+		opt("--infile", groupPath+WorkValues).
+		opt("--outfile", groupPath+InstallValues).
+		words("--resolveprops=true").
+		opt("--namespace", namespace).
+		build()
+	sugar.Info("Replacing tags for install, command: ", replaceTagsCmd.display())
+	res, err := run(replaceTagsCmd)
+	stdout, stderr := res.Stdout, res.Stderr
 	if err != nil {
 		sugar.Error("Failed to replace tags: ", err)
 		sugar.Error("stdout: ", stdout)
 		sugar.Error("stderr: ", stderr)
 		return NewPhaseError(PhaseTagReplace, err, stdout, stderr)
 	}
-	sugar.Info("✅ Tags replaced successfully, install-values.yaml created")
+	sugar.Info("Tags replaced successfully, install-values.yaml created")
 	return nil
 }
 
@@ -378,24 +438,24 @@ func IsValuesDiff(groupPath string) bool {
 }
 
 func IsFirstHelmInstallDone(rd *RearmDeployment) bool {
-	isFirstInstallDone := false
 	helmChartName := GetChartNameFromDeployment(rd)
-	helmListOut, _, _ := shellout(HelmApp + " list -f \"^" + helmChartName + "$\" -n " + rd.Namespace + " | wc -l")
-	helmListOut = strings.Replace(helmListOut, "\n", "", -1)
-	helmListOutInt, err := strconv.Atoi(helmListOut)
-	if err != nil {
-		sugar.Error(err)
-	} else if helmListOutInt > 1 {
-		isFirstInstallDone = true
-	}
-	return isFirstInstallDone
+	res, _ := run(newCommand(HelmApp, "list").
+		opt("--filter", "^"+helmChartName+"$").
+		opt("--namespace", rd.Namespace).
+		quiet().
+		build())
+	// The listing has a header line; a second line is the release.
+	return countLines(res.Stdout) > 1
 }
 
 func SetHelmChartAppVersion(groupPath string, rd *RearmDeployment) error {
 	var err error
 	if len(rd.AppVersion) > 0 {
 		helmChartName := GetChartNameFromDeployment(rd)
-		_, _, err = shellout("sed -i \"s/^appVersion:.*$/appVersion: " + rd.AppVersion + "/\" " + groupPath + helmChartName + "/Chart.yaml")
+		err = setChartAppVersion(groupPath+helmChartName+"/Chart.yaml", rd.AppVersion)
+		if err != nil {
+			sugar.Error("Failed to set the chart's appVersion: ", err)
+		}
 	}
 	return err
 }
@@ -404,10 +464,16 @@ func InstallHelmChart(groupPath string, rd *RearmDeployment) error {
 	helmChartName := GetChartNameFromDeployment(rd)
 	sugar.Info("Installing chart ", helmChartName, " for namespace ", rd.Namespace)
 	CreateNamespaceIfMissing(rd.Namespace)
-	helmCmd := HelmApp + " upgrade --install " + HelmForceConflictsFlag() + helmChartName + " -n " + rd.Namespace + " -f " + groupPath + InstallValues + " " + groupPath + helmChartName
-	sugar.Info("Helm install command: ", helmCmd)
+	helmCmd := newCommand(HelmApp, "upgrade", "--install").
+		words(helmForceConflictsArgs()...).
+		opt("--namespace", rd.Namespace).
+		opt("--values", groupPath+InstallValues).
+		values(helmChartName, groupPath+helmChartName).
+		build()
+	sugar.Info("Helm install command: ", helmCmd.display())
 	sugar.Info("Using values file: ", groupPath+InstallValues)
-	stdout, stderr, err := dryRunShellout(helmCmd)
+	res, err := runMutating(helmCmd)
+	stdout, stderr := res.Stdout, res.Stderr
 	if err == nil {
 		sugar.Info("Successfully deployed chart ", helmChartName, " version ", rd.ArtVersion, " to namespace ", rd.Namespace)
 		return nil
@@ -432,11 +498,13 @@ func RecordDeployedData(groupPath string, rd *RearmDeployment) {
 }
 
 func RecordHelmChartVersion(groupPath string, rd *RearmDeployment) {
-	shellout("echo " + rd.ArtVersion + " > " + groupPath + LastVersionFile)
+	if err := writeLastVersion(groupPath+LastVersionFile, rd.ArtVersion); err != nil {
+		sugar.Error("Failed to record the chart version: ", err)
+	}
 }
 
 func GetLastHelmVersion(groupPath string) string {
-	lastVerOut, _, _ := shellout("cat " + groupPath + LastVersionFile + " || echo -n 'none'")
+	lastVerOut := readLastVersion(groupPath + LastVersionFile)
 	lastVerOut = strings.Replace(lastVerOut, "\n", "", -1)
 	return lastVerOut
 }
@@ -462,19 +530,21 @@ func StreamHelmChartMetadataToHub(ppn *PathsPerNamespace) {
 		images = " " // required otherwise cli looks for images in file
 	}
 
-	sendMetaCmd := RearmCliApp + " devops instdata --images \"" + images + "\" --namespace " + ppn.Namespace + " --sender helmsender" + ppn.Namespace
-	sugar.Info(sendMetaCmd)
-	_, _, err := shellout(RearmCliApp + " devops instdata --images \"" + images + "\" --namespace " + ppn.Namespace + " --sender helmsender" + ppn.Namespace)
+	sendMetaCmd := newCommand(RearmCliApp, "devops", "instdata").
+		opt("--images", images).
+		opt("--namespace", ppn.Namespace).
+		opt("--sender", "helmsender"+ppn.Namespace).
+		build()
+	sugar.Info(sendMetaCmd.display())
+	_, err := run(sendMetaCmd)
 	if err == nil {
 		recordStreamedHelmData(ppn, images)
 	}
-	time.Sleep(1 * time.Second)
+	waitBeforeRetry(1 * time.Second)
 }
 
 func getHelmChartDigest(groupPath string) string {
-	digest, _, _ := shellout("sha256sum " + groupPath + "*.tgz | cut -f 1 -d ' '")
-	digest = strings.ReplaceAll(digest, "\n", "")
-	return "sha256:" + digest
+	return "sha256:" + chartDigests(groupPath)
 }
 
 func recordStreamedHelmData(ppn *PathsPerNamespace, images string) {
@@ -500,13 +570,12 @@ func GetChartNameFromDeployment(rd *RearmDeployment) string {
 }
 
 func CreateNamespaceIfMissing(namespace string) {
-	nsListOut, _, _ := shellout(KubectlApp + " get ns " + namespace + " | wc -l")
-	nsListOut = strings.Replace(nsListOut, "\n", "", -1)
-	nsListOutInt, err := strconv.Atoi(nsListOut)
-	if err != nil {
-		sugar.Error(err)
-	} else if nsListOutInt < 2 {
-		dryRunShellout(KubectlApp + " create ns " + namespace)
+	res, _ := run(newCommand(KubectlApp, "get", "ns").values(namespace).quiet().build())
+	// The listing has a header line; a second line is the namespace.
+	if countLines(res.Stdout) < 2 {
+		// No "--" here: kubectl create reads the position of the dash itself
+		// and refuses a name behind it. plain() refuses a leading dash instead.
+		runMutating(newCommand(KubectlApp, "create", "ns").plain(namespace).build())
 	}
 }
 
@@ -531,17 +600,31 @@ func DeleteObsoleteDeployment(groupPath string) {
 		helmChartName := GetChartNameFromDeployment(&rd)
 		if !argoInfo.IsArgoEnabled {
 			sugar.Info("Uninstalling chart ", helmChartName, " from namespace ", rd.Namespace)
-			dryRunShellout(HelmApp + " uninstall " + helmChartName + " -n " + rd.Namespace)
+			runMutating(newCommand(HelmApp, "uninstall").
+				opt("--namespace", rd.Namespace).
+				values(helmChartName).
+				build())
 		} else {
 			sugar.Info("Uninstalling argo application for release", rd.Name, " from namespace ", rd.Namespace)
-			dryRunShellout(KubectlApp + " delete application -l 'reliza.io/type=cdresource' -l 'reliza.io/name=" + rd.Name + "' -n " + SecretsNamespace)
+			deleteCdResources("application", rd.Name)
 		}
 
-		dryRunShellout(KubectlApp + " delete sealedsecret -l 'reliza.io/type=cdresource' -l 'reliza.io/name=" + rd.Name + "' -n " + SecretsNamespace)
-		dryRunShellout(KubectlApp + " delete sealedsecret -l 'reliza.io/type=cdresource' -l 'reliza.io/name=ecr-" + rd.Name + "' -n " + SecretsNamespace)
-		dryRunShellout(KubectlApp + " delete secret -l 'reliza.io/type=cdresource' -l 'reliza.io/name=" + rd.Name + "' -n " + SecretsNamespace)
+		deleteCdResources("sealedsecret", rd.Name)
+		deleteCdResources("sealedsecret", "ecr-"+rd.Name)
+		deleteCdResources("secret", rd.Name)
 		os.RemoveAll(groupPath)
 	}
+}
+
+// deleteCdResources deletes the agent's objects of one kind for one name.
+// Two selector flags stand on one command, kept unchanged by this change:
+// kubectl keeps the last of two, so only the name label selects.
+func deleteCdResources(kind word, name string) {
+	runMutating(newCommand(KubectlApp, "delete", kind).
+		words("--selector=reliza.io/type=cdresource").
+		opt("--selector", "reliza.io/name="+name).
+		opt("--namespace", SecretsNamespace).
+		build())
 }
 
 type PathsPerNamespace struct {

@@ -91,19 +91,22 @@ func runBackup() {
 	tarFile := "/tmp/workspace-backup-" + timestamp + ".tar.gz"
 	encFile := tarFile + ".enc"
 
-	_, stderr, err := shellout("tar -czf " + tarFile + " -C /app workspace")
+	res, err := run(newCommand(TarApp, "-czf").plain(tarFile).words("-C", "/app", "workspace").build())
 	if err != nil {
-		sugar.Error("Failed to create tar.gz of workspace: ", err, " stderr: ", stderr)
+		sugar.Error("Failed to create tar.gz of workspace: ", err, " stderr: ", res.Stderr)
 		cleanup(tarFile, encFile)
 		return
 	}
 	sugar.Info("Created backup archive: ", tarFile)
 
-	encryptCmd := "openssl enc -aes-256-cbc -a -pbkdf2 -iter 600000 -salt -pass pass:\"" +
-		backupConfig.EncryptionPassword + "\" -in " + tarFile + " -out " + encFile
-	_, stderr, err = shellout(encryptCmd)
+	// The password stands on the argument list: kept unchanged by this change.
+	res, err = run(newCommand(OpensslApp, "enc", "-aes-256-cbc", "-a", "-pbkdf2", "-iter", "600000", "-salt", "-pass").
+		plain("pass:" + backupConfig.EncryptionPassword).
+		words("-in").plain(tarFile).
+		words("-out").plain(encFile).
+		build())
 	if err != nil {
-		sugar.Error("Failed to encrypt backup: ", err, " stderr: ", stderr)
+		sugar.Error("Failed to encrypt backup: ", err, " stderr: ", res.Stderr)
 		cleanup(tarFile, encFile)
 		return
 	}

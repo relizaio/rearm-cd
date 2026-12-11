@@ -95,12 +95,15 @@ func parseWatcherNamespacesFromJson(jsonStr string) string {
 }
 
 func GetWatcherCurrentNamespaces() string {
-	out, _, err := shellout(KubectlApp + " get deployment " + watcherDeploymentName + " -n " + RearmCdNamespace + " -o json")
+	res, err := run(newCommand(KubectlApp, "get", "deployment", watcherDeploymentName).
+		opt("--namespace", RearmCdNamespace).
+		words("--output=json").
+		build())
 	if err != nil {
 		sugar.Debug("Watcher deployment not found or not readable, treating as not installed")
 		return ""
 	}
-	return parseWatcherNamespacesFromJson(out)
+	return parseWatcherNamespacesFromJson(res.Stdout)
 }
 
 func isWatcherConfigUpdated(namespacesForWatcherStr string) bool {
@@ -130,27 +133,60 @@ func isWatcherConfigUpdated(namespacesForWatcherStr string) bool {
 }
 
 func installWatcherRoutine(namespacesForWatcherStr string) {
-	dryRunShellout(KubectlApp + " create secret generic rearm-watcher -n " + RearmCdNamespace + " --from-literal=rearm-api-id=" + os.Getenv("REARM_APIKEYID") + " --from-literal=rearm-api-key=" + os.Getenv("REARM_APIKEY") + " --dry-run=client -o yaml | " + KubectlApp + " apply -f -")
+	applyWatcherSecret()
 	rearmUri := os.Getenv("REARM_URI")
 	if len(rearmUri) < 1 {
 		sugar.Fatal("URI environment variable must be defined for watcher installation")
 	}
-	watcherImageSet := ""
-	if len(watcherImage) > 0 {
-		watcherImageSet = " --set image.repository=" + watcherImage
-	}
 	retryLeft := 3
 	watcherInstalled := false
 	for !watcherInstalled && retryLeft > 0 {
-		_, _, err := dryRunShellout(HelmApp + " upgrade --install " + HelmForceConflictsFlag() + "rearm-watcher -n " + RearmCdNamespace + " --set namespace=\"" + namespacesForWatcherStr + "\" --set rearmUri=" + rearmUri + watcherImageSet + " --version " + watcherHelmVersion + " " + watcherHelmChart)
+		// The namespace list goes to helm in one --set, where a comma inside a
+		// name would be helm's separator: kept unchanged by this change.
+		upgrade := newCommand(HelmApp, "upgrade", "--install").
+			words(helmForceConflictsArgs()...).
+			opt("--namespace", RearmCdNamespace).
+			opt("--set", "namespace="+namespacesForWatcherStr).
+			opt("--set", "rearmUri="+rearmUri)
+		if len(watcherImage) > 0 {
+			upgrade.opt("--set", "image.repository="+watcherImage)
+		}
+		_, err := runMutating(upgrade.
+			opt("--version", watcherHelmVersion).
+			values("rearm-watcher", watcherHelmChart).
+			build())
 		if err == nil {
 			watcherInstalled = true
 		} else {
 			retryLeft--
 			sugar.Warn("Could not install watcher, retries left = ", retryLeft)
-			time.Sleep(2 * time.Second)
+			waitBeforeRetry(2 * time.Second)
 		}
 	}
+}
+
+// applyWatcherSecret makes the watcher's Secret from the agent's key: kubectl
+// prints the manifest (create with --dry-run=client), and a second kubectl
+// applies it from its input. When the first fails the second is not started.
+// Under DRY_RUN the step is logged once and nothing starts. The key stands on
+// the argument list and on the dry-run line: kept unchanged by this change.
+func applyWatcherSecret() {
+	create := newCommand(KubectlApp, "create", "secret", "generic", "rearm-watcher").
+		opt("--namespace", RearmCdNamespace).
+		opt("--from-literal", "rearm-api-id="+os.Getenv("REARM_APIKEYID")).
+		opt("--from-literal", "rearm-api-key="+os.Getenv("REARM_APIKEY")).
+		words("--dry-run=client", "--output=yaml").
+		build()
+	apply := newCommand(KubectlApp, "apply", "--filename=-")
+	if DryRun {
+		sugar.Info("DRY_RUN: would execute: ", create.display(), " | ", apply.build().display())
+		return
+	}
+	res, err := run(create)
+	if err != nil {
+		return
+	}
+	run(apply.input([]byte(res.Stdout)).build())
 }
 
 func sortNamespacesForWatcher(namespacesForWatcher *map[string]bool) []string {
@@ -190,12 +226,14 @@ func constructNamespaceStringFromMap(namespacesForWatcher *map[string]bool) stri
 // listClusterNamespaces returns the names of the namespaces that exist. A variable so tests can stand in
 // for the cluster.
 var listClusterNamespaces = func() (map[string]bool, error) {
-	out, _, err := shellout(KubectlApp + " get namespaces -o jsonpath='{.items[*].metadata.name}'")
+	res, err := run(newCommand(KubectlApp, "get", "namespaces").
+		words("--output=jsonpath={.items[*].metadata.name}").
+		build())
 	if err != nil {
 		return nil, err
 	}
 	existing := make(map[string]bool)
-	for _, ns := range strings.Fields(out) {
+	for _, ns := range strings.Fields(res.Stdout) {
 		existing[ns] = true
 	}
 	return existing, nil
