@@ -1,0 +1,36 @@
+#!/bin/bash
+# Stand-in for kubectl in tests/run.sh. Appends a record of its call to
+# $STUB_LOG (program, number of arguments, each argument on a line of its own)
+# and, for each variable named in $STUB_ASK, whether it is set and its value to
+# $STUB_ENV_LOG. Then it answers from $STUB_FIXTURES:
+#   get namespaces ...      prints namespaces.txt, ends with namespaces.exit
+#   get pods --namespace=N  prints N.json (an empty pod list when missing),
+#                           ends with N.exit (0 when missing)
+{
+    printf 'program kubectl\nargc %s\n' "$#"
+    for a in "$@"; do printf 'arg %s\n' "$a"; done
+} >> "$STUB_LOG"
+for v in ${STUB_ASK-}; do
+    if [ -n "${!v+set}" ]; then
+        printf 'kubectl set %s=%s\n' "$v" "${!v}"
+    else
+        printf 'kubectl unset %s\n' "$v"
+    fi
+done >> "$STUB_ENV_LOG"
+
+answer() {   # answer FILE STATUSFILE DEFAULT
+    if [ -f "$1" ]; then cat -- "$1"; else printf '%s\n' "$3"; fi
+    if [ -f "$2" ]; then exit "$(cat -- "$2")"; fi
+    exit 0
+}
+
+if [ "${1-}" = get ] && [ "${2-}" = namespaces ]; then
+    answer "$STUB_FIXTURES/namespaces.txt" "$STUB_FIXTURES/namespaces.exit" ""
+fi
+ns=
+for a in "$@"; do
+    case "$a" in
+        --namespace=*) ns="${a#--namespace=}" ;;
+    esac
+done
+answer "$STUB_FIXTURES/$ns.json" "$STUB_FIXTURES/$ns.exit" '{"items":[]}'

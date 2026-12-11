@@ -1,0 +1,1 @@
+{"items":[{"metadata":{"namespace":"ns-c","name":"job-1","labels":{"app":"job-1"},"annotations":{"note":"fixture"}},"status":{"containerStatuses":[{"name":"main","image":"registry.example.com/job:3.0.0","imageID":"registry.example.com/job:3.0.0","ready":true}]}}]}

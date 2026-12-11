@@ -1,0 +1,1 @@
+{"items":[{"metadata":{"namespace":"ns-a","name":"web-2","labels":{"app":"web-2"},"annotations":{"note":"fixture"}},"status":{"containerStatuses":[{"name":"main","image":"registry.example.com/web:1.0.1","imageID":"registry.example.com/web:1.0.1","ready":true}]}}]}
