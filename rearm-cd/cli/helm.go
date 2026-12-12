@@ -26,14 +26,13 @@ import (
 )
 
 const (
-	WorkValues            = "work-values.yaml"
-	ValuesDiff            = "values-diff.yaml"
-	ValuesDiffPrev        = "values-diff-prev.yaml"
-	LastVersionFile       = "last_version"
-	InstallValues         = "install-values.yaml"
-	RecordedDeloyedData   = "recorded-deployed-data.json"
-	WatcherHelmDataSuffix = "-watcher-helm.json"
-	CustomValuesFile      = "rearm-custom-values.yaml"
+	WorkValues          = "work-values.yaml"
+	ValuesDiff          = "values-diff.yaml"
+	ValuesDiffPrev      = "values-diff-prev.yaml"
+	LastVersionFile     = "last_version"
+	InstallValues       = "install-values.yaml"
+	RecordedDeloyedData = "recorded-deployed-data.json"
+	CustomValuesFile    = "rearm-custom-values.yaml"
 )
 
 func InstallSealedCertificates() {
@@ -536,32 +535,12 @@ func StreamHelmChartMetadataToHub(ppn *PathsPerNamespace) {
 		opt("--sender", "helmsender"+ppn.Namespace).
 		build()
 	sugar.Info(sendMetaCmd.display())
-	_, err := run(sendMetaCmd)
-	if err == nil {
-		recordStreamedHelmData(ppn, images)
-	}
+	run(sendMetaCmd)
 	waitBeforeRetry(1 * time.Second)
 }
 
 func getHelmChartDigest(groupPath string) string {
 	return "sha256:" + chartDigests(groupPath)
-}
-
-func recordStreamedHelmData(ppn *PathsPerNamespace, images string) {
-	var nsImages NamespaceImages
-	nsImages.Namespace = ppn.Namespace
-	nsImages.Images = images
-
-	nsiJson, err := json.Marshal(nsImages)
-	if err != nil {
-		sugar.Error(err)
-	}
-	nsiFile, err := os.Create("workspace/" + ppn.Namespace + WatcherHelmDataSuffix)
-	if err != nil {
-		sugar.Error(err)
-	}
-	nsiFile.Write(nsiJson)
-	nsiFile.Close()
 }
 
 func GetChartNameFromDeployment(rd *RearmDeployment) string {
@@ -631,11 +610,6 @@ type PathsPerNamespace struct {
 	Namespace string
 	Paths     []string
 	isEmpty   bool
-}
-
-type NamespaceImages struct {
-	Namespace string
-	Images    string
 }
 
 type SecretPropsCliResponse struct {
