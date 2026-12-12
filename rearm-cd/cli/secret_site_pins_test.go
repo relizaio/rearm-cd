@@ -342,3 +342,100 @@ func openFiles(t *testing.T) int {
 	}
 	return len(entries)
 }
+
+// The key id of the ECR Secret is a text a machine made: it is registered for
+// masking when it has been read back and before AWS is asked for a token, so
+// that an error of the AWS library that names the id is masked on its way to
+// the log. The function that asks sees it masked, and the commands that came
+// before are the apply of the sealed Secret, the wait and the three reads.
+func TestTheEcrKeyIdIsMaskedWhileAwsIsAskedForTheTokenAndNotBefore(t *testing.T) {
+	withAgentState(t)
+	t.Chdir(t.TempDir())
+	t.Cleanup(clearSecretSetsForTest)
+	clearSecretSetsForTest()
+	rd := ecrDeployment()
+	r := record(t, ecrAnswers("ecr-"+goldenName))
+	observeLog(t)
+	if got := maskValues("the library failed for MARKER-E-5"); got != "the library failed for MARKER-E-5" {
+		t.Fatalf("before the path the key id is masked: %q", got)
+	}
+	var seenWhileAsked, given string
+	before := -1
+	var applies []string
+	creds, err := ResolveEcrCredentials(rd, ComponentAuth{Login: "sealed-login", Password: "sealed-password", Type: "ECR"},
+		GetHelmRepoInfoFromDeployment(rd), func(keyID string, key Secret, registryURL string) Secret {
+			seenWhileAsked = maskValues("the library failed for " + keyID + " and " + key.reveal())
+			given = keyID
+			before = len(r.cmds)
+			for _, c := range r.cmds {
+				applies = append(applies, strings.Join(c.Args, " "))
+			}
+			return NewSecret("MARKER-P-TOKEN")
+		})
+	if err != nil || creds.Login != "AWS" {
+		t.Fatalf("%v %q", err, creds.Login)
+	}
+	if given != "MARKER-E-5" || seenWhileAsked != "the library failed for [REDACTED] and [REDACTED]" {
+		t.Fatalf("the key id given %q, a line with it and the key while the token was asked for: %q", given, seenWhileAsked)
+	}
+	if before != 5 || strings.Join(applies, "|") != "apply --filename="+goldenDir+"ecrreposecret.yaml|get secret --namespace="+SecretsNamespace+" -- ecr-"+goldenName+
+		"|get secret --output=jsonpath={.data.username} --namespace="+SecretsNamespace+" -- ecr-"+goldenName+
+		"|get secret --output=jsonpath={.data.password} --namespace="+SecretsNamespace+" -- ecr-"+goldenName+
+		"|get secret --output=jsonpath={.data.url} --namespace="+SecretsNamespace+" -- ecr-"+goldenName {
+		t.Fatalf("%d commands ran before AWS was asked: %v", before, applies)
+	}
+	if got := maskValues("after: MARKER-E-5"); got != "after: [REDACTED]" {
+		t.Fatalf("after the path the key id is not masked: %q", got)
+	}
+	// What is not a secret is not registered: the address of the registry and
+	// the sealed texts of the hub stay as they are in a log line.
+	if got := maskValues("from " + ecrHost + " and sealed-login and sealed-password"); got != "from "+ecrHost+" and sealed-login and sealed-password" {
+		t.Fatalf("after the path a text that is no secret is masked: %q", got)
+	}
+}
+
+// As before this change, a failed apply of the repository Secret does not stop
+// the path: the agent waits for the Secret and reads it back, and the path
+// gives the credentials of that read-back and no error (an error from the
+// apply is for the change that makes the steps return their errors).
+func TestAFailedApplyOfTheRepositorySecretDoesNotStopTheEcrPath(t *testing.T) {
+	withAgentState(t)
+	t.Chdir(t.TempDir())
+	t.Cleanup(clearSecretSetsForTest)
+	clearSecretSetsForTest()
+	rd := ecrDeployment()
+	base := ecrAnswers("ecr-" + goldenName)
+	applied := 0
+	r := record(t, func(c command, n int) (runResult, error) {
+		if c.secretInLabel == "repository Secret" {
+			applied++
+			return failWith("", "forbidden")
+		}
+		return base(c, n)
+	})
+	observeLog(t)
+	var calls []tokenCall
+	creds, err := ResolveEcrCredentials(rd, ComponentAuth{Login: "sealed-login", Password: "sealed-password", Type: "ECR"},
+		GetHelmRepoInfoFromDeployment(rd), markerToken(&calls))
+	if err != nil {
+		t.Fatalf("a failed apply stopped the path: %v", err)
+	}
+	if applied != 1 || len(calls) != 1 {
+		t.Fatalf("%d applies of the repository Secret, %d token calls", applied, len(calls))
+	}
+	if creds.Login != "AWS" || creds.Password.reveal() != "MARKER-E-7" || creds.Url != ecrHost+"/charts" {
+		t.Fatalf("the credentials after a failed apply: %q %q", creds.Login, creds.Url)
+	}
+	var tail []string
+	for _, c := range r.cmds[len(r.cmds)-4:] {
+		tail = append(tail, strings.Join(c.Args, " "))
+	}
+	name := "-- " + goldenName
+	want := []string{"get secret --namespace=" + SecretsNamespace + " " + name,
+		"get secret --output=jsonpath={.data.username} --namespace=" + SecretsNamespace + " " + name,
+		"get secret --output=jsonpath={.data.password} --namespace=" + SecretsNamespace + " " + name,
+		"get secret --output=jsonpath={.data.url} --namespace=" + SecretsNamespace + " " + name}
+	if strings.Join(tail, "|") != strings.Join(want, "|") {
+		t.Fatalf("after the failed apply the path ran\n%v\nwant\n%v", tail, want)
+	}
+}

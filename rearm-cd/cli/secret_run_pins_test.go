@@ -304,3 +304,40 @@ func TestAnInputOfNoBytesStillCountsAgainstASecretInput(t *testing.T) {
 		}
 	}
 }
+
+// What a program that succeeded wrote to its stderr (a warning of helm, say)
+// goes through the output rule as well: the registered texts, the shapes and
+// the bound, whole text for whole text. Its stdout stays the program's data.
+func TestTheStderrOfACommandThatSucceededIsShownThroughTheOutputRule(t *testing.T) {
+	t.Cleanup(clearSecretSetsForTest)
+	clearSecretSetsForTest()
+	NewSecret("MARKER-S-ERR1")
+	logs := observeLog(t)
+	long := letters(20000)
+	for name, c := range map[string]struct{ stderr, want string }{
+		"a registered text":   {"warning: MARKER-S-ERR1 was seen\n", "warning: [REDACTED] was seen\n"},
+		"a shape":             {"warning: password=hunter22 seen", "warning: [REDACTED] seen"},
+		"both, in one line":   {"w MARKER-S-ERR1 and token: abcd1234 end\n", "w [REDACTED] and [REDACTED] end\n"},
+		"a text of no secret": {"Release \"shop\" does not exist. Installing it now.\n", "Release \"shop\" does not exist. Installing it now.\n"},
+		"a long text":         {long, long[:8192] + lineOf(20000-16384) + long[20000-8192:]},
+	} {
+		record(t, func(cmd command, n int) (runResult, error) {
+			return runResult{Stdout: "out MARKER-S-ERR1", Stderr: c.stderr}, nil
+		})
+		res, err := run(newCommand(HelmApp, "list").build())
+		if err != nil || res.Stderr != c.want || res.Stdout != "out MARKER-S-ERR1" {
+			t.Fatalf("%s: the stderr of a good command came back as %q (error %v, stdout %q), want %q", name, res.Stderr, err, res.Stdout, c.want)
+		}
+		secretRes, err := run(newCommand(HelmApp, "list").secretOutput().build())
+		if err != nil || secretRes.Stderr != c.want || secretRes.Stdout != "" {
+			t.Fatalf("%s: with a secret stdout the stderr came back as %q (error %v), want %q", name, secretRes.Stderr, err, c.want)
+		}
+		quietRes, err := run(newCommand(HelmApp, "list").quiet().build())
+		if err != nil || quietRes.Stderr != c.want {
+			t.Fatalf("%s: a quiet command's stderr came back as %q (error %v), want %q", name, quietRes.Stderr, err, c.want)
+		}
+	}
+	if logs.Len() != 0 {
+		t.Fatalf("a command that succeeded logged %d entries", logs.Len())
+	}
+}

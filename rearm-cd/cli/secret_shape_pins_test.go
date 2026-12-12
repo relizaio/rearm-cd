@@ -236,3 +236,13 @@ func TestPatchBlocksAreMaskedUpToTheirClosingLine(t *testing.T) {
 		}
 	}
 }
+
+// Every digit may stand in the scheme of a URL, and so may a plus, a dot and
+// a minus after its first letter; a scheme of one letter is a scheme.
+func TestPattern6TakesEveryDigitInTheSchemeOfAUrl(t *testing.T) {
+	var cases []shapeCase
+	for _, scheme := range []string{"a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9", "a9b9", "z39.50r", "s3", "x+0", "x.9", "x-9", "Z9", "a", "Z"} {
+		cases = append(cases, shapeCase{scheme + "://user:pw1@host e", "[REDACTED]host e"})
+	}
+	checkShapes(t, cases)
+}

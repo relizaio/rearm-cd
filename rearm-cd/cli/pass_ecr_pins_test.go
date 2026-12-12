@@ -152,3 +152,44 @@ func TestThePassSetIsEmptiedAtTheTopOfEveryPassAndNotBefore(t *testing.T) {
 	// A text registered in the standing set is not touched by the pass.
 	cli.ResetPassSecrets()
 }
+
+// A pass over an ECR deployment in which the apply of the repository Secret
+// fails goes on as it did before the typed secrets: it waits for the Secret,
+// reads it back and logs in with what it read; the failure of the apply is not
+// the end of the path.
+func TestAPassOverAnEcrDeploymentGoesOnAfterTheApplyOfTheRepositorySecretFailed(t *testing.T) {
+	inWorkspace(t)
+	seen := ecrService(t, "TOKEN-FROM-SERVER-2")
+	e := cli.GoldenEntry()
+	e.Address = passEcrHost + "/charts/shop"
+	world := ecrWorld(cli.ExportJSON(e))
+	failedApplies := 0
+	p := cli.RecordPass(t, func(program string, args []string) (string, bool) {
+		if program == string(cli.KubectlApp) && strings.Join(args, " ") == "apply --filename=-" && failedApplies == 0 {
+			failedApplies++
+			return "", true
+		}
+		return world(program, args)
+	})
+	controller.RunPass()
+	if failedApplies != 1 || len(*seen) != 1 {
+		t.Fatalf("%d failed applies, %d requests to the registry service", failedApplies, len(*seen))
+	}
+	cmds := p.Commands()
+	failedAt, loginAt, readsAfter := -1, -1, 0
+	for i, c := range cmds {
+		joined := strings.Join(c.Args, " ")
+		if c.Program == cli.KubectlApp && joined == "apply --filename=-" && failedAt < 0 {
+			failedAt = i
+		}
+		if failedAt >= 0 && i > failedAt && loginAt < 0 && c.Program == cli.KubectlApp && strings.HasPrefix(joined, "get secret") && strings.HasSuffix(joined, "-- ns-a---shop") {
+			readsAfter++
+		}
+		if c.Program == cli.HelmApp && strings.HasPrefix(joined, "registry login") {
+			loginAt = i
+		}
+	}
+	if failedAt < 0 || loginAt < failedAt || readsAfter != 4 {
+		t.Fatalf("the failed apply ran at %d, the login at %d, the reads of the Secret between them %d: %v", failedAt, loginAt, readsAfter, cmds)
+	}
+}

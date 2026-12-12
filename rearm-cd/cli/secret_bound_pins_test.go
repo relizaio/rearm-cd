@@ -102,3 +102,24 @@ func TestTheOutputRuleIsTheValueRuleThenTheShapesThenTheBound(t *testing.T) {
 		t.Fatalf("the order of the rules: %q", got)
 	}
 }
+
+// The count of the line between the ends is any number: the output rule
+// applied to its own result gives that result, whatever digits the count has.
+func TestTheBoundLineIsRecognisedForACountOfAnyDigits(t *testing.T) {
+	t.Cleanup(clearSecretSetsForTest)
+	clearSecretSetsForTest()
+	for _, dropped := range []int{1, 9, 10, 11, 22, 33, 44, 55, 66, 77, 88, 99, 100, 1000, 90909, 1032192} {
+		in := letters(16384 + dropped)
+		want := in[:8192] + lineOf(dropped) + in[len(in)-8192:]
+		once := Shown(in)
+		if once != want || len(once) != 16384+len(lineOf(dropped)) {
+			t.Fatalf("a count of %d: %d bytes out of %d", dropped, len(once), len(in))
+		}
+		if twice := Shown(once); twice != once {
+			t.Fatalf("a count of %d: the output rule applied twice is not once (%d bytes, then %d)", dropped, len(once), len(twice))
+		}
+		if again := boundOutput(once); again != once {
+			t.Fatalf("a count of %d: the bound applied twice is not once", dropped)
+		}
+	}
+}
