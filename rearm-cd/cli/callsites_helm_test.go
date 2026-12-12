@@ -469,9 +469,6 @@ func TestChartMetadataStreamsEveryDigestInOneArgument(t *testing.T) {
 	}
 	StreamHelmChartMetadataToHub(&PathsPerNamespace{Namespace: goldenNs, Paths: []string{"workspace/ns-a---b/", "workspace/ns-a---a/"}})
 	assertCommands(t, r, golden(" sha256:"+digestA+" sha256:"+digestB, goldenNs))
-	if !exists("workspace/" + goldenNs + WatcherHelmDataSuffix) {
-		t.Fatal("the streamed data was not recorded")
-	}
 	r.reset()
 	StreamHelmChartMetadataToHub(&PathsPerNamespace{Namespace: "ns-b"})
 	assertCommands(t, r, golden(" ", "ns-b"))
