@@ -254,19 +254,19 @@ func dockerTagSafeVersion(baseVersion string) string {
 	return re.ReplaceAllString(baseVersion, "_")
 }
 
-// The integration types of a plan product that the agent compares with.
-// Other texts are kept and written into the record as they are.
-const (
-	IntegrationNone      = "NONE"
-	IntegrationTarget    = "TARGET"
-	IntegrationUninstall = "UNINSTALL"
-)
-
+// produceAppConfigMapFromCdxComponents gives, per derived name, the values file
+// and the app version of the application components that cast no vote on the
+// integration type (cli/typerule.go); among several, the later one, as
+// before. A component that votes hands on no settings, wherever it stands, so
+// a stub cannot hand its settings to a managed entry.
 func produceAppConfigMapFromCdxComponents(cdxComponents *[]cdx.Component) map[string]appConfig {
 	appConfigMap := make(map[string]appConfig)
 	if nil != cdxComponents && len(*cdxComponents) > 0 {
 		for _, comp := range *cdxComponents {
 			if comp.Type == "application" {
+				if componentVotes(comp).any() {
+					continue
+				}
 				var appConfig appConfig
 				appConfig.ValuesFile = defaultValuesFile
 
@@ -276,8 +276,6 @@ func produceAppConfigMapFromCdxComponents(cdxComponents *[]cdx.Component) map[st
 					for _, prop := range *comp.Properties {
 						if prop.Name == "CONFIGURATION" && prop.Value != defaultValuesSetting {
 							appConfig.ValuesFile = prop.Value
-						} else if prop.Name == "reliza:devops:integrationType" {
-							appConfig.IntegrationType = prop.Value
 						} else if prop.Name == "HELM_APP_VERSION" {
 							// HELM_APP_VERSION: For external Helm charts (e.g., Jenkins 2.375.2)
 							// This is the actual application version inside the Helm chart
@@ -294,7 +292,7 @@ func produceAppConfigMapFromCdxComponents(cdxComponents *[]cdx.Component) map[st
 					// Your own products: use the product version directly (e.g., Reliza 25.03.0.13)
 					// No formatting needed - this is just metadata in Chart.yaml
 					appConfig.AppVersion = comp.Version
-				} else if appConfig.IntegrationType != IntegrationNone && appConfig.IntegrationType != IntegrationUninstall {
+				} else {
 					// No version found - log error and skip this component for this loop run
 					sugar.Errorw("No version found for an application component; its settings are not used in this pass",
 						"component", escapeText(comp.Name),
@@ -317,6 +315,10 @@ type DecodedExport struct {
 	Watch       []Namespace       // namespaces of refused entries that stay in the watcher's list
 	Entries     int               // Helm components in the export
 	Skipped     int               // of them: skipped by their integration type
+	// TypeNotApplied holds one element when a type is set for the agent's own
+	// entry (rule OWN_CHART_TYPE). That entry is processed as a managed one and
+	// is in Deployments; this list only says what is reported.
+	TypeNotApplied []RefusedEntry
 }
 
 // RefusedEntry is an entry of the export that broke a rule.
@@ -341,23 +343,74 @@ func DecodeExport(text string) (DecodedExport, error) {
 		return d, nil
 	}
 	appConfigs := produceAppConfigMapFromCdxComponents(bom.Components)
+	// One walk over every application component, before the entries: the
+	// type of a name does not depend on where anything stands.
+	votes := votesByName(*bom.Components)
 	standalone := isStandalone()
 	for _, comp := range *bom.Components {
 		if comp.MIMEType != HelmMimeType {
 			continue
 		}
 		d.Entries++
-		decodeEntry(&d, comp, appConfigs[derivedText(comp.Group)], standalone)
+		derived := derivedText(comp.Group)
+		integrationType, conflict := votes[derived].verdict()
+		if isOwnEntry(derived, comp.Name) {
+			// No vote counts for the agent's own entry: it is always managed.
+			if integrationType != TypeManaged || conflict {
+				noteTypeNotApplied(&d, comp.Group, derived)
+			}
+			integrationType, conflict = TypeManaged, false
+		}
+		decodeEntry(&d, comp, appConfigs[derived], integrationType, conflict, standalone)
 	}
 	return d, nil
 }
 
+// noteTypeNotApplied records once that a type was set for the agent's own
+// entry, however many entries or components name it.
+func noteTypeNotApplied(d *DecodedExport, group string, derived string) {
+	for _, e := range d.TypeNotApplied {
+		if e.derived == derived {
+			return
+		}
+	}
+	d.TypeNotApplied = append(d.TypeNotApplied, RefusedEntry{
+		Key:       cutEscaped(escapeText(derived), maxReportNameBytes),
+		Namespace: asWrittenText(groupNamespacePiece(group), maxReportNameBytes),
+		Rules:     []Rule{RuleOwnChartType},
+		derived:   derived,
+	})
+}
+
+// groupNamespacePiece is the text of a group before its first separator, as
+// ReARM wrote it, or empty without a separator.
+func groupNamespacePiece(group string) string {
+	nsPiece, _, hasSeparator := strings.Cut(group, groupSeparator)
+	if !hasSeparator {
+		return ""
+	}
+	return nsPiece
+}
+
 // decodeEntry applies the rules to one Helm entry of the export, in the order
-// of the README: a skipped entry is not checked, an entry to uninstall is
-// checked for its name only, and every broken rule of an entry is collected.
-func decodeEntry(d *DecodedExport, comp cdx.Component, app appConfig, standalone bool) {
+// of the README: an entry whose name has both types is refused with
+// TYPE_CONFLICT alone, a skipped entry is not checked, an entry to uninstall
+// is checked for its name only, and every broken rule of an entry is
+// collected.
+func decodeEntry(d *DecodedExport, comp cdx.Component, app appConfig, integrationType IntegrationType, conflict bool, standalone bool) {
 	derived := derivedText(comp.Group)
-	if app.IntegrationType == IntegrationNone || (app.IntegrationType == IntegrationTarget && comp.Version == "") {
+	if conflict {
+		// No other rule is applied: nothing will be done with its values.
+		var watch *Namespace
+		if nsText, _, err := splitGroup(comp.Group); err == nil {
+			if ns, err := ParseNamespace(nsText); err == nil {
+				watch = &ns
+			}
+		}
+		refuseEntry(d, comp.Group, derived, []Rule{RuleTypeConflict}, watch)
+		return
+	}
+	if integrationType == TypeNone {
 		d.Skipped++
 		if name, err := ParseDirectoryName(derived); err == nil {
 			d.Seen = append(d.Seen, name)
@@ -372,8 +425,8 @@ func decodeEntry(d *DecodedExport, comp cdx.Component, app appConfig, standalone
 			broken = append(broken, ruleErr.Rule)
 		}
 	}
-	rd := RearmDeployment{IntegrationType: app.IntegrationType}
-	namespaceValid := false
+	rd := RearmDeployment{IntegrationType: integrationType}
+	var watch *Namespace
 	nsText, productText, groupErr := splitGroup(comp.Group)
 	note(groupErr)
 	if groupErr == nil {
@@ -383,7 +436,7 @@ func decodeEntry(d *DecodedExport, comp cdx.Component, app appConfig, standalone
 		note(productErr)
 		if nsErr == nil {
 			rd.Namespace = ns
-			namespaceValid = true
+			watch = &ns
 		}
 		if productErr == nil {
 			rd.Product = product
@@ -395,7 +448,7 @@ func decodeEntry(d *DecodedExport, comp cdx.Component, app appConfig, standalone
 		}
 	}
 
-	if len(broken) == 0 && app.IntegrationType == IntegrationUninstall {
+	if len(broken) == 0 && integrationType == TypeUninstall {
 		// The cleanup works from the record; nothing else of the entry is used.
 		d.Deployments = append(d.Deployments, rd)
 		return
@@ -426,15 +479,17 @@ func decodeEntry(d *DecodedExport, comp cdx.Component, app appConfig, standalone
 		d.Deployments = append(d.Deployments, rd)
 		return
 	}
+	refuseEntry(d, comp.Group, derived, sortRules(broken), watch)
+}
 
-	nsPiece, _, hasSeparator := strings.Cut(comp.Group, groupSeparator)
-	if !hasSeparator {
-		nsPiece = ""
-	}
+// refuseEntry puts an entry into Refused, claims the directory an earlier
+// version of the agent made for it, and keeps its namespace watched when the
+// namespace passes.
+func refuseEntry(d *DecodedExport, group string, derived string, rules []Rule, watch *Namespace) {
 	d.Refused = append(d.Refused, RefusedEntry{
 		Key:       cutEscaped(escapeText(derived), maxReportNameBytes),
-		Namespace: asWrittenText(nsPiece, maxReportNameBytes),
-		Rules:     sortRules(broken),
+		Namespace: asWrittenText(groupNamespacePiece(group), maxReportNameBytes),
+		Rules:     rules,
 		derived:   derived,
 	})
 	// The claim: the directory an earlier version of the agent made for this
@@ -446,8 +501,8 @@ func decodeEntry(d *DecodedExport, comp cdx.Component, app appConfig, standalone
 			d.Seen = append(d.Seen, name)
 		}
 	}
-	if namespaceValid {
-		d.Watch = append(d.Watch, rd.Namespace)
+	if watch != nil {
+		d.Watch = append(d.Watch, *watch)
 	}
 }
 
@@ -713,8 +768,8 @@ type SecretTemplateResolver struct {
 	EnableOci  string
 }
 
-// RearmDeployment is one deployment of the export. Every field but the
-// integration type has a checked type (cli/names.go); a guard test keeps it so.
+// RearmDeployment is one deployment of the export. Every field has a checked
+// type (cli/names.go, cli/typerule.go); a guard test keeps it so.
 type RearmDeployment struct {
 	Name            DeploymentName
 	Namespace       Namespace
@@ -724,7 +779,7 @@ type RearmDeployment struct {
 	ArtHash         Digest
 	ConfigFile      ValuesFiles
 	AppVersion      AppVersion
-	IntegrationType string
+	IntegrationType IntegrationType
 }
 
 type ComponentAuth struct {
@@ -735,7 +790,6 @@ type ComponentAuth struct {
 }
 
 type appConfig struct {
-	IntegrationType string
-	ValuesFile      string
-	AppVersion      string
+	ValuesFile string
+	AppVersion string
 }

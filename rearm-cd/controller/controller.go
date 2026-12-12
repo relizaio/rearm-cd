@@ -89,6 +89,9 @@ func singleLoopRun() {
 		}
 		cli.LogExportChecked(decoded, unknownDirectories)
 		cli.ReportRefusedEntries(decoded.Refused)
+		// A type set for the agent's own entry is reported; the entry itself is
+		// processed below as a managed one.
+		cli.ReportTypeNotApplied(decoded.TypeNotApplied)
 
 		namespacesForWatcher := make(map[string]bool)
 		// A refused deployment that is left running stays watched.
@@ -100,7 +103,7 @@ func singleLoopRun() {
 		didDeploy := false
 
 		for _, rd := range rlzDeployments {
-			if rd.IntegrationType == cli.IntegrationUninstall {
+			if rd.IntegrationType == cli.TypeUninstall {
 				// Do NOT mark as seen - leave existingDeployments[rd.Name] = false
 				// so deleteObsoleteDeployments will uninstall it if present
 				namespacesForWatcher[rd.Namespace.String()] = true
