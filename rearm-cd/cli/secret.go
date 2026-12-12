@@ -453,10 +453,11 @@ func boundOutput(text string) string {
 }
 
 // isBounded says whether the text is already the result of the bound, so the
-// bound applied twice gives what it gives once.
+// bound applied twice gives what it gives once: a count line at the 8 KiB
+// border and at most 8 KiB after it, as the bound itself leaves it.
 func isBounded(text string) bool {
 	line := boundLine.FindString(text[boundHalf:])
-	return line != "" && len(text)-boundHalf-len(line) <= 2*boundHalf
+	return line != "" && len(text)-boundHalf-len(line) <= boundHalf
 }
 
 // shown is the output rule for what a program printed: the value rule, then
