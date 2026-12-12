@@ -517,7 +517,7 @@ func recordOf(rd *RearmDeployment) deployedRecord {
 		ArtHash:         cdx.Hash{Algorithm: cdx.HashAlgorithm(rd.ArtHash.exportSpelling()), Value: rd.ArtHash.Hex()},
 		ConfigFile:      rd.ConfigFile.String(),
 		AppVersion:      rd.AppVersion.String(),
-		IntegrationType: rd.IntegrationType,
+		IntegrationType: string(rd.IntegrationType),
 	}
 }
 
