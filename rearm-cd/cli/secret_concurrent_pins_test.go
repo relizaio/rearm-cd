@@ -7,11 +7,13 @@ package cli
 // lost update or a stale list of forms shows: a registered text that comes out
 // of the output rule as it went in, a text missing from its set, a text of
 // an earlier pass back in a set that was emptied. A panic of a goroutine is
-// turned into a failure of the test.
+// kept as a problem like the others. Each test ends in one assertion on all
+// the problems of its round, and the workers stop at the first one.
 
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -20,10 +22,33 @@ const (
 	concurrentTexts   = 40
 )
 
+// concurrentRun is what the workers of one round found wrong.
+type concurrentRun struct {
+	mu       sync.Mutex
+	problems []string
+	stop     atomic.Bool
+}
+
+func (r *concurrentRun) add(format string, args ...any) {
+	r.mu.Lock()
+	r.problems = append(r.problems, fmt.Sprintf(format, args...))
+	r.mu.Unlock()
+	r.stop.Store(true)
+}
+
+func (r *concurrentRun) first() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.problems) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d problems, the first: %s", len(r.problems), r.problems[0])
+}
+
 // inWorkers runs work in concurrentWorkers goroutines at once, each with its
-// number, after all of them are ready, and fails the test for a panic.
-func inWorkers(t *testing.T, work func(worker int)) {
-	t.Helper()
+// number, after all of them are ready. A panic of a worker is a problem.
+func inWorkers(work func(worker int, run *concurrentRun)) *concurrentRun {
+	run := &concurrentRun{}
 	var ready, done sync.WaitGroup
 	start := make(chan struct{})
 	ready.Add(concurrentWorkers)
@@ -33,17 +58,18 @@ func inWorkers(t *testing.T, work func(worker int)) {
 			defer done.Done()
 			defer func() {
 				if r := recover(); r != nil {
-					t.Errorf("worker %d panicked: %v", w, r)
+					run.add("worker %d panicked: %v", w, r)
 				}
 			}()
 			ready.Done()
 			<-start
-			work(w)
+			work(w, run)
 		}(w)
 	}
 	ready.Wait()
 	close(start)
 	done.Wait()
+	return run
 }
 
 func concurrentText(kind string, worker, i int) string {
@@ -54,8 +80,8 @@ func TestTextsRegisteredFromSeveralGoroutinesAreAllKept(t *testing.T) {
 	t.Cleanup(clearSecretSetsForTest)
 	for round := 0; round < 5; round++ {
 		clearSecretSetsForTest()
-		inWorkers(t, func(w int) {
-			for i := 0; i < 300; i++ {
+		run := inWorkers(func(w int, run *concurrentRun) {
+			for i := 0; i < 300 && !run.stop.Load(); i++ {
 				registerStandingText(concurrentText("standing", w, i))
 				if i < 60 {
 					registerPassText(concurrentText("pass", w, i))
@@ -63,14 +89,18 @@ func TestTextsRegisteredFromSeveralGoroutinesAreAllKept(t *testing.T) {
 			}
 		})
 		if len(standingTexts) != concurrentWorkers*300 || len(passTexts) != concurrentWorkers*60 {
-			t.Fatalf("round %d: %d standing and %d pass texts are kept, want %d and %d", round, len(standingTexts), len(passTexts), concurrentWorkers*300, concurrentWorkers*60)
+			run.add("%d standing and %d pass texts are kept, want %d and %d", len(standingTexts), len(passTexts), concurrentWorkers*300, concurrentWorkers*60)
 		}
-		for w := 0; w < concurrentWorkers; w++ {
+		for w := 0; w < concurrentWorkers && len(run.problems) == 0; w++ {
 			for i := 0; i < 300; i++ {
 				if !containsText(standingTexts, concurrentText("standing", w, i)) || (i < 60 && !containsText(passTexts, concurrentText("pass", w, i))) {
-					t.Fatalf("round %d: the texts of worker %d, number %d, are not both in their sets", round, w, i)
+					run.add("the texts of worker %d, number %d, are not both in their sets", w, i)
+					break
 				}
 			}
+		}
+		if run.first() != "" {
+			t.Fatalf("round %d: %s", round, run.first())
 		}
 	}
 }
@@ -79,18 +109,21 @@ func TestATextIsMaskedAsSoonAsItIsRegisteredWhateverTheOtherGoroutinesDo(t *test
 	t.Cleanup(clearSecretSetsForTest)
 	for round := 0; round < 4; round++ {
 		clearSecretSetsForTest()
-		inWorkers(t, func(w int) {
-			for i := 0; i < concurrentTexts; i++ {
+		run := inWorkers(func(w int, run *concurrentRun) {
+			for i := 0; i < concurrentTexts && !run.stop.Load(); i++ {
 				registerStandingText(concurrentText("standing", w, i))
 				registerPassText(concurrentText("pass", w, i))
 				for _, text := range []string{concurrentText("pass", w, i), concurrentText("standing", w, i), concurrentText("pass", w, i/2)} {
 					if got := maskValues("a line with " + text + " in it"); got != "a line with "+secretMask+" in it" {
-						t.Errorf("round %d: %q came out as %q", round, text, got)
+						run.add("%q came out as %q", text, got)
 						return
 					}
 				}
 			}
 		})
+		if run.first() != "" {
+			t.Fatalf("round %d: %s", round, run.first())
+		}
 	}
 }
 
@@ -101,7 +134,7 @@ func TestAResetOfThePassSetWhileTheFormsAreBuiltLeavesNothingOfBefore(t *testing
 		for i := 0; i < 300; i++ {
 			registerPassText(concurrentText("before", 0, i))
 		}
-		inWorkers(t, func(w int) {
+		run := inWorkers(func(w int, run *concurrentRun) {
 			if w == 0 {
 				ResetPassSecrets()
 				return
@@ -110,10 +143,13 @@ func TestAResetOfThePassSetWhileTheFormsAreBuiltLeavesNothingOfBefore(t *testing
 			maskValues("a line that holds none of them")
 		})
 		if len(passTexts) != 0 {
-			t.Fatalf("round %d: %d texts of before the reset are back in the set", round, len(passTexts))
+			run.add("%d texts of before the reset are back in the set", len(passTexts))
 		}
 		if got := maskValues(concurrentText("before", 0, 100)); got != concurrentText("before", 0, 100) {
-			t.Fatalf("round %d: a text of before the reset is still masked (%q): the forms of the old set were kept", round, got)
+			run.add("a text of before the reset is still masked (%q): the forms of the old set were kept", got)
+		}
+		if run.first() != "" {
+			t.Fatalf("round %d: %s", round, run.first())
 		}
 	}
 }
