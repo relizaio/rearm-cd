@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -27,63 +28,28 @@ func TestWatcherDeploymentAndNamespacesAreRead(t *testing.T) {
 		cmdOf(KubectlApp, "get", "namespaces", "--output=jsonpath={.items[*].metadata.name}"))
 }
 
-func TestWatcherSecretIsMadeThenAppliedFromInput(t *testing.T) {
+// The watcher's Secret is one apply from the input; its input holds each key
+// whole, for every shape. The rest of this call is in secret_sites_test.go.
+func TestWatcherSecretInputHoldsEachKeyWhole(t *testing.T) {
 	withAgentState(t)
-	t.Setenv("REARM_APIKEYID", "id-1")
-	t.Setenv("REARM_APIKEY", "key-1")
-	failCreate := false
-	r := record(t, func(c command, _ int) (runResult, error) {
-		if c.args[0] == "create" {
-			if failCreate {
-				return failWith("", "refused")
-			}
-			return runResult{Stdout: "kind: Secret\n"}, nil
-		}
-		return runResult{}, nil
-	})
-	create := func(id, key string) rec {
-		return cmdOf(KubectlApp, "create", "secret", "generic", "rearm-watcher", "--namespace="+goldenAgentNs,
-			"--from-literal=rearm-api-id="+id, "--from-literal=rearm-api-key="+key, "--dry-run=client", "--output=yaml")
-	}
-	apply := cmdOf(KubectlApp, "apply", "--filename=-")
-	applyWatcherSecret()
-	assertCommands(t, r, create("id-1", "key-1"), apply)
-	if string(r.cmds[1].Stdin) != "kind: Secret\n" || r.cmds[0].Args[3] != "rearm-watcher" {
-		t.Fatalf("recorded %v", r.cmds)
-	}
-	for _, a := range r.cmds[0].Args {
-		if a == "--" {
-			t.Fatal("no -- at kubectl create")
-		}
-	}
-
-	r.reset()
-	failCreate = true
-	applyWatcherSecret()
-	assertCommands(t, r, create("id-1", "key-1"))
-	failCreate = false
-
-	r.reset()
-	DryRun = true
-	logs := observeLog(t)
-	applyWatcherSecret()
-	assertCommands(t, r)
-	if logs.Len() != 1 || !strings.HasPrefix(logs.All()[0].Message, "DRY_RUN: would execute: ") {
-		t.Fatalf("expected one dry-run line, got %v", logs.All())
-	}
-	DryRun = false
-
-	r.reset()
-	t.Setenv("REARM_APIKEYID", "")
-	applyWatcherSecret()
-	assertCommands(t, r, create("", "key-1"), apply)
-
+	withHubKey(t)
+	r := record(t, nil)
 	forShapes(t, func(t *testing.T, s string) {
 		r.reset()
-		t.Setenv("REARM_APIKEYID", s)
-		t.Setenv("REARM_APIKEY", s)
+		t.Setenv("REARM_APIKEYID", s+"-id")
+		t.Setenv("REARM_APIKEY", s+"-key")
+		readHubKey()
 		applyWatcherSecret()
-		assertCommands(t, r, create(s, s), apply)
+		assertCommands(t, r, cmdOf(KubectlApp, "apply", "--filename=-"))
+		var m struct {
+			Data map[string][]byte `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(r.cmds[0].SecretInput), &m); err != nil {
+			t.Fatal(err)
+		}
+		if string(m.Data["rearm-api-id"]) != s+"-id" || string(m.Data["rearm-api-key"]) != s+"-key" || len(m.Data) != 2 {
+			t.Fatalf("data %q", m.Data)
+		}
 	})
 }
 
