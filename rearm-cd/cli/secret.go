@@ -442,7 +442,9 @@ func maskPatchBlocks(text string) string {
 // with one line between that says how many bytes are not shown.
 const boundHalf = 8 * 1024
 
-var boundLine = regexp.MustCompile(`^\n\[([0-9]+) bytes not shown\]\n`)
+// The count has at most 19 digits, which a text that fits in memory never
+// exceeds; a longer number is not the bound's own line.
+var boundLine = regexp.MustCompile(`^\n\[([0-9]{1,19}) bytes not shown\]\n`)
 
 func boundOutput(text string) string {
 	if len(text) <= 2*boundHalf || isBounded(text) {
