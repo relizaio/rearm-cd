@@ -115,7 +115,7 @@ func TestTheRecordKeepsItsShape(t *testing.T) {
 	withAgentState(t)
 	t.Chdir(t.TempDir())
 	writeFile(t, "workspace/ns-a---shop/"+RecordedDeloyedData, goldenRecord)
-	chart, ok := checkedRecord("workspace/ns-a---shop/"+RecordedDeloyedData, obsoleteName(t))
+	chart, ok := checkedRecordAt("workspace/ns-a---shop/"+RecordedDeloyedData, obsoleteName(t))
 	if !ok || chart.String() != "shop" {
 		t.Fatalf("%q %v", chart.String(), ok)
 	}

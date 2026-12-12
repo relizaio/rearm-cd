@@ -206,17 +206,17 @@ func deleteObsoleteDeployments(existingDeployments *map[cli.DeploymentName]bool)
 func collectExistingDeployments() (map[cli.DeploymentName]bool, []string) {
 	existingDeployments := make(map[cli.DeploymentName]bool)
 	var unknownDirectories []string
-	workspaceEntries, err := os.ReadDir("workspace")
+	workspaceDirs, err := cli.ListWorkspaceDirectories()
 	if err != nil {
 		sugar.Error(err)
 	}
-	for _, we := range workspaceEntries {
-		if !we.IsDir() || we.Name() == "watcher" || we.Name() == "lost+found" {
+	for _, dirName := range workspaceDirs {
+		if dirName == "watcher" || dirName == "lost+found" {
 			continue
 		}
-		name, err := cli.ParseDirectoryName(we.Name())
+		name, err := cli.ParseDirectoryName(dirName)
 		if err != nil {
-			unknownDirectories = append(unknownDirectories, we.Name())
+			unknownDirectories = append(unknownDirectories, dirName)
 			continue
 		}
 		existingDeployments[name] = false
@@ -248,7 +248,15 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 		}
 	}
 	groupPath := rd.Name.Dir()
-	os.MkdirAll(groupPath, 0700)
+	if err := cli.EnsureDeploymentDir(groupPath); err != nil {
+		// Not a real directory (a link, say): nothing is written through it.
+		sugar.Errorw("The deployment directory is not usable",
+			"deploymentName", name,
+			"namespace", namespace,
+			"error", err)
+		cli.RecordDeployFailure(name, namespace, cli.PhaseSecrets, err)
+		return false, err
+	}
 
 	var helmDownloadPa cli.ComponentAuth
 
@@ -318,7 +326,7 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 	if rd.ArtVersion.String() != lastHelmVer {
 		doDownloadChart = true
 	} else {
-		if _, err := os.Stat(groupPath + cli.GetChartNameFromDeployment(rd) + "/Chart.yaml"); err != nil {
+		if !cli.ChartDirectoryUsable(groupPath, rd) {
 			doDownloadChart = true
 		}
 	}

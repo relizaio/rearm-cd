@@ -19,7 +19,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"regexp"
 	"sort"
@@ -218,43 +217,16 @@ func pullHelmChartClassic(path string, rd *RearmDeployment, pa *ComponentAuth, h
 	return err
 }
 
+// DownloadHelmChart downloads the deployment's chart into the deployment
+// directory at path. helm writes into a download directory of its own,
+// <dir>.pull/, that is empty before every pull and is removed on every way
+// out. What comes out of it is looked at before anything of the deployment
+// directory changes (cli/workspace.go): exactly one regular file ending in
+// .tgz of at most 32 MiB. Only then it is stored as <chart>.tgz, the old chart
+// directory is replaced and the archive is unpacked in Go (cli/unpack.go).
+// A failed or refused download leaves what is in place.
 func DownloadHelmChart(path string, rd *RearmDeployment, pa *ComponentAuth, helmRepoInfo HelmRepoInfo) error {
-	cleanupHelmChart(path, rd.ArtUri.Part())
-
-	primary, secondary := pullHelmChartClassic, pullHelmChartOci
-	primaryKind, secondaryKind := "classic", "oci"
-	if helmRepoInfo.UseOci {
-		primary, secondary = pullHelmChartOci, pullHelmChartClassic
-		primaryKind, secondaryKind = "oci", "classic"
-	}
-
-	err := primary(path, rd, pa, helmRepoInfo)
-	if err != nil {
-		// Transport selection is a hostname heuristic, so it cannot know every
-		// registry: a failure on the guessed transport is not conclusive. Retry
-		// with the other one before failing the deployment. This is what keeps a
-		// chart on an unrecognised OCI registry deployable without an allowlist
-		// entry, and vice versa.
-		sugar.Infow("Helm chart download failed, retrying with the other transport",
-			"product", rd.Product.String(),
-			"chartName", helmRepoInfo.ChartName,
-			"tried", primaryKind,
-			"retryingWith", secondaryKind,
-			"error", err)
-		cleanupHelmChart(path, rd.ArtUri.Part())
-		if fallbackErr := secondary(path, rd, pa, helmRepoInfo); fallbackErr == nil {
-			err = nil
-		} else {
-			sugar.Errorw("Helm chart download failed on both transports",
-				"product", rd.Product.String(),
-				"chartName", helmRepoInfo.ChartName,
-				primaryKind+"Error", err,
-				secondaryKind+"Error", fallbackErr)
-		}
-	}
-	if err == nil {
-		err = unpackChartArchives(path)
-	}
+	err := downloadHelmChart(path, rd, pa, helmRepoInfo)
 	if err != nil {
 		sugar.Errorw("Failed to download helm chart",
 			"product", rd.Product.String(),
@@ -267,18 +239,67 @@ func DownloadHelmChart(path string, rd *RearmDeployment, pa *ComponentAuth, helm
 	return err
 }
 
-// unpackChartArchives unpacks every chart archive of the deployment's directory
-// into it, beside the agent's records there: kept unchanged by this change.
-// Without an archive the step fails and tar is not started.
-func unpackChartArchives(path string) error {
-	archives := chartArchives(path)
-	if len(archives) == 0 {
-		err := errors.New("no chart archive to unpack in the deployment directory")
-		sugar.Error(err.Error())
+func downloadHelmChart(path string, rd *RearmDeployment, pa *ComponentAuth, helmRepoInfo HelmRepoInfo) error {
+	d, err := openDeployment(path)
+	if err != nil {
 		return err
 	}
-	_, err := run(newCommand(TarApp, "-xzvf").plain(archives...).words("-C").plain(path).build())
-	return err
+	defer d.Close()
+	// The download directory goes with every way out of the function.
+	defer d.removeAll(downloadDirName)
+	destination := d.path + downloadDestination
+	chart := rd.ArtUri.Part().String()
+
+	primary, secondary := pullHelmChartClassic, pullHelmChartOci
+	primaryKind, secondaryKind := "classic", "oci"
+	if helmRepoInfo.UseOci {
+		primary, secondary = pullHelmChartOci, pullHelmChartClassic
+		primaryKind, secondaryKind = "oci", "classic"
+	}
+
+	if err := d.freshDownloadDir(); err != nil {
+		return err
+	}
+	err = primary(destination, rd, pa, helmRepoInfo)
+	if err != nil {
+		// Transport selection is a hostname heuristic, so it cannot know every
+		// registry: a failure on the guessed transport is not conclusive. Retry
+		// with the other one before failing the deployment. This is what keeps a
+		// chart on an unrecognised OCI registry deployable without an allowlist
+		// entry, and vice versa.
+		sugar.Infow("Helm chart download failed, retrying with the other transport",
+			"product", rd.Product.String(),
+			"chartName", helmRepoInfo.ChartName,
+			"tried", primaryKind,
+			"retryingWith", secondaryKind,
+			"error", err)
+		if err := d.freshDownloadDir(); err != nil {
+			return err
+		}
+		fallbackErr := secondary(destination, rd, pa, helmRepoInfo)
+		if fallbackErr != nil {
+			sugar.Errorw("Helm chart download failed on both transports",
+				"product", rd.Product.String(),
+				"chartName", helmRepoInfo.ChartName,
+				primaryKind+"Error", err,
+				secondaryKind+"Error", fallbackErr)
+			return err
+		}
+	}
+	// A transport reported success: look at what it left.
+	pulled, err := d.checkDownload()
+	if err != nil {
+		return err
+	}
+	if err := d.storeDownload(pulled, chart); err != nil {
+		return err
+	}
+	// The old chart directory goes only now, and the stored archive is unpacked.
+	d.forgetChart(chart)
+	if err := d.removeAll(chart); err != nil {
+		return err
+	}
+	return d.unpackChartArchive(chart)
 }
 
 // resolveCustomValuesFromHub fetches CUSTOM_VALUES from the hub and writes them
@@ -329,21 +350,17 @@ func resolveCustomValuesFromHub(groupPath string, rd *RearmDeployment) (bool, er
 	}
 
 	helmChartName := GetChartNameFromDeployment(rd)
-	customValuesFilePath := groupPath + helmChartName + "/" + CustomValuesFile
-	sugar.Debug("Writing CUSTOM_VALUES to: ", customValuesFilePath)
-	if err := os.RemoveAll(customValuesFilePath); err != nil {
-		sugar.Error("Failed to remove the previous custom values file: ", err)
-	}
-	customValuesFile, err := os.Create(customValuesFilePath)
+	customValuesFilePath := helmChartName + "/" + CustomValuesFile
+	sugar.Debug("Writing CUSTOM_VALUES to: ", groupPath+customValuesFilePath)
+	d, err := openDeployment(groupPath)
 	if err != nil {
-		return false, fmt.Errorf("create custom values file %s: %w", customValuesFilePath, err)
+		return false, fmt.Errorf("open the deployment directory %s: %w", groupPath, err)
 	}
-	defer customValuesFile.Close()
-	bytesWritten, writeErr := customValuesFile.WriteString(custValues)
-	if writeErr != nil {
-		return false, fmt.Errorf("write custom values to %s: %w", customValuesFilePath, writeErr)
+	defer d.Close()
+	if err := d.writeFile(customValuesFilePath, []byte(custValues), 0644); err != nil {
+		return false, fmt.Errorf("write custom values to %s: %w", groupPath+customValuesFilePath, err)
 	}
-	sugar.Debug("Wrote ", bytesWritten, " bytes to custom-values.yaml")
+	sugar.Debug("Wrote ", len(custValues), " bytes to custom-values.yaml")
 	return true, nil
 }
 
@@ -364,6 +381,9 @@ func MergeHelmValues(groupPath string, rd *RearmDeployment) error {
 	} else {
 		sugar.Debug("No CUSTOM_VALUES to merge, using default values only")
 	}
+	if err := clearOutputs(groupPath, WorkValues); err != nil {
+		return NewPhaseError(PhaseValuesMerge, err, "", "")
+	}
 	helmValuesCmd := merge.opt("--outfile", groupPath+WorkValues).values(groupPath + helmChartName).build()
 	sugar.Debug("Merge command: ", helmValuesCmd.display())
 	res, err := run(helmValuesCmd)
@@ -381,9 +401,31 @@ func MergeHelmValues(groupPath string, rd *RearmDeployment) error {
 	return nil
 }
 
+// clearOutputs prepares the paths of files a program is going to write: what
+// is there and is not a regular file (a link) is removed first.
+func clearOutputs(groupPath string, names ...string) error {
+	d, err := openDeployment(groupPath)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	for _, name := range names {
+		if err := d.clearOutput(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func ResolvePreviousDiffFile(groupPath string) error {
-	os.RemoveAll(groupPath + ValuesDiffPrev)
-	err := copyPrevValues(groupPath+ValuesDiff, groupPath+ValuesDiffPrev)
+	d, err := openDeployment(groupPath)
+	if err == nil {
+		defer d.Close()
+		err = d.removeAll(ValuesDiffPrev)
+		if err == nil {
+			err = copyPrevValues(d)
+		}
+	}
 	if err != nil {
 		sugar.Error("Failed to keep the previous values diff: ", err)
 	}
@@ -391,6 +433,9 @@ func ResolvePreviousDiffFile(groupPath string) error {
 }
 
 func ReplaceTagsForDiff(groupPath string, namespace string) error {
+	if err := clearOutputs(groupPath, ValuesDiff); err != nil {
+		return err
+	}
 	_, err := run(newCommand(RearmCliApp, "devops", "replacetags").
 		opt("--infile", groupPath+WorkValues).
 		opt("--outfile", groupPath+ValuesDiff).
@@ -401,6 +446,9 @@ func ReplaceTagsForDiff(groupPath string, namespace string) error {
 }
 
 func ReplaceTagsForInstall(groupPath string, namespace string) error {
+	if err := clearOutputs(groupPath, InstallValues); err != nil {
+		return NewPhaseError(PhaseTagReplace, err, "", "")
+	}
 	replaceTagsCmd := newCommand(RearmCliApp, "devops", "replacetags").
 		opt("--infile", groupPath+WorkValues).
 		opt("--outfile", groupPath+InstallValues).
@@ -422,15 +470,21 @@ func ReplaceTagsForInstall(groupPath string, namespace string) error {
 
 func IsValuesDiff(groupPath string) bool {
 	isDiff := false
-	prevVal, err := os.ReadFile(groupPath + ValuesDiffPrev)
-	if err != nil && os.IsNotExist(err) {
+	d, err := openDeployment(groupPath)
+	if err != nil {
+		sugar.Error(err)
+		return true
+	}
+	defer d.Close()
+	prevVal, err := d.readFile(ValuesDiffPrev, maxValuesFileBytes)
+	if err != nil && errors.Is(err, os.ErrNotExist) {
 		isDiff = true
 	} else if err != nil {
 		sugar.Error(err)
 	}
 
 	if !isDiff {
-		newVal, err := os.ReadFile(groupPath + ValuesDiff)
+		newVal, err := d.readFile(ValuesDiff, maxValuesFileBytes)
 		if err != nil {
 			sugar.Error(err)
 		}
@@ -457,7 +511,12 @@ func SetHelmChartAppVersion(groupPath string, rd *RearmDeployment) error {
 	var err error
 	if len(rd.AppVersion.String()) > 0 {
 		helmChartName := GetChartNameFromDeployment(rd)
-		err = setChartAppVersion(groupPath+helmChartName+"/Chart.yaml", rd.AppVersion.String())
+		var d *deploymentDir
+		d, err = openDeployment(groupPath)
+		if err == nil {
+			defer d.Close()
+			err = setChartAppVersion(d, helmChartName+"/Chart.yaml", rd.AppVersion.String())
+		}
 		if err != nil {
 			sugar.Error("Failed to set the chart's appVersion: ", err)
 		}
@@ -526,16 +585,24 @@ func RecordDeployedData(groupPath string, rd *RearmDeployment) {
 	if err != nil {
 		sugar.Error(err)
 	}
-	rdFile, err := os.Create(groupPath + RecordedDeloyedData)
+	d, err := openDeployment(groupPath)
 	if err != nil {
 		sugar.Error(err)
+		return
 	}
-	rdFile.Write(rdJson)
-	rdFile.Close()
+	defer d.Close()
+	if err := d.writeFile(RecordedDeloyedData, rdJson, 0644); err != nil {
+		sugar.Error(err)
+	}
 }
 
 func RecordHelmChartVersion(groupPath string, rd *RearmDeployment) {
-	if err := writeLastVersion(groupPath+LastVersionFile, rd.ArtVersion.String()); err != nil {
+	d, err := openDeployment(groupPath)
+	if err == nil {
+		defer d.Close()
+		err = writeLastVersion(d, rd.ArtVersion.String())
+	}
+	if err != nil {
 		sugar.Error("Failed to record the chart version: ", err)
 	}
 }
@@ -543,7 +610,12 @@ func RecordHelmChartVersion(groupPath string, rd *RearmDeployment) {
 // GetLastHelmVersion is the version in last_version. A content that does not
 // pass VERSION reads as none, which makes the agent download the chart again.
 func GetLastHelmVersion(groupPath string) string {
-	lastVerOut := readLastVersion(groupPath + LastVersionFile)
+	d, err := openDeployment(groupPath)
+	if err != nil {
+		return noLastVersion
+	}
+	defer d.Close()
+	lastVerOut := readLastVersion(d)
 	lastVerOut = strings.Replace(lastVerOut, "\n", "", -1)
 	if _, err := parseVersion(lastVerOut); err != nil {
 		return noLastVersion
@@ -610,16 +682,25 @@ func DeleteObsoleteDeployment(name DeploymentName) {
 	groupPath := name.Dir()
 	recordedDataPath := groupPath + RecordedDeloyedData
 
+	d, err := openDeployment(groupPath)
+	if err != nil {
+		// Not a real directory (a link, say): nothing is uninstalled and
+		// nothing is followed; the entry is left for a person.
+		sugar.Warnw("obsolete deployment directory is not usable", "key", escapeText(name.String()))
+		return
+	}
 	// Check if recorded deployment data file exists
-	if _, err := os.Stat(recordedDataPath); os.IsNotExist(err) {
+	if _, statErr := d.root.Lstat(RecordedDeloyedData); errors.Is(statErr, os.ErrNotExist) {
+		d.Close()
 		sugar.Warnw("Recorded deployment data not found for obsolete deployment, skipping cleanup",
 			"path", recordedDataPath)
 		// Still remove the directory to clean up
-		os.RemoveAll(groupPath)
+		RemoveDeploymentDirectory(groupPath)
 		return
 	}
 
-	chart, ok := checkedRecord(recordedDataPath, name)
+	chart, ok := checkedRecord(d, name)
+	d.Close()
 	if !ok {
 		sugar.Warnw("record refused", "key", escapeText(name.String()))
 		RecordRefusal(name.String(), name.Namespace().String(), PhaseHelmUninstall, []Rule{RuleRecord})
@@ -639,23 +720,22 @@ func DeleteObsoleteDeployment(name DeploymentName) {
 	deleteCdResources("sealedsecret", name.String())
 	deleteCdResources("sealedsecret", "ecr-"+name.String())
 	deleteCdResources("secret", name.String())
-	os.RemoveAll(groupPath)
+	RemoveDeploymentDirectory(groupPath)
 }
 
 // checkedRecord reads the record of a deployment directory and checks the
 // three fields the cleanup uses (rule RECORD). It gives the chart part to
 // uninstall, or false for a refused record: larger than 64 KiB, not JSON, or
 // failing one of the checks.
-func checkedRecord(path string, name DeploymentName) (ChartPart, bool) {
+func checkedRecord(d *deploymentDir, name DeploymentName) (ChartPart, bool) {
 	var none ChartPart
-	f, err := os.Open(path)
+	data, err := d.readFile(RecordedDeloyedData, maxRecordBytes)
 	if err != nil {
-		sugar.Error("Failed to read the record of an obsolete deployment: ", err)
-		return none, false
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxRecordBytes+1))
-	if err != nil || len(data) > maxRecordBytes {
+		var notRegular *notRegularError
+		directory := errors.As(err, &notRegular) && notRegular.isDirectory()
+		if !errors.Is(err, errTooLarge) && !directory {
+			sugar.Error("Failed to read the record of an obsolete deployment: ", err)
+		}
 		return none, false
 	}
 	var rec deployedRecord

@@ -231,27 +231,27 @@ func TestLastVersionIsReadWholeUpTo256BytesAndAsNoneBeyond(t *testing.T) {
 	dir := t.TempDir() + "/"
 	for _, n := range []int{0, 1, 255, 256} {
 		writeFile(t, dir+LastVersionFile, strings.Repeat("a", n))
-		if got := readLastVersion(dir + LastVersionFile); got != strings.Repeat("a", n) {
+		if got := readLastVersionAt(dir + LastVersionFile); got != strings.Repeat("a", n) {
 			t.Errorf("%d bytes: %d bytes read", n, len(got))
 		}
 	}
 	for _, n := range []int{257, 258, 1000} {
 		writeFile(t, dir+LastVersionFile, strings.Repeat("a", n))
-		if got := readLastVersion(dir + LastVersionFile); got != "none" {
+		if got := readLastVersionAt(dir + LastVersionFile); got != "none" {
 			t.Errorf("%d bytes: %d bytes read", n, len(got))
 		}
 	}
 	writeFile(t, dir+LastVersionFile, "1.2.3\n")
-	if got := readLastVersion(dir + LastVersionFile); got != "1.2.3\n" {
+	if got := readLastVersionAt(dir + LastVersionFile); got != "1.2.3\n" {
 		t.Errorf("a version with its line end: %q", got)
 	}
-	if got := readLastVersion(dir + "missing"); got != "none" {
+	if got := readLastVersionAt(dir + "missing"); got != "none" {
 		t.Errorf("missing: %q", got)
 	}
 	if err := os.MkdirAll(dir+"sub/"+LastVersionFile, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if got := readLastVersion(dir + "sub/" + LastVersionFile); got != "none" {
+	if got := readLastVersionAt(dir + "sub/" + LastVersionFile); got != "none" {
 		t.Errorf("a directory: %q", got)
 	}
 	if got := GetLastHelmVersion(dir + "sub/"); got != "none" {

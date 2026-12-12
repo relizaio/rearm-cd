@@ -273,7 +273,7 @@ func TestAnAppVersionOfEveryRealShapeIsOneJsonStringOnTheChartLine(t *testing.T)
 	} {
 		path := t.TempDir() + "/Chart.yaml"
 		writeFile(t, path, "name: x\nappVersion: 1\nversion: 0.1.0\n")
-		if err := setChartAppVersion(path, row.version); err != nil {
+		if err := setAppVersionAt(path, row.version); err != nil {
 			t.Fatal(err)
 		}
 		if got, want := readFile(t, path), "name: x\n"+row.line+"\nversion: 0.1.0\n"; got != want {

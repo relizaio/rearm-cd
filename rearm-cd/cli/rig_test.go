@@ -257,6 +257,7 @@ func withAgentState(t *testing.T) {
 	DryRun = false
 	ForceConflicts = false
 	argoInfo = ArgoInfo{}
+	resetWalkedCharts()
 	t.Cleanup(func() {
 		SecretsNamespace, RearmCdNamespace, DryRun, ForceConflicts, argoInfo = origSecrets, origAgent, origDry, origForce, origArgo
 	})

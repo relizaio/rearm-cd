@@ -226,12 +226,10 @@ var r2Phases = []struct {
 		after: func(c cli.Rec) bool { return r2Release(c) == "shop" },
 	},
 	{
-		name: "the app version cannot be written", phase: "HELM_INSTALL", message: "read workspace/ns-a---shop/shop/Chart.yaml: is a directory",
+		name: "the app version cannot be written", phase: "HELM_INSTALL", message: "workspace/ns-a---shop/shop/Chart.yaml: file is too large",
 		prepare: func(t *testing.T) {
-			if err := os.Remove("workspace/ns-a---shop/shop/Chart.yaml"); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Mkdir("workspace/ns-a---shop/shop/Chart.yaml", 0700); err != nil {
+			// A chart file over the limit that is read.
+			if err := os.WriteFile("workspace/ns-a---shop/shop/Chart.yaml", make([]byte, 4*1024*1024+1), 0600); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -432,7 +430,7 @@ func TestADeploymentWithCredentialsAppliesItsSecretWaitsForItAndDownloadsWithIt(
 	}
 }
 
-func TestTheChartFilesAreRemovedBeforeEachTransportAndNothingElse(t *testing.T) {
+func TestTheChartFilesAreKeptUntilTheDownloadHasPassedAndEachTransportPullsIntoAnEmptyDestination(t *testing.T) {
 	inWorkspace(t)
 	dir := "workspace/ns-a---shop/"
 	for path, text := range map[string]string{dir + "shop-0.9.0.tgz": "old archive", dir + "other-1.0.tgz": "another chart", dir + "shop/Chart.yaml": "old chart"} {
@@ -453,22 +451,22 @@ func TestTheChartFilesAreRemovedBeforeEachTransportAndNothingElse(t *testing.T) 
 		pulls++
 		_, oldErr := os.Stat(dir + "shop-0.9.0.tgz")
 		_, unpackedErr := os.Stat(dir + "shop/Chart.yaml")
-		_, firstErr := os.Stat(dir + "shop-1.2.3.tgz")
-		seen = append(seen, [3]bool{oldErr == nil, unpackedErr == nil, firstErr == nil})
+		left, _ := os.ReadDir(dir + ".pull/pad/out")
+		seen = append(seen, [3]bool{oldErr == nil, unpackedErr == nil, len(left) == 0})
 		if pulls == 1 {
-			// The first transport leaves its archive and fails.
-			if err := os.WriteFile(dir+"shop-1.2.3.tgz", []byte("half"), 0600); err != nil {
+			// The first transport leaves a file in its destination and fails.
+			if err := os.WriteFile(dir+".pull/pad/out/left.tgz", []byte("half"), 0600); err != nil {
 				t.Fatal(err)
 			}
 			return "", true
 		}
-		return "", false
+		return w.answer(program, args)
 	})
 	controller.RunPass()
-	if want := [][3]bool{{false, false, false}, {false, false, false}}; !reflect.DeepEqual(seen, want) {
-		t.Errorf("the files there at each pull (old archive, unpacked chart, archive of the first transport): %v, want %v: %v", seen, want, p.Commands())
+	if want := [][3]bool{{true, true, true}, {true, true, true}}; !reflect.DeepEqual(seen, want) {
+		t.Errorf("at each pull: the old archive, the unpacked chart and an empty destination: %v, want %v: %v", seen, want, p.Commands())
 	}
-	if !exists(t, dir+"other-1.0.tgz") {
-		t.Error("the archive of another chart was removed")
+	if exists(t, dir+"other-1.0.tgz") || exists(t, dir+"shop-0.9.0.tgz") || !exists(t, dir+"shop.tgz") {
+		t.Error("the archives of the deployment directory are not the one stored archive")
 	}
 }

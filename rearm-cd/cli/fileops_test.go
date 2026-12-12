@@ -83,7 +83,7 @@ func TestPreviousValuesAreCopiedOrMarkedMissing(t *testing.T) {
 	if got := readFile(t, dir+ValuesDiffPrev); got != "no prev values file present yet\n" {
 		t.Fatalf("marked %q", got)
 	}
-	if err := copyPrevValues(dir+ValuesDiffPrev, dir+"missing/"+ValuesDiffPrev); err == nil {
+	if err := copyPrevValuesAt(dir+ValuesDiffPrev, dir+"missing/"+ValuesDiffPrev); err == nil {
 		t.Fatal("a destination in a missing directory must be an error")
 	}
 }
@@ -111,10 +111,11 @@ func TestChartFilesAreRemovedButNeverAboveTheDirectory(t *testing.T) {
 	}
 
 	cleanupHelmChart(dir, uncheckedAddress(goldenChartUri).Part())
-	if exists(dir+"shop") || exists(dir+"shop-1.2.3.tgz") {
-		t.Fatal("the chart files are still there")
+	if exists(dir + "shop") {
+		t.Fatal("the chart directory is still there")
 	}
-	for _, f := range []string{dir + "other-1.0.0.tgz", dir + LastVersionFile, base + "/workspace/marker"} {
+	// The archives are replaced by the download, not removed with the chart.
+	for _, f := range []string{dir + "shop-1.2.3.tgz", dir + "other-1.0.0.tgz", dir + LastVersionFile, base + "/workspace/marker"} {
 		if !exists(f) {
 			t.Fatalf("%s was removed", f)
 		}
