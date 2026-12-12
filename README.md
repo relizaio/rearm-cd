@@ -218,3 +218,68 @@ The backup process:
 3. Uploads the encrypted file to the specified S3 bucket
 
 The password is handed to `openssl` exactly as `ENCRYPTION_PASSWORD` holds it. Versions of ReARM CD that ran `openssl` through a shell let the shell read a `$`, a backquote, a backslash or a double quote in the password first, so an archive made by such a version with such a password opens with what the shell made of it, not with the password as written.
+
+### Restoring
+
+ReARM CD uploads backups and never downloads one. A restore is done by hand,
+and in almost every case the right restore is an **empty workspace**.
+
+**What the workspace is.** ReARM CD's working memory: the charts it
+downloaded, the values it merged, and small records of what it installed last.
+All of it is rebuilt from ReARM and from the cluster. The backup lets you look
+up what ReARM CD had installed and with which values. ReARM CD does not need
+it to start again.
+
+**After a lost or damaged volume**
+
+1. Stop ReARM CD:
+   `kubectl scale statefulset <release>-rearm-cd -n <namespace> --replicas=0`
+2. Give it an empty volume: delete the PersistentVolumeClaim
+   `rearm-cd-workspace-<release>-rearm-cd-0`, or empty the volume.
+3. Start it: `kubectl scale statefulset <release>-rearm-cd -n <namespace> --replicas=1`
+4. On its first pass ReARM CD downloads every chart of the instance's plan and
+   runs one `helm upgrade --install` per deployment (with Argo CD: applies each
+   Application once). This is an ordinary upgrade to the version and values of
+   the plan.
+5. Look for leftovers. ReARM CD only uninstalls what it has a record for. A
+   deployment that was removed from the plan while the records were lost stays
+   installed. Compare `helm list -A` (with Argo CD:
+   `kubectl get applications -A -l reliza.io/type=cdresource`) with the
+   instance's plan and remove by hand what is no longer planned. Deleting an
+   Application of ReARM CD also removes what it deployed (Argo CD's resources
+   finalizer): delete one only for a deployment that is no longer planned.
+
+**Looking into an archive**
+
+```bash
+aws s3 cp s3://<bucket>/<archive>.tar.gz.enc .   # or any other S3 client
+IFS= read -r -s BACKUP_PASSWORD && export BACKUP_PASSWORD   # type or paste the configured ENCRYPTION_PASSWORD; it is not shown
+openssl enc -d -aes-256-cbc -a -pbkdf2 -iter 600000 -pass env:BACKUP_PASSWORD \
+  -in <archive>.tar.gz.enc -out workspace.tar.gz
+mkdir restored && tar -xzf workspace.tar.gz -C restored
+```
+
+Do this on a machine of your own, not in the ReARM CD pod. The archive holds
+one directory per deployment, named `<namespace>---<product>` in lower case.
+The files `install-values.yaml`, `argo-app.yaml` and `rearm-custom-values.yaml`
+can hold secrets in plain text: treat the unpacked archive as a secret and
+delete it when you are done. Opening an archive does not prove that it is the
+one ReARM CD uploaded; restrict who may write to the bucket.
+
+**Copying an archive back into the workspace**
+
+Do it only when nothing was installed, upgraded, uninstalled or taken out of
+the plan since the archive was made, with ReARM CD stopped the whole time. In
+every other case a restore must not bring back:
+
+| File or directory | Why not |
+|---|---|
+| the directory of a deployment that is no longer in the plan | from the record in it, ReARM CD uninstalls the Helm release (or deletes the Application) of that name on its first pass, also when someone else has installed it since |
+| `last_version`, `values-diff.yaml`, `values-diff-prev.yaml` | they say what was installed last. When they match the plan, ReARM CD installs nothing, although the cluster may run something else |
+| the unpacked chart and its `.tgz` | with a matching `last_version` the stored chart is used for the next install |
+| `objects.json` | it names the objects ReARM CD made by their ids. For an object that was made anew since, ReARM CD refuses the deployment until the file is removed |
+| `install-values.yaml`, `argo-app.yaml`, `rearm-custom-values.yaml`, `reposecret.yaml` | they are written again before use. An old copy only puts old secrets back on the volume |
+| `sealedCert.pem`, the directory `watcher/` | marks that the sealing certificate was sent and which watcher was installed. Without them ReARM CD sends and installs once more |
+
+That leaves nothing worth copying, which is why the empty workspace is the
+supported way.

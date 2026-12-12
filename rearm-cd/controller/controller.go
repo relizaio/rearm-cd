@@ -153,6 +153,7 @@ func singleLoopRun() {
 
 func Loop() {
 	loopInit()
+	cli.RemoveRetiredFiles()
 
 	go cli.StartBackupScheduler()
 
