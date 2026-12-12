@@ -15,7 +15,14 @@ fullnameOverride: ""
 
 createServiceAccount: true
 
+# The namespaces to watch: Kubernetes namespace names (RFC 1123 labels: lower-case letters,
+# digits and dashes, at most 63 characters, starting and ending with a letter or a digit)
+# joined by commas with no blanks. The whole value allnamespaces watches every namespace of
+# the cluster (a ClusterRole); an empty entry is passed over and an empty value watches nothing.
+# values.schema.json refuses any other value at install and upgrade.
 namespace: allnamespaces
+# Put before the namespace to make the sender id the watcher reports under. At most 193
+# characters and no control character; it may be empty. values.schema.json refuses any other value.
 sender: default
 
 rearmUri: "" # must be defined
