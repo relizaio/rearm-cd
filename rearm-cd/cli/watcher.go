@@ -17,32 +17,52 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
-	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
 const (
 	watcherPath                 = "workspace/watcher/"
 	watcherHelmLastKnownVersion = watcherPath + "lastKnownWatcherHelmVersion"
+	watcherValuesFile           = watcherPath + "values.json"
 	watcherDeploymentName       = "rearm-watcher-deployment"
+	watcherReleaseName          = "rearm-watcher"
+	// allNamespacesWord is the whole list that the watcher's chart and script
+	// read as every namespace of the cluster.
+	allNamespacesWord = "allnamespaces"
 )
 
+// InstallWatcher installs or upgrades the watcher with the namespaces of the
+// pass, or, with the switch enableWatcher off, removes the watcher this agent
+// has a record of installing (removeWatcherOnce).
 func InstallWatcher(namespacesForWatcher *map[string]bool) {
-	namespacesForWatcher = onlyExistingNamespaces(namespacesForWatcher)
-	namespacesForWatcherStr := ""
-	if nil != *namespacesForWatcher && len(*namespacesForWatcher) > 0 {
-		namespacesForWatcherStr = constructNamespaceStringFromMap(namespacesForWatcher)
+	if !enableWatcher {
+		removeWatcherOnce()
+		return
 	}
+	var wanted []string
+	if namespacesForWatcher != nil {
+		for ns := range *namespacesForWatcher {
+			wanted = append(wanted, ns)
+		}
+	}
+	list, counts := watcherNamespaces(wanted)
+	logWatchCounts(counts)
+	namespacesForWatcherStr := joinNamespaces(list)
 
 	isWatcherConfigUpdated := isWatcherConfigUpdated(namespacesForWatcherStr)
 
 	if isWatcherConfigUpdated {
 		sugar.Info("Watcher config was updated, proceeding with install")
-		installWatcherRoutine(namespacesForWatcherStr)
-		recordWatcherConfig()
+		// The record says that this agent tried to install a watcher: it is
+		// written after every try, and not when the step ended before Helm.
+		if installWatcherRoutine(namespacesForWatcherStr) {
+			recordWatcherConfig()
+		}
 	}
 
 }
@@ -55,6 +75,83 @@ func recordWatcherConfig() {
 	}
 	recVersionFile.Write([]byte(watcherHelmVersion))
 	recVersionFile.Close()
+}
+
+// watchCounts are the counts of the log line of the watcher's list.
+type watchCounts struct{ Given, Watched, Refused, NotExisting int }
+
+// watcherNamespaces returns the namespaces to hand to the watcher's chart,
+// sorted, and the counts for the log. An empty text is passed over and not
+// counted. A text that is no namespace name, and the reserved word, are left
+// out and counted as refused. Where the cluster's namespaces can be listed, a
+// namespace that does not exist is left out and counted; where they cannot,
+// every namespace that passed is kept. The cluster's answer is only used to
+// look names up.
+func watcherNamespaces(wanted []string) (list []Namespace, counts watchCounts) {
+	checked := make(map[string]Namespace)
+	for _, text := range wanted {
+		if text == "" {
+			continue
+		}
+		counts.Given++
+		ns, err := ParseNamespace(text)
+		if err != nil || ns.String() == allNamespacesWord {
+			counts.Refused++
+			continue
+		}
+		checked[ns.String()] = ns
+	}
+	names := make(map[string]bool, len(checked))
+	for text := range checked {
+		names[text] = true
+	}
+	existing := *onlyExistingNamespaces(&names)
+	counts.NotExisting = len(names) - len(existing)
+	for text := range existing {
+		list = append(list, checked[text])
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].String() < list[j].String() })
+	counts.Watched = len(list)
+	return list, counts
+}
+
+// joinNamespaces joins the namespaces with a plain comma. A namespace name
+// holds no comma, so the text is exact.
+func joinNamespaces(list []Namespace) string {
+	texts := make([]string, len(list))
+	for i, ns := range list {
+		texts[i] = ns.String()
+	}
+	return strings.Join(texts, ",")
+}
+
+var (
+	watchCountsMu   sync.Mutex
+	lastWatchCounts *watchCounts
+)
+
+// logWatchCounts writes the line of the watcher's list on the first pass
+// after a start and whenever a count changes: a warning when an element was
+// refused, else an info line. It holds counts only, never an element.
+func logWatchCounts(counts watchCounts) {
+	watchCountsMu.Lock()
+	unchanged := lastWatchCounts != nil && *lastWatchCounts == counts
+	lastWatchCounts = &counts
+	watchCountsMu.Unlock()
+	if unchanged {
+		return
+	}
+	fields := []interface{}{
+		"given", counts.Given,
+		"watched", counts.Watched,
+		"refused", counts.Refused,
+		"notExisting", counts.NotExisting,
+	}
+	if counts.Refused > 0 {
+		sugar.Warnw("watcher namespaces checked", fields...)
+	} else {
+		sugar.Infow("watcher namespaces checked", fields...)
+	}
 }
 
 type watcherDeploymentEnvSpec struct {
@@ -107,12 +204,10 @@ func GetWatcherCurrentNamespaces() string {
 }
 
 func isWatcherConfigUpdated(namespacesForWatcherStr string) bool {
-	// Check live namespace config from the running watcher deployment
-	// namespacesForWatcherStr uses \, as helm --set separator; live deployment stores plain ,
+	// Check live namespace config from the running watcher deployment.
 	// Sort both sides before comparing to avoid false positives from ordering differences
 	currentNamespaces := GetWatcherCurrentNamespaces()
-	desiredNamespaces := strings.ReplaceAll(namespacesForWatcherStr, `\,`, ",")
-	if strings.Compare(sortNamespaceString(desiredNamespaces), sortNamespaceString(currentNamespaces)) != 0 {
+	if strings.Compare(sortNamespaceString(namespacesForWatcherStr), sortNamespaceString(currentNamespaces)) != 0 {
 		sugar.Infow("Watcher namespace config changed",
 			"current", currentNamespaces,
 			"desired", namespacesForWatcherStr)
@@ -132,28 +227,76 @@ func isWatcherConfigUpdated(namespacesForWatcherStr string) bool {
 	return false
 }
 
-func installWatcherRoutine(namespacesForWatcherStr string) {
+// watcherValues is the values file the agent hands to the watcher's chart.
+// It is written by an encoder, so Helm reads no syntax inside a value.
+type watcherValues struct {
+	Namespace string              `json:"namespace"`
+	RearmUri  string              `json:"rearmUri"`
+	Image     *watcherImageValues `json:"image,omitempty"`
+}
+
+type watcherImageValues struct {
+	Repository string `json:"repository"`
+}
+
+// writeWatcherValues writes the values file: to a temporary file in the
+// directory, then renamed over the old one. The directory is 0700, the file
+// 0600.
+func writeWatcherValues(namespaces, rearmUri string) error {
+	v := watcherValues{Namespace: namespaces, RearmUri: rearmUri}
+	if len(watcherImage) > 0 {
+		v.Image = &watcherImageValues{Repository: watcherImage}
+	}
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	if err := os.MkdirAll(watcherPath, 0700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(watcherPath, ".values-*.json")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	_, writeErr := tmp.Write(data)
+	closeErr := tmp.Close()
+	if writeErr == nil {
+		writeErr = closeErr
+	}
+	if writeErr == nil {
+		writeErr = os.Rename(tmpName, watcherValuesFile)
+	}
+	if writeErr != nil {
+		os.Remove(tmpName)
+	}
+	return writeErr
+}
+
+// installWatcherRoutine applies the watcher's Secret, writes the values file
+// and runs helm upgrade --install, up to three times. It says whether Helm
+// was tried: when the values file cannot be written, Helm is not started in
+// this pass and the next pass tries again.
+func installWatcherRoutine(namespacesForWatcherStr string) bool {
 	applyWatcherSecret()
 	rearmUri := os.Getenv("REARM_URI")
 	if len(rearmUri) < 1 {
 		sugar.Fatal("URI environment variable must be defined for watcher installation")
 	}
+	if err := writeWatcherValues(namespacesForWatcherStr, rearmUri); err != nil {
+		sugar.Errorw("could not write the watcher's values file; the watcher is not installed in this pass", "error", err)
+		return false
+	}
 	retryLeft := 3
 	watcherInstalled := false
 	for !watcherInstalled && retryLeft > 0 {
-		// The namespace list goes to helm in one --set, where a comma inside a
-		// name would be helm's separator: kept unchanged by this change.
-		upgrade := newCommand(HelmApp, "upgrade", "--install").
+		_, err := runMutating(newCommand(HelmApp, "upgrade", "--install").
 			words(helmForceConflictsArgs()...).
 			opt("--namespace", RearmCdNamespace).
-			opt("--set", "namespace="+namespacesForWatcherStr).
-			opt("--set", "rearmUri="+rearmUri)
-		if len(watcherImage) > 0 {
-			upgrade.opt("--set", "image.repository="+watcherImage)
-		}
-		_, err := runMutating(upgrade.
+			opt("--values", watcherValuesFile).
 			opt("--version", watcherHelmVersion).
-			values("rearm-watcher", watcherHelmChart).
+			values(watcherReleaseName, watcherHelmChart).
 			build())
 		if err == nil {
 			watcherInstalled = true
@@ -163,6 +306,7 @@ func installWatcherRoutine(namespacesForWatcherStr string) {
 			waitBeforeRetry(2 * time.Second)
 		}
 	}
+	return true
 }
 
 // applyWatcherSecret makes the watcher's Secret from the agent's key: kubectl
@@ -189,17 +333,98 @@ func applyWatcherSecret() {
 	run(apply.input([]byte(res.Stdout)).build())
 }
 
-func sortNamespacesForWatcher(namespacesForWatcher *map[string]bool) []string {
-	var sortedNamespaces []string
-	for nskey := range *namespacesForWatcher {
-		sortedNamespaces = append(sortedNamespaces, nskey)
+// The lines the agent writes with the switch off. The look's two warnings
+// point to the README's steps for removing a watcher by hand.
+const (
+	watcherOffRemoving   = "watcher is switched off: removing the watcher release this agent installed"
+	watcherOffRemoved    = "watcher is switched off: the watcher release this agent installed was removed"
+	watcherOffNotRemoved = "watcher is switched off: the watcher release could not be removed; it is tried again on the next pass"
+	watcherOffPresent    = "watcher is switched off: a watcher is present that this agent has no record of installing; it is left as it is (README, The watcher: removing it by hand)"
+	watcherOffAbsent     = "watcher is switched off: no watcher is recorded and none is present"
+	watcherOffUnknown    = "watcher is switched off: no watcher is recorded; the cluster could not be asked whether one is present (README, The watcher: removing it by hand)"
+)
+
+var (
+	watcherOffMu sync.Mutex
+	// watcherOffSettled is set once per start, when the agent with the switch
+	// off has looked for a watcher it has no record of, or has removed its own.
+	watcherOffSettled bool
+)
+
+// removeWatcherOnce is the watcher's step with the switch off. With the
+// record, the agent uninstalls the release rearm-watcher in its own
+// namespace; after a success it removes the values file and the record, and
+// nothing else. A failure keeps the record, so the next pass tries again;
+// under DRY_RUN nothing starts and the record is kept. Without the record
+// nothing is removed: once per start the agent looks whether the watcher's
+// Deployment is there and says what it found in one line. The Secret
+// rearm-watcher is left in place.
+func removeWatcherOnce() {
+	_, err := os.Stat(watcherHelmLastKnownVersion)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		sugar.Errorw("watcher is switched off: the watcher's record cannot be read; nothing is removed in this pass", "error", err)
+		return
 	}
-	if len(sortedNamespaces) > 1 {
-		sort.Slice(sortedNamespaces, func(i, j int) bool {
-			return sortedNamespaces[i] < sortedNamespaces[j]
-		})
+	watcherOffMu.Lock()
+	defer watcherOffMu.Unlock()
+	if err == nil {
+		uninstallRecordedWatcher()
+		return
 	}
-	return sortedNamespaces
+	if watcherOffSettled {
+		return
+	}
+	watcherOffSettled = true
+	present, lookErr := watcherDeploymentPresent()
+	switch {
+	case lookErr != nil:
+		sugar.Warnw(watcherOffUnknown, "namespace", RearmCdNamespace)
+	case present:
+		sugar.Warnw(watcherOffPresent, "namespace", RearmCdNamespace, "deployment", watcherDeploymentName)
+	default:
+		sugar.Infow(watcherOffAbsent, "namespace", RearmCdNamespace)
+	}
+}
+
+// uninstallRecordedWatcher removes the release of the watcher this agent has
+// a record of installing.
+func uninstallRecordedWatcher() {
+	sugar.Infow(watcherOffRemoving, "namespace", RearmCdNamespace, "release", watcherReleaseName)
+	_, err := runMutating(newCommand(HelmApp, "uninstall").
+		opt("--namespace", RearmCdNamespace).
+		words("--ignore-not-found").
+		values(watcherReleaseName).
+		build())
+	if err != nil {
+		sugar.Errorw(watcherOffNotRemoved, "namespace", RearmCdNamespace, "release", watcherReleaseName, "error", err)
+		return
+	}
+	if DryRun {
+		return
+	}
+	for _, f := range []string{watcherValuesFile, watcherHelmLastKnownVersion} {
+		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+			sugar.Errorw("watcher is switched off: a file of the removed watcher could not be removed", "file", f, "error", err)
+		}
+	}
+	watcherOffSettled = true
+	sugar.Infow(watcherOffRemoved, "namespace", RearmCdNamespace, "release", watcherReleaseName)
+}
+
+// watcherDeploymentPresent is the look: one read of the watcher's Deployment
+// by its fixed name in the agent's own namespace. A Deployment that is not
+// there is an empty answer. It is a read and runs under DRY_RUN too. The
+// answer is not kept and not logged.
+func watcherDeploymentPresent() (bool, error) {
+	res, err := run(newCommand(KubectlApp, "get", "deployment", watcherDeploymentName).
+		opt("--namespace", RearmCdNamespace).
+		words("--ignore-not-found", "--output=jsonpath={.metadata.uid}").
+		quiet().
+		build())
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(res.Stdout) != "", nil
 }
 
 func sortNamespaceString(namespacesStr string) string {
@@ -209,18 +434,6 @@ func sortNamespaceString(namespacesStr string) string {
 	parts := strings.Split(namespacesStr, ",")
 	sort.Strings(parts)
 	return strings.Join(parts, ",")
-}
-
-func constructNamespaceStringFromMap(namespacesForWatcher *map[string]bool) string {
-	sortedNamespaces := sortNamespacesForWatcher(namespacesForWatcher)
-	namespacenamespacesForWatcherStr := ""
-	for _, nskey := range sortedNamespaces {
-		namespacenamespacesForWatcherStr += nskey + "\\,"
-	}
-	re := regexp.MustCompile(`\\,$`)
-	nsByteArr := re.ReplaceAll([]byte(namespacenamespacesForWatcherStr), []byte(""))
-	namespacenamespacesForWatcherStr = string(nsByteArr)
-	return namespacenamespacesForWatcherStr
 }
 
 // listClusterNamespaces returns the names of the namespaces that exist. A variable so tests can stand in

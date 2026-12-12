@@ -62,6 +62,13 @@ const (
 	NewArgoMode      = "NEW_ARGO"
 )
 
+// parseEnableWatcher reads the switch ENABLE_WATCHER: false, in any case of
+// letters, switches the watcher off; every other text, the empty one
+// included, leaves it on.
+func parseEnableWatcher(text string) bool {
+	return strings.ToLower(text) != "false"
+}
+
 func init() {
 	config := zap.NewProductionConfig()
 	config.EncoderConfig.EncodeTime = zapcore.TimeEncoderOfLayout(time.RFC3339)
@@ -94,13 +101,7 @@ func init() {
 	} else {
 		watcherHelmChart = "oci://registry.relizahub.com/library/rearm-watcher"
 	}
-	enableWatcher = true
-	if len(os.Getenv("ENABLE_WATCHER")) > 0 {
-		enableWatcherStr := os.Getenv("ENABLE_WATCHER")
-		if strings.ToLower(enableWatcherStr) == "false" {
-			enableWatcher = false
-		}
-	}
+	enableWatcher = parseEnableWatcher(os.Getenv("ENABLE_WATCHER"))
 	if len(os.Getenv("MODE")) > 0 {
 		EnvMode = os.Getenv("MODE")
 	} else {

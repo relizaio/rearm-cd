@@ -250,17 +250,7 @@ func TestTheCleanupGateCountsTheEntriesThatWereNotRefused(t *testing.T) {
 func TestARefusedDeploymentStaysWatchedWhenItsNamespaceIsValid(t *testing.T) {
 	inWorkspace(t)
 	p := pass(t, world{export: cli.ExportJSON(refusedVersion("ns-a---shop"), refusedVersion("Ns B---shop"))})
-	var lists []string
-	for _, c := range p.Commands() {
-		if c.Program != cli.HelmApp || len(c.Args) < 2 || c.Args[0] != "upgrade" {
-			continue
-		}
-		for _, a := range c.Args {
-			if list, ok := strings.CutPrefix(a, "--set=namespace="); ok {
-				lists = append(lists, list)
-			}
-		}
-	}
+	lists := p.WatcherLists()
 	if !reflect.DeepEqual(lists, []string{"ns-a"}) {
 		t.Fatalf("watcher namespace lists %q", lists)
 	}
