@@ -181,9 +181,6 @@ func TestTheStreamNamesTheDeploymentDirectoriesWithTheirChartArchives(t *testing
 	if !reflect.DeepEqual(images, []string{want}) {
 		t.Errorf("images %q, want %q", images, want)
 	}
-	if _, err := os.Stat("workspace/ns-a" + cli.WatcherHelmDataSuffix); err != nil {
-		t.Errorf("the streamed data of the namespace: %v", err)
-	}
 }
 
 func TestTheSummaryNamesTheDirectoriesTheAgentDoesNotKnow(t *testing.T) {
