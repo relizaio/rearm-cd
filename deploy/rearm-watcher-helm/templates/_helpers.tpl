@@ -37,14 +37,14 @@ Common labels
 {{- if .Chart.AppVersion }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 {{- end }}
-app.kubernetes.io/part-of: {{ include "rearm-watcher.fullname" . }}
-app.kubernetes.io/managed-by: {{ .Release.Service }}
-helm.sh/chart: {{ include "rearm-watcher.chart" . }}
+app.kubernetes.io/part-of: {{ include "rearm-watcher.fullname" . | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
+helm.sh/chart: {{ include "rearm-watcher.chart" . | quote }}
 {{- end }}
 
 {{/*
 Selector labels
 */}}
 {{- define "rearm-watcher.selectorLabels" -}}
-app.kubernetes.io/name: {{ include "rearm-watcher.fullname" . }}
+app.kubernetes.io/name: {{ include "rearm-watcher.fullname" . | quote }}
 {{- end }}
