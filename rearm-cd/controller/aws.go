@@ -21,24 +21,26 @@ import (
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	ecr "github.com/aws/aws-sdk-go-v2/service/ecr"
 	"github.com/relizaio/rearm-cd/cli"
 )
 
-func getRegionFromPaUrl(pa *cli.ComponentAuth) string {
-	urlParts := strings.Split(pa.Url, ".")
+func getRegionFromUrl(registryURL string) string {
+	urlParts := strings.Split(registryURL, ".")
 	return urlParts[3]
 }
 
-func getEcrToken(pa *cli.ComponentAuth) string {
-	region := getRegionFromPaUrl(pa)
+// getEcrToken asks AWS for a registry token with the ECR key pair, which
+// reaches the AWS library through cli.AWSCredentials only. The token is a
+// Secret from the moment the answer is decoded. Errors of the library are
+// logged after the output rule.
+func getEcrToken(keyID string, key cli.Secret, registryURL string) cli.Secret {
+	region := getRegionFromUrl(registryURL)
 	cfg, err := config.LoadDefaultConfig(context.TODO(),
 		config.WithRegion(region),
-		config.WithCredentialsProvider(
-			credentials.NewStaticCredentialsProvider(pa.Login, pa.Password, "")))
+		config.WithCredentialsProvider(cli.AWSCredentials(keyID, key)))
 	if err != nil {
-		sugar.Error(err)
+		sugar.Error(cli.Shown(err.Error()))
 	}
 
 	client := ecr.NewFromConfig(cfg)
@@ -46,7 +48,7 @@ func getEcrToken(pa *cli.ComponentAuth) string {
 
 	auth, err := client.GetAuthorizationToken(context.TODO(), &authParams)
 	if err != nil {
-		sugar.Error(err)
+		sugar.Error(cli.Shown(err.Error()))
 	}
 
 	// token is in form AWS:token, all base64-d
@@ -54,8 +56,8 @@ func getEcrToken(pa *cli.ComponentAuth) string {
 
 	decodedAuthToken, err := base64.StdEncoding.DecodeString(authToken)
 	if err != nil {
-		sugar.Error(err)
+		sugar.Error(cli.Shown(err.Error()))
 	}
 
-	return strings.Replace(string(decodedAuthToken), "AWS:", "", -1)
+	return cli.NewSecret(strings.Replace(string(decodedAuthToken), "AWS:", "", -1))
 }

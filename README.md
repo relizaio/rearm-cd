@@ -119,7 +119,7 @@ To enable dry run mode, set the `DRY_RUN` environment variable to `true`:
 DRY_RUN=true
 ```
 
-In this mode, ReARM CD will log all mutating helm and kubectl commands (install, upgrade, uninstall, delete, create namespace) but will not execute them. Read-only operations such as chart downloads, value merging, and metadata streaming will continue to run normally. Each logged line shows the program and its argument list, one argument after another; an argument that holds a blank, a quote or a control character is shown in double quotes.
+In this mode, ReARM CD will log all mutating helm and kubectl commands (install, upgrade, uninstall, delete, create namespace) but will not execute them. Read-only operations such as chart downloads, value merging, and metadata streaming will continue to run normally. Each logged line shows the program and its argument list, one argument after another; an argument that holds a blank, a quote or a control character is shown in double quotes. An input or a variable that holds a credential is named on the line and never shown, and a registry user name is printed as `[REDACTED]`.
 
 ## Debug Logging
 
@@ -130,6 +130,8 @@ LOG_LEVEL=debug
 ```
 
 This will output additional diagnostic information such as custom values resolution details and other internal state.
+
+No log level prints a password, a key, a token or the answers of the ReARM hub; for an answer, its length is logged. A registry user name is an identifier and is not masked: it can appear where a tool prints it in its own output.
 
 ## Names and values the agent accepts
 

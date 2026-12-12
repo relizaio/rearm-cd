@@ -17,26 +17,18 @@ package controller
 
 import (
 	"os"
-	"strings"
 	"time"
 
 	"github.com/relizaio/rearm-cd/cli"
 	"github.com/relizaio/rearm-cd/utils"
 	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 )
 
 var sugar *zap.SugaredLogger
 
 func init() {
-	config := zap.NewProductionConfig()
-	config.EncoderConfig.EncodeTime = zapcore.TimeEncoderOfLayout(time.RFC3339)
-	if strings.ToLower(os.Getenv("LOG_LEVEL")) == "debug" {
-		config.Level.SetLevel(zap.DebugLevel)
-	}
-	var logger, _ = config.Build()
-	defer logger.Sync()
-	sugar = logger.Sugar()
+	sugar = cli.NewLogger()
+	defer sugar.Sync()
 }
 
 func loopInit() {
@@ -65,6 +57,8 @@ func RunPass() {
 }
 
 func singleLoopRun() {
+	// The credentials read back in the last pass are no longer masked by value.
+	cli.ResetPassSecrets()
 	instManifest, err := cli.GetInstanceCycloneDX()
 
 	if err != nil {
@@ -251,7 +245,7 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 	groupPath := rd.Name.Dir()
 	os.MkdirAll(groupPath, 0700)
 
-	var helmDownloadPa cli.ComponentAuth
+	var helmDownloadPa cli.RegistryCredentials
 
 	doInstall := false
 	isError := false
@@ -260,30 +254,17 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 	if compAuth.Type == "ECR" {
 		// The ECR name is checked where it is made: ecr-<name> is a label
 		// value too, at most 63.
-		ecrName, ecrErr := rd.Name.EcrSecretName()
-		if ecrErr != nil {
+		if _, ecrErr := rd.Name.EcrSecretName(); ecrErr != nil {
 			cli.RecordRefusal(name, namespace, cli.PhaseSecrets, []cli.Rule{cli.RuleName})
 			sugar.Warnw("deployment refused", "key", name, "namespace", namespace, "rules", string(cli.RuleName))
 			return false, ecrErr
 		}
-		ecrSecretPath := groupPath + "ecrreposecret.yaml"
-		ecrSecretFile := utils.CreateFile(ecrSecretPath)
-		cli.ProduceEcrSecretYaml(ecrSecretFile, rd, compAuth, cli.SecretsNamespace)
-		cli.KubectlApply(ecrSecretPath)
-		cli.WaitUntilSecretCreated(ecrName, cli.SecretsNamespace)
-		ecrAuthPa := cli.ResolveHelmAuthSecret(ecrName)
-		ecrToken := getEcrToken(&ecrAuthPa)
-		var paForPlainSecret cli.ComponentAuth
-		paForPlainSecret.Login = "AWS"
-		paForPlainSecret.Password = ecrToken
-		paForPlainSecret.Type = "ECR"
-		paForPlainSecret.Url = ecrAuthPa.Url
-		secretPath := groupPath + "reposecret.yaml"
-		secretFile := utils.CreateFile(secretPath)
-		cli.ProducePlainSecretYaml(secretFile, rd, paForPlainSecret, cli.SecretsNamespace, helmInfo)
-		cli.KubectlApply(secretPath)
-		cli.WaitUntilSecretCreated(name, cli.SecretsNamespace)
-		helmDownloadPa = cli.ResolveHelmAuthSecret(name)
+		var ecrErr error
+		helmDownloadPa, ecrErr = cli.ResolveEcrCredentials(rd, compAuth, helmInfo, getEcrToken)
+		if ecrErr != nil {
+			cli.RecordDeployFailure(name, namespace, cli.PhaseSecrets, ecrErr)
+			return false, ecrErr
+		}
 	}
 
 	if compAuth.Type == "CREDS" {

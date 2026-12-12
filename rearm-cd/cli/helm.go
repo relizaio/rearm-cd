@@ -47,19 +47,50 @@ func InstallSealedCertificates() {
 	panic("Sealed Secrets controller not found - installation required")
 }
 
-func ResolveHelmAuthSecret(secretName string) ComponentAuth {
-	var pa ComponentAuth
+// ResolveHelmAuthSecret reads the credentials of a repository Secret back.
+// The password never exists as a plain string in the agent: kubectl's stdout
+// is declared a secret, decoded and trimmed as a Secret. The login and the
+// password are used without the blanks, tabs and line breaks at their ends,
+// which the shell dropped before; the login is an identifier and is not
+// masked by value. A failed read or a text that is not base64 gives empty
+// values, which a login refuses.
+func ResolveHelmAuthSecret(secretName string) RegistryCredentials {
+	var pa RegistryCredentials
 	username := readSecretField(secretName, "--output=jsonpath={.data.username}")
-	password := readSecretField(secretName, "--output=jsonpath={.data.password}")
+	password := readSecretPassword(secretName)
 	url := readSecretField(secretName, "--output=jsonpath={.data.url}")
 	pa.Type = "CREDS"
 	if strings.Contains(url, ".dkr.ecr.") && strings.Contains(url, "amazonaws.com") {
 		pa.Type = "ECR"
 	}
 	pa.Url = url
-	pa.Login = username
+	pa.Login = strings.Trim(username, trimmedBytes)
 	pa.Password = password
 	return pa
+}
+
+// readSecretPassword reads the password of a Secret in the secrets namespace
+// as a secret: the stdout of kubectl is never a plain string or a log line.
+func readSecretPassword(secretName string) Secret {
+	var none Secret
+	res, err := run(newCommand(KubectlApp, "get", "secret").
+		words("--output=jsonpath={.data.password}").
+		opt("--namespace", SecretsNamespace).
+		values(secretName).
+		quiet().
+		secretOutput().
+		build())
+	if err != nil {
+		// A failed read gives the empty password, whatever kubectl printed.
+		return none
+	}
+	password, err := secretFromBase64(res.Secret)
+	if err != nil {
+		// Not base64: the empty password, as for a failed read. Nothing of
+		// the text is logged.
+		return none
+	}
+	return password.Trimmed()
 }
 
 // readSecretField reads one field of a Secret in the secrets namespace and
@@ -176,14 +207,18 @@ func (hri HelmRepoInfo) classicRepoUri() string {
 	return "https://" + hri.RepoHost
 }
 
-func pullHelmChartOci(path string, rd *RearmDeployment, pa *ComponentAuth, hri HelmRepoInfo) error {
+// pullHelmChartOci logs in to the registry, unless the chart needs no
+// credentials, and pulls. The password reaches helm on its standard input;
+// the login is an argument, shown as [REDACTED] on any line that prints the
+// command. An empty login or password starts nothing and is an error.
+func pullHelmChartOci(path string, rd *RearmDeployment, pa *RegistryCredentials, hri HelmRepoInfo) error {
 	var err error
 	if pa.Type != "NOCREDS" {
-		// The password stands on the argument list: kept unchanged by this change.
 		_, err = run(newCommand(HelmApp, "registry", "login").
-			opt("--username", pa.Login).
-			opt("--password", pa.Password).
+			hidden("--username", pa.Login).
+			words("--password-stdin").
 			values(hri.RegistryHost).
+			secretInput(pa.Password, "registry password").
 			build())
 	}
 	if err == nil {
@@ -196,13 +231,16 @@ func pullHelmChartOci(path string, rd *RearmDeployment, pa *ComponentAuth, hri H
 	return err
 }
 
-func pullHelmChartClassic(path string, rd *RearmDeployment, pa *ComponentAuth, hri HelmRepoInfo) error {
+// pullHelmChartClassic adds the repository, updates it and pulls. With
+// credentials the password reaches helm on its standard input; helm reads it
+// there only when the user name is not empty, so an empty login or password
+// starts nothing and is an error.
+func pullHelmChartClassic(path string, rd *RearmDeployment, pa *RegistryCredentials, hri HelmRepoInfo) error {
 	var err error
 	repoUri := hri.classicRepoUri()
 	repoAdd := newCommand(HelmApp, "repo", "add").words("--force-update")
 	if pa.Type != "NOCREDS" {
-		// The password stands on the argument list: kept unchanged by this change.
-		repoAdd.opt("--username", pa.Login).opt("--password", pa.Password)
+		repoAdd.hidden("--username", pa.Login).words("--password-stdin").secretInput(pa.Password, "repository password")
 	}
 	_, err = run(repoAdd.values(hri.ChartName, repoUri).build())
 	if err == nil {
@@ -218,7 +256,7 @@ func pullHelmChartClassic(path string, rd *RearmDeployment, pa *ComponentAuth, h
 	return err
 }
 
-func DownloadHelmChart(path string, rd *RearmDeployment, pa *ComponentAuth, helmRepoInfo HelmRepoInfo) error {
+func DownloadHelmChart(path string, rd *RearmDeployment, pa *RegistryCredentials, helmRepoInfo HelmRepoInfo) error {
 	cleanupHelmChart(path, rd.ArtUri.Part())
 
 	primary, secondary := pullHelmChartClassic, pullHelmChartOci
@@ -306,16 +344,18 @@ func resolveCustomValuesFromHub(groupPath string, rd *RearmDeployment) (bool, er
 			"error", err)
 		return false, fmt.Errorf("fetch CUSTOM_VALUES for %s/%s: %w", rd.Namespace.String(), rd.Product.String(), err)
 	}
-	sugar.Debug("custValues response = ", propsFromCli)
+	// The answer holds values, which can hold secrets: its length and the
+	// names of its properties are logged, never a value.
 	var secretPropsResp SecretPropsCliResponse
 	if unmarshalErr := json.Unmarshal([]byte(propsFromCli), &secretPropsResp); unmarshalErr != nil {
 		sugar.Errorw("Failed to unmarshal CUSTOM_VALUES response",
 			"product", rd.Product.String(),
 			"namespace", rd.Namespace.String(),
-			"response", propsFromCli,
+			"responseBytes", len(propsFromCli),
 			"error", unmarshalErr)
 		return false, fmt.Errorf("unmarshal CUSTOM_VALUES for %s/%s: %w", rd.Namespace.String(), rd.Product.String(), unmarshalErr)
 	}
+	sugar.Debugw("custValues response", "responseBytes", len(propsFromCli), "properties", propertyKeys(secretPropsResp.Properties))
 
 	if len(secretPropsResp.Properties) == 0 {
 		sugar.Debug("No CUSTOM_VALUES found for product: ", rd.Product.String(), " namespace: ", rd.Namespace.String())
@@ -347,6 +387,15 @@ func resolveCustomValuesFromHub(groupPath string, rd *RearmDeployment) (bool, er
 	return true, nil
 }
 
+// propertyKeys are the names of the properties of an answer, never a value.
+func propertyKeys(props []ResolvedProperty) []string {
+	keys := make([]string, 0, len(props))
+	for _, p := range props {
+		keys = append(keys, p.Key)
+	}
+	return keys
+}
+
 func MergeHelmValues(groupPath string, rd *RearmDeployment) error {
 	sugar.Debug("=== Starting Helm Values Merge ===")
 	hasCustomValues, custValErr := resolveCustomValuesFromHub(groupPath, rd)
@@ -370,7 +419,7 @@ func MergeHelmValues(groupPath string, rd *RearmDeployment) error {
 	stdout, stderr := res.Stdout, res.Stderr
 	if err != nil {
 		sugar.Error("Failed to merge helm values: ", err)
-		sugar.Error("stdout: ", stdout)
+		sugar.Error("stdout: ", shown(stdout))
 		sugar.Error("stderr: ", stderr)
 		// Carry the subprocess output so the controller can classify and report
 		// this to ReARM. Only stdout/stderr -- never the argument list, which
@@ -412,7 +461,7 @@ func ReplaceTagsForInstall(groupPath string, namespace string) error {
 	stdout, stderr := res.Stdout, res.Stderr
 	if err != nil {
 		sugar.Error("Failed to replace tags: ", err)
-		sugar.Error("stdout: ", stdout)
+		sugar.Error("stdout: ", shown(stdout))
 		sugar.Error("stderr: ", stderr)
 		return NewPhaseError(PhaseTagReplace, err, stdout, stderr)
 	}
@@ -484,7 +533,7 @@ func InstallHelmChart(groupPath string, rd *RearmDeployment) error {
 		return nil
 	}
 	sugar.Error("Failed to install chart: ", err)
-	sugar.Error("stdout: ", stdout)
+	sugar.Error("stdout: ", shown(stdout))
 	sugar.Error("stderr: ", stderr)
 	return NewPhaseError(PhaseHelmInstall, err, stdout, stderr)
 }

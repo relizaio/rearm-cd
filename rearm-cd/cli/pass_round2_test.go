@@ -406,12 +406,14 @@ func TestADeploymentWithCredentialsAppliesItsSecretWaitsForItAndDownloadsWithIt(
 		return w.answer(program, args)
 	})
 	controller.RunPass()
-	cmds := p.Commands()
+	cmds := p.Full()
 	apply := cli.CmdOf(cli.KubectlApp, "apply", "--filename=workspace/ns-a---shop/reposecret.yaml")
 	wait := cli.CmdOf(cli.KubectlApp, "get", "secret", "--namespace="+agentNs, "--", "ns-a---shop")
-	login := cli.CmdOf(cli.HelmApp, "registry", "login", "--username=alice", "--password=s3cret", "--", "registry.example.com")
+	login := cli.CmdOf(cli.HelmApp, "registry", "login", "--username=alice", "--password-stdin", "--", "registry.example.com")
 	waited, applied, loginAt, waitAt, applyAt := 0, 0, -1, -1, -1
 	for i, c := range cmds {
+		in := c.SecretInput
+		c.SecretInput, c.InputLabel, c.Stdin, c.SecretEnvs, c.Env, c.SecretOut = "", "", nil, nil, nil, false
 		if reflect.DeepEqual(c, wait) {
 			waited++
 			waitAt = i
@@ -420,7 +422,7 @@ func TestADeploymentWithCredentialsAppliesItsSecretWaitsForItAndDownloadsWithIt(
 			applied++
 			applyAt = i
 		}
-		if reflect.DeepEqual(c, login) {
+		if reflect.DeepEqual(c, login) && in == "s3cret" {
 			loginAt = i
 		}
 	}

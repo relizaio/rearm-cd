@@ -165,28 +165,33 @@ func installWatcherRoutine(namespacesForWatcherStr string) {
 	}
 }
 
-// applyWatcherSecret makes the watcher's Secret from the agent's key: kubectl
-// prints the manifest (create with --dry-run=client), and a second kubectl
-// applies it from its input. When the first fails the second is not started.
-// Under DRY_RUN the step is logged once and nothing starts. The key stands on
-// the argument list and on the dry-run line: kept unchanged by this change.
-func applyWatcherSecret() {
-	create := newCommand(KubectlApp, "create", "secret", "generic", "rearm-watcher").
-		opt("--namespace", RearmCdNamespace).
-		opt("--from-literal", "rearm-api-id="+os.Getenv("REARM_APIKEYID")).
-		opt("--from-literal", "rearm-api-key="+os.Getenv("REARM_APIKEY")).
-		words("--dry-run=client", "--output=yaml").
-		build()
-	apply := newCommand(KubectlApp, "apply", "--filename=-")
-	if DryRun {
-		sugar.Info("DRY_RUN: would execute: ", create.display(), " | ", apply.build().display())
-		return
-	}
-	res, err := run(create)
+// The agent's key on the hub, read once at start. The ReARM CLI reads the
+// same variables from its own environment; the watcher gets them through its
+// Secret.
+var hubKeyID, hubKey Secret
+
+// readHubKey reads the hub key's id and the key, each from the first of its
+// two names that is set, as the CLI does.
+func readHubKey() {
+	hubKeyID = secretFromEnv("REARM_APIKEYID", "REARM_API_ID")
+	hubKey = secretFromEnv("REARM_APIKEY", "REARM_API_KEY")
+}
+
+// applyWatcherSecret makes the watcher's Secret from the agent's key: the
+// manifest is made in memory and given to kubectl on its standard input, so
+// the key is on no argument list and on no log line. A key id that is not set
+// gives an empty value, and the Secret is still applied. Under DRY_RUN the
+// command is logged with its input named, and nothing starts.
+func applyWatcherSecret() error {
+	manifest, err := plainSecretManifest(
+		secretMeta{Name: "rearm-watcher", Namespace: RearmCdNamespace},
+		nil,
+		map[string]Secret{"rearm-api-id": hubKeyID, "rearm-api-key": hubKey})
 	if err != nil {
-		return
+		sugar.Error(err.Error())
+		return err
 	}
-	run(apply.input([]byte(res.Stdout)).build())
+	return applySecretManifest(manifest, "Secret rearm-watcher")
 }
 
 func sortNamespacesForWatcher(namespacesForWatcher *map[string]bool) []string {

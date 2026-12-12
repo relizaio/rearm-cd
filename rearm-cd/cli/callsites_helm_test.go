@@ -26,7 +26,7 @@ func TestRepositorySecretFieldsAreReadByNameBehindTheDash(t *testing.T) {
 		return out
 	}
 	pa := ResolveHelmAuthSecret(goldenName)
-	if pa.Login != "user" || pa.Password != "pass" || pa.Url != "https://charts.example.com" || pa.Type != "CREDS" {
+	if pa.Login != "user" || pa.Password.reveal() != "pass" || pa.Url != "https://charts.example.com" || pa.Type != "CREDS" {
 		t.Fatalf("%+v", pa)
 	}
 	assertCommands(t, r, golden(goldenName)...)
@@ -58,20 +58,33 @@ func TestOciPullLogsInThenPulls(t *testing.T) {
 	r := record(t, nil)
 	rd := goldenDeployment()
 	hri := GetHelmRepoInfoFromDeployment(rd)
-	pa := &ComponentAuth{Login: "l", Password: "p", Type: "CREDS"}
-	login := func(host, l, p string) rec {
-		return cmdOf(HelmApp, "registry", "login", "--username="+l, "--password="+p, "--", host)
+	pa := &RegistryCredentials{Login: "l", Password: NewSecret("p"), Type: "CREDS"}
+	login := func(host, l string) rec {
+		return cmdOf(HelmApp, "registry", "login", "--username="+l, "--password-stdin", "--", host)
 	}
 	pull := func(ver, ref string) rec {
 		return cmdOf(HelmApp, "pull", "--version="+ver, "--destination="+goldenDir, "--", ref)
 	}
+	// The password is whole as the input of the login, and nothing else has one.
+	inputIs := func(t *testing.T, password string) {
+		t.Helper()
+		if r.cmds[0].SecretInput != password || r.cmds[0].InputLabel != "registry password" {
+			t.Fatalf("login input %q (%s)", r.cmds[0].SecretInput, r.cmds[0].InputLabel)
+		}
+		for _, c := range r.cmds[1:] {
+			if c.SecretInput != "" || c.Stdin != nil {
+				t.Fatalf("%v has an input", c)
+			}
+		}
+	}
 	if err := pullHelmChartOci(goldenDir, rd, pa, hri); err != nil {
 		t.Fatal(err)
 	}
-	assertCommands(t, r, login("registry.example.com", "l", "p"), pull(goldenVersion, "oci://registry.example.com/charts/shop"))
+	assertCommands(t, r, login("registry.example.com", "l"), pull(goldenVersion, "oci://registry.example.com/charts/shop"))
+	inputIs(t, "p")
 
 	r.reset()
-	pullHelmChartOci(goldenDir, rd, &ComponentAuth{Type: "NOCREDS"}, hri)
+	pullHelmChartOci(goldenDir, rd, &RegistryCredentials{Type: "NOCREDS"}, hri)
 	assertCommands(t, r, pull(goldenVersion, "oci://registry.example.com/charts/shop"))
 
 	r.reset()
@@ -79,7 +92,7 @@ func TestOciPullLogsInThenPulls(t *testing.T) {
 	if err := pullHelmChartOci(goldenDir, rd, pa, hri); err == nil {
 		t.Fatal("a failed login must be returned")
 	}
-	assertCommands(t, r, login("registry.example.com", "l", "p"))
+	assertCommands(t, r, login("registry.example.com", "l"))
 	r.answer = nil
 
 	forShapes(t, func(t *testing.T, s string) {
@@ -89,8 +102,9 @@ func TestOciPullLogsInThenPulls(t *testing.T) {
 		rdS := *rd
 		rdS.ArtVersion = uncheckedVersion(s)
 		r.reset()
-		pullHelmChartOci(goldenDir, &rdS, &ComponentAuth{Login: s, Password: s, Type: "CREDS"}, h)
-		assertCommands(t, r, login(s, s, s), pull(s, s))
+		pullHelmChartOci(goldenDir, &rdS, &RegistryCredentials{Login: s, Password: NewSecret(s), Type: "CREDS"}, h)
+		assertCommands(t, r, login(s, s), pull(s, s))
+		inputIs(t, s)
 	})
 }
 
@@ -99,12 +113,12 @@ func TestClassicPullAddsUpdatesAndPulls(t *testing.T) {
 	r := record(t, nil)
 	rd := goldenDeployment()
 	hri := GetHelmRepoInfoFromDeployment(rd)
-	pa := &ComponentAuth{Login: "l", Password: "p", Type: "CREDS"}
+	pa := &RegistryCredentials{Login: "l", Password: NewSecret("p"), Type: "CREDS"}
 	repoUri := "https://registry.example.com/charts"
 	golden := func(chart, uri, ver string, creds bool) []rec {
 		add := []string{"repo", "add", "--force-update"}
 		if creds {
-			add = append(add, "--username=l", "--password=p")
+			add = append(add, "--username=l", "--password-stdin")
 		}
 		add = append(add, "--", chart, uri)
 		return []rec{
@@ -113,11 +127,27 @@ func TestClassicPullAddsUpdatesAndPulls(t *testing.T) {
 			cmdOf(HelmApp, "pull", "--version="+ver, "--destination="+goldenDir, "--", chart+"/"+chart),
 		}
 	}
+	// With credentials the password is whole as the input of repo add, and
+	// nothing else has one.
+	inputIs := func(t *testing.T, password string) {
+		t.Helper()
+		for i, c := range r.cmds {
+			want := ""
+			if i == 0 {
+				want = password
+			}
+			if c.SecretInput != want || c.Stdin != nil {
+				t.Fatalf("%v has the input %q", c, c.SecretInput)
+			}
+		}
+	}
 	pullHelmChartClassic(goldenDir, rd, pa, hri)
 	assertCommands(t, r, golden(goldenChart, repoUri, goldenVersion, true)...)
+	inputIs(t, "p")
 	r.reset()
-	pullHelmChartClassic(goldenDir, rd, &ComponentAuth{Type: "NOCREDS"}, hri)
+	pullHelmChartClassic(goldenDir, rd, &RegistryCredentials{Type: "NOCREDS"}, hri)
 	assertCommands(t, r, golden(goldenChart, repoUri, goldenVersion, false)...)
+	inputIs(t, "")
 
 	r.reset()
 	r.answer = func(c command, _ int) (runResult, error) {
@@ -139,8 +169,9 @@ func TestClassicPullAddsUpdatesAndPulls(t *testing.T) {
 		rdS := *rd
 		rdS.ArtVersion = uncheckedVersion(s)
 		r.reset()
-		pullHelmChartClassic(goldenDir, &rdS, pa, h)
+		pullHelmChartClassic(goldenDir, &rdS, &RegistryCredentials{Login: "l", Password: NewSecret(s), Type: "CREDS"}, h)
 		assertCommands(t, r, golden(s, "https://"+s, s, true)...)
+		inputIs(t, s)
 	})
 }
 
@@ -180,7 +211,7 @@ func TestDownloadRemovesOldFilesTriesBothTransportsAndUnpacks(t *testing.T) {
 		cmdOf(HelmApp, "pull", "--version=1.2.3", "--destination="+goldenDir, "--", "shop/shop"),
 	}
 	untar := cmdOf(TarApp, "-xzvf", archive, "-C", goldenDir)
-	nocreds := &ComponentAuth{Type: "NOCREDS"}
+	nocreds := &RegistryCredentials{Type: "NOCREDS"}
 
 	prepare()
 	if err := DownloadHelmChart(goldenDir, rd, nocreds, GetHelmRepoInfoFromDeployment(rd)); err != nil {
