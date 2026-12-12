@@ -217,12 +217,13 @@ func copyFile(src string, dst string) error {
 	return os.WriteFile(dst, data, info.Mode().Perm())
 }
 
-// setChartAppVersion is `sed -i "s/^appVersion:.*$/appVersion: <v>/" <file>`:
-// every line that begins with appVersion: becomes `appVersion: <v>`, every
-// other byte stays, and the file is replaced through a temporary file in the
-// same directory. Without such a line the file is not touched. A version with
-// a line break is refused: sed fails on it, and written as it is it would add
-// a line to the file.
+// setChartAppVersion replaces every line that begins with appVersion: by
+// `appVersion: "<v>"`, the version as one JSON string, which YAML reads as a
+// double-quoted text: a colon, a # or a quote in it stays part of the value,
+// and a version that looks like a number stays a text. Every other byte stays,
+// and the file is replaced through a temporary file in the same directory.
+// Without such a line the file is not touched. A version with a line break is
+// still refused, as a second line behind the rule APP_VERSION.
 func setChartAppVersion(path string, version string) error {
 	if strings.Contains(version, "\n") {
 		return errors.New("refused to set the chart's appVersion: the version holds a line break")
@@ -245,7 +246,7 @@ func setChartAppVersion(path string, version string) error {
 		if strings.HasSuffix(line, "\n") {
 			ending = "\n"
 		}
-		lines[i] = "appVersion: " + version + ending
+		lines[i] = "appVersion: " + jsonString(version) + ending
 		changed = true
 	}
 	if !changed {

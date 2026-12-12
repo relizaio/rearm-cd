@@ -30,24 +30,39 @@ func TestTheArgoApplicationCarriesTheNamesOfTheDeployment(t *testing.T) {
 	if err := os.WriteFile(dir+InstallValues, []byte("replicas: 2\nimage: x\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	var b strings.Builder
-	if err := ProduceArgoApplicationYaml(&b, goldenDeployment(), "argocd", dir); err != nil {
+	if err := writeArgoApplication(dir+ArgoApplicationManifest, goldenDeployment(), "argocd", dir); err != nil {
 		t.Fatal(err)
 	}
-	want := "apiVersion: argoproj.io/v1alpha1\t\nkind: Application\nmetadata:\n  name: ns-a---shop\n  namespace: argocd\n" +
-		"  finalizers:\n    - resources-finalizer.argocd.argoproj.io\n  labels:\n    reliza.io/type: cdresource\n    reliza.io/name: ns-a---shop\n" +
-		"spec:\n  syncPolicy:\n    automated: {}\n  destination:\n    namespace: ns-a\n    server: https://kubernetes.default.svc\n  project: default\n" +
-		"  source:\n    chart: shop\n    helm:\n      values: |\n        replicas: 2\n        image: x\n" +
-		"    repoURL: registry.example.com/charts\n    targetRevision: 1.2.3"
-	if b.String() != want {
-		t.Errorf("the application:\n%s\nwant:\n%s", b.String(), want)
-	}
+	assertManifest(t, dir+ArgoApplicationManifest, `{
+  "apiVersion": "argoproj.io/v1alpha1",
+  "kind": "Application",
+  "metadata": {
+    "name": "ns-a---shop",
+    "namespace": "argocd",
+    "finalizers": ["resources-finalizer.argocd.argoproj.io"],
+    "labels": {"reliza.io/type": "cdresource", "reliza.io/name": "ns-a---shop"}
+  },
+  "spec": {
+    "syncPolicy": {"automated": {}},
+    "destination": {"namespace": "ns-a", "server": "https://kubernetes.default.svc"},
+    "project": "default",
+    "source": {
+      "chart": "shop",
+      "helm": {"values": "replicas: 2\nimage: x\n"},
+      "repoURL": "registry.example.com/charts",
+      "targetRevision": "1.2.3"
+    }
+  }
+}`)
 }
 
 func TestTheArgoApplicationIsAppliedAfterItsNamespaceIsMade(t *testing.T) {
 	withAgentState(t)
 	dir := t.TempDir() + "/"
 	r := record(t, nil)
+	if err := os.WriteFile(dir+InstallValues, []byte("a: 1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := installArgoApplication(dir, goldenDeployment(), "argocd"); err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +70,7 @@ func TestTheArgoApplicationIsAppliedAfterItsNamespaceIsMade(t *testing.T) {
 		cmdOf(KubectlApp, "get", "ns", "--", "ns-a"),
 		cmdOf(KubectlApp, "create", "ns", "ns-a"),
 		cmdOf(KubectlApp, "apply", "--filename="+dir+"argo-app.yaml"))
-	if got, err := os.ReadFile(dir + "argo-app.yaml"); err != nil || !strings.Contains(string(got), "name: ns-a---shop\n") {
+	if got, err := os.ReadFile(dir + "argo-app.yaml"); err != nil || !strings.Contains(string(got), `"name": "ns-a---shop"`) {
 		t.Errorf("the application file: %v %q", err, got)
 	}
 }

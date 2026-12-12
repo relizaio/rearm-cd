@@ -183,7 +183,7 @@ func TestAnAppVersionOfAnyAllowedLengthIsWrittenIntoTheChart(t *testing.T) {
 			t.Fatalf("%q: %v", version, err)
 		}
 		got, err := os.ReadFile(chartFile)
-		if want := "name: shop\nappVersion: " + version + "\nversion: 1.0.0\n"; err != nil || string(got) != want {
+		if want := "name: shop\nappVersion: \"" + version + "\"\nversion: 1.0.0\n"; err != nil || string(got) != want {
 			t.Errorf("app version %q: the chart is %q, want %q", version, got, want)
 		}
 	}
