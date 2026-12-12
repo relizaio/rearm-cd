@@ -22,8 +22,8 @@ package cli
 // secret refused at its source. Every expected value is written out here.
 
 import (
-	"bytes"
 	"encoding/json"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -312,16 +312,21 @@ func TestTheEcrSecretIsNotMadeForAnameOver63(t *testing.T) {
 		if err != nil || len(d.Deployments) != 1 {
 			t.Fatalf("%d: %+v %v", c.n, d, err)
 		}
-		var out bytes.Buffer
-		err = ProduceEcrSecretYaml(&out, &d.Deployments[0], auth, "rearm-cd")
+		path := t.TempDir() + "/" + EcrSecretManifest
+		err = WriteEcrSecret(path, &d.Deployments[0], auth, "rearm-cd")
 		ecr := "ecr-ns-a---" + strings.Repeat("p", c.n)
 		if c.want {
-			if err != nil || strings.Count(out.String(), "name: "+ecr+"\n") != 3 || !strings.Contains(out.String(), "url: registry.example.com/charts/shop") ||
-				!strings.Contains(out.String(), "namespace: rearm-cd\n") {
-				t.Errorf("%d: %v\n%s", c.n, err, out.String())
+			if err != nil {
+				t.Fatalf("%d: %v", c.n, err)
 			}
-		} else if ruleOfPin(err) != RuleName || out.Len() != 0 {
-			t.Errorf("%d: %v, %d bytes written", c.n, err, out.Len())
+			m := manifestFile(t, path)
+			if field(m, "metadata", "name") != ecr || field(m, "metadata", "labels", "reliza.io/name") != ecr ||
+				field(m, "spec", "template", "metadata", "labels", "reliza.io/name") != ecr ||
+				field(m, "spec", "template", "data", "url") != "registry.example.com/charts/shop" || field(m, "metadata", "namespace") != "rearm-cd" {
+				t.Errorf("%d: %v", c.n, m)
+			}
+		} else if _, statErr := os.Lstat(path); ruleOfPin(err) != RuleName || !os.IsNotExist(statErr) {
+			t.Errorf("%d: %v, the file: %v", c.n, err, statErr)
 		}
 	}
 }

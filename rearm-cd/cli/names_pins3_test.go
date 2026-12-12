@@ -87,7 +87,7 @@ func TestAnEmptyAppVersionLeavesTheChartAsItIs(t *testing.T) {
 	if err := SetHelmChartAppVersion(dir, rd); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := os.ReadFile(chartFile); string(got) != "name: shop\nappVersion: 2.0.1\nversion: 1.0.0\n" {
+	if got, _ := os.ReadFile(chartFile); string(got) != "name: shop\nappVersion: \"2.0.1\"\nversion: 1.0.0\n" {
 		t.Errorf("the chart: %q", got)
 	}
 }

@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/relizaio/rearm-cd/cli"
-	"github.com/relizaio/rearm-cd/utils"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
@@ -266,9 +265,10 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 			sugar.Warnw("deployment refused", "key", name, "namespace", namespace, "rules", string(cli.RuleName))
 			return false, ecrErr
 		}
-		ecrSecretPath := groupPath + "ecrreposecret.yaml"
-		ecrSecretFile := utils.CreateFile(ecrSecretPath)
-		cli.ProduceEcrSecretYaml(ecrSecretFile, rd, compAuth, cli.SecretsNamespace)
+		ecrSecretPath := groupPath + cli.EcrSecretManifest
+		if err := cli.WriteEcrSecret(ecrSecretPath, rd, compAuth, cli.SecretsNamespace); err != nil {
+			return manifestFailed(name, namespace, err)
+		}
 		cli.KubectlApply(ecrSecretPath)
 		cli.WaitUntilSecretCreated(ecrName, cli.SecretsNamespace)
 		ecrAuthPa := cli.ResolveHelmAuthSecret(ecrName)
@@ -278,9 +278,10 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 		paForPlainSecret.Password = ecrToken
 		paForPlainSecret.Type = "ECR"
 		paForPlainSecret.Url = ecrAuthPa.Url
-		secretPath := groupPath + "reposecret.yaml"
-		secretFile := utils.CreateFile(secretPath)
-		cli.ProducePlainSecretYaml(secretFile, rd, paForPlainSecret, cli.SecretsNamespace, helmInfo)
+		secretPath := groupPath + cli.RepositorySecretManifest
+		if err := cli.WritePlainSecret(secretPath, rd, paForPlainSecret, cli.SecretsNamespace, helmInfo); err != nil {
+			return manifestFailed(name, namespace, err)
+		}
 		cli.KubectlApply(secretPath)
 		cli.WaitUntilSecretCreated(name, cli.SecretsNamespace)
 		helmDownloadPa = cli.ResolveHelmAuthSecret(name)
@@ -288,10 +289,11 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 
 	if compAuth.Type == "CREDS" {
 		sugar.Debug("CREDS auth type detected for deployment: ", name, ", namespace: ", namespace)
-		secretPath := groupPath + "reposecret.yaml"
+		secretPath := groupPath + cli.RepositorySecretManifest
 		sugar.Debug("Creating sealed secret at: ", secretPath)
-		secretFile := utils.CreateFile(secretPath)
-		cli.ProduceSecretYaml(secretFile, rd, compAuth, cli.SecretsNamespace, helmInfo)
+		if err := cli.WriteRepositorySecret(secretPath, rd, compAuth, cli.SecretsNamespace, helmInfo); err != nil {
+			return manifestFailed(name, namespace, err)
+		}
 		sugar.Debug("Applying sealed secret for: ", name)
 		cli.KubectlApply(secretPath)
 		sugar.Debug("Waiting for secret to be created: ", name, " in namespace: ", cli.SecretsNamespace)
@@ -302,9 +304,10 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 	}
 
 	if compAuth.Type == "NOCREDS" {
-		secretPath := groupPath + "reposecret.yaml"
-		secretFile := utils.CreateFile(secretPath)
-		cli.ProduceSecretYaml(secretFile, rd, compAuth, cli.SecretsNamespace, helmInfo)
+		secretPath := groupPath + cli.RepositorySecretManifest
+		if err := cli.WriteRepositorySecret(secretPath, rd, compAuth, cli.SecretsNamespace, helmInfo); err != nil {
+			return manifestFailed(name, namespace, err)
+		}
 		cli.KubectlApply(secretPath)
 		cli.WaitUntilSecretCreated(name, cli.SecretsNamespace)
 		helmDownloadPa.Url = rd.ArtUri.String()
@@ -378,4 +381,16 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 	}
 
 	return !isError && doInstall, err
+}
+
+// manifestFailed ends a deployment whose repository secret could not be
+// written: it is logged and reported in the phase SECRETS, and nothing is
+// applied.
+func manifestFailed(name, namespace string, err error) (bool, error) {
+	sugar.Errorw("Failed to write a manifest of the deployment",
+		"deploymentName", name,
+		"namespace", namespace,
+		"error", err)
+	cli.RecordDeployFailure(name, namespace, cli.PhaseSecrets, err)
+	return false, err
 }
