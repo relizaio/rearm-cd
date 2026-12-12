@@ -16,16 +16,12 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN 
 package cli
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
-	"text/template"
 	"time"
 
 	cdx "github.com/CycloneDX/cyclonedx-go"
@@ -483,192 +479,6 @@ func GetComponentAuthByDeliverableDigest(delDigest, releaseNamespace string) (Co
 	return componentAuth["deliverableDownloadSecrets"], nil
 }
 
-func ProduceSecretYaml(w io.Writer, rd *RearmDeployment, compAuth ComponentAuth, namespace string, helmInfo HelmRepoInfo) {
-	secretTmpl :=
-		`apiVersion: bitnami.com/v1alpha1
-kind: SealedSecret
-metadata:
-  name: {{.Name}}
-  namespace: {{.Namespace}}
-  annotations:
-    sealedsecrets.bitnami.com/namespace-wide: "true"
-  labels:
-    reliza.io/type: cdresource
-    reliza.io/name: {{.Name}}
-    
-spec:
-  encryptedData:
-    username: {{.Username}}
-    password: {{.Password}}
-  template:
-    data:
-      url: {{.Url}}
-      name: {{.Name}}
-      type: helm
-      enableOCI: {{printf "%q" .EnableOci}}
-    metadata:
-      labels:
-        reliza.io/type: cdresource
-        reliza.io/name: {{.Name}}
-        argocd.argoproj.io/secret-type: repository`
-
-	var secTmplRes SecretTemplateResolver
-	secTmplRes.Name = rd.Name.String()
-	secTmplRes.Namespace = namespace
-	secTmplRes.Username = compAuth.Login
-	secTmplRes.Password = compAuth.Password
-	secTmplRes.Url = helmInfo.RepoHost
-	secTmplRes.EnableOci = strconv.FormatBool(helmInfo.UseOci)
-	if helmInfo.UseOci {
-		secTmplRes.Url = helmInfo.RepoHost
-	} else {
-		secTmplRes.Url = helmInfo.RepoUri
-	}
-	tmpl, err := template.New("secrettmpl").Parse(secretTmpl)
-	if err != nil {
-		panic(err)
-	}
-
-	err = tmpl.Execute(w, secTmplRes)
-	if err != nil {
-		panic(err)
-	}
-}
-
-func ProducePlainSecretYaml(w io.Writer, rd *RearmDeployment, compAuth ComponentAuth, namespace string, helmInfo HelmRepoInfo) {
-	sugar.Debug("ProducePlainSecretYaml - helmInfo: ", helmInfo)
-	secretTmpl :=
-		`apiVersion: v1
-kind: Secret
-metadata:
-  labels:
-    argocd.argoproj.io/secret-type: repository
-    reliza.io/type: cdresource
-    reliza.io/name: {{.Name}}
-  name: {{.Name}}
-  namespace: {{.Namespace}}
-type: Opaque
-data:
-  type: aGVsbQ==
-  url: {{.Url}}
-  name: {{.NameBase64}}
-  username: {{.Username}}
-  password: {{.Password}}
-  enableOCI: {{printf "%q" .EnableOci}}`
-	sugar.Debug("ProducePlainSecretYaml - EnableOci: ", helmInfo.UseOci)
-	sugar.Debug("ProducePlainSecretYaml - Url: ", helmInfo.RepoHost)
-	var secTmplRes SecretTemplateResolver
-	secTmplRes.Name = rd.Name.String()
-	secTmplRes.NameBase64 = base64.StdEncoding.EncodeToString([]byte(rd.Name.String()))
-	secTmplRes.Namespace = namespace
-	secTmplRes.Username = base64.StdEncoding.EncodeToString([]byte(compAuth.Login))
-	secTmplRes.Password = base64.StdEncoding.EncodeToString([]byte(compAuth.Password))
-	secTmplRes.EnableOci = base64.StdEncoding.EncodeToString([]byte(strconv.FormatBool(helmInfo.UseOci)))
-	if helmInfo.UseOci {
-		secTmplRes.Url = base64.StdEncoding.EncodeToString([]byte(helmInfo.RepoHost))
-	} else {
-		secTmplRes.Url = base64.StdEncoding.EncodeToString([]byte(helmInfo.RepoUri))
-	}
-	tmpl, err := template.New("secrettmpl").Parse(secretTmpl)
-	if err != nil {
-		panic(err)
-	}
-
-	err = tmpl.Execute(w, secTmplRes)
-	if err != nil {
-		panic(err)
-	}
-}
-
-func ProduceNoCredSecretYaml(w io.Writer, rd *RearmDeployment, compAuth ComponentAuth, namespace string, helmInfo HelmRepoInfo) {
-	secretTmpl :=
-		`apiVersion: v1
-kind: Secret
-metadata:
-  labels:
-    argocd.argoproj.io/secret-type: repository
-    reliza.io/type: cdresource
-    reliza.io/name: {{.Name}}
-  name: {{.Name}}
-  namespace: {{.Namespace}}
-type: Opaque
-data:
-  type: aGVsbQ==
-  url: {{.Url}}
-  name: {{.NameBase64}}
-  enableOCI: {{printf "%q" .EnableOci}}`
-
-	var secTmplRes SecretTemplateResolver
-	secTmplRes.Name = rd.Name.String()
-	secTmplRes.NameBase64 = base64.StdEncoding.EncodeToString([]byte(rd.Name.String()))
-	secTmplRes.Namespace = namespace
-	secTmplRes.Username = base64.StdEncoding.EncodeToString([]byte(compAuth.Login))
-	secTmplRes.Password = base64.StdEncoding.EncodeToString([]byte(compAuth.Password))
-	secTmplRes.EnableOci = base64.StdEncoding.EncodeToString([]byte(strconv.FormatBool(helmInfo.UseOci)))
-	if helmInfo.UseOci {
-		secTmplRes.Url = base64.StdEncoding.EncodeToString([]byte(helmInfo.RepoHost))
-	} else {
-		secTmplRes.Url = base64.StdEncoding.EncodeToString([]byte(helmInfo.RepoUri))
-	}
-
-	tmpl, err := template.New("secrettmpl").Parse(secretTmpl)
-	if err != nil {
-		panic(err)
-	}
-
-	err = tmpl.Execute(w, secTmplRes)
-	if err != nil {
-		panic(err)
-	}
-}
-
-func ProduceEcrSecretYaml(w io.Writer, rd *RearmDeployment, compAuth ComponentAuth, namespace string) error {
-	secretTmpl :=
-		`apiVersion: bitnami.com/v1alpha1
-kind: SealedSecret
-metadata:
-  name: {{.Name}}
-  namespace: {{.Namespace}}
-  annotations:
-    sealedsecrets.bitnami.com/namespace-wide: "true"
-  labels:
-    reliza.io/type: cdresource
-    reliza.io/name: {{.Name}}
-spec:
-  encryptedData:
-    username: {{.Username}}
-    password: {{.Password}}
-  template:
-    data:
-      url: {{.Url}}
-    metadata:
-      labels:
-        reliza.io/name: {{.Name}}
-        reliza.io/type: cdresource`
-
-	var secTmplRes SecretTemplateResolver
-	ecrName, err := rd.Name.EcrSecretName()
-	if err != nil {
-		return err
-	}
-	secTmplRes.Name = ecrName
-	secTmplRes.Namespace = namespace
-	secTmplRes.Username = compAuth.Login
-	secTmplRes.Password = compAuth.Password
-	secTmplRes.Url = rd.ArtUri.String()
-
-	tmpl, err := template.New("secrettmpl").Parse(secretTmpl)
-	if err != nil {
-		panic(err)
-	}
-
-	err = tmpl.Execute(w, secTmplRes)
-	if err != nil {
-		panic(err)
-	}
-	return nil
-}
-
 func WaitUntilSecretCreated(name string, namespace string) {
 	// The Secret is waited for by name, whoever made it: kept unchanged by this change.
 	runUntil(newCommand(KubectlApp, "get", "secret").
@@ -701,16 +511,6 @@ func InstallApplication(groupPath string, rd *RearmDeployment) error {
 		err = InstallHelmChart(groupPath, rd)
 	}
 	return err
-}
-
-type SecretTemplateResolver struct {
-	Name       string
-	Namespace  string
-	Username   string
-	Password   string
-	Url        string
-	NameBase64 string
-	EnableOci  string
 }
 
 // RearmDeployment is one deployment of the export. Every field but the
