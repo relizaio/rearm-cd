@@ -119,7 +119,7 @@ To enable dry run mode, set the `DRY_RUN` environment variable to `true`:
 DRY_RUN=true
 ```
 
-In this mode, ReARM CD will log all mutating helm and kubectl commands (install, upgrade, uninstall, delete, create namespace) but will not execute them. Read-only operations such as chart downloads, value merging, and metadata streaming will continue to run normally.
+In this mode, ReARM CD will log all mutating helm and kubectl commands (install, upgrade, uninstall, delete, create namespace) but will not execute them. Read-only operations such as chart downloads, value merging, and metadata streaming will continue to run normally. Each logged line shows the program and its argument list, one argument after another; an argument that holds a blank, a quote or a control character is shown in double quotes.
 
 ## Debug Logging
 
@@ -130,6 +130,46 @@ LOG_LEVEL=debug
 ```
 
 This will output additional diagnostic information such as custom values resolution details and other internal state.
+
+## Names and values the agent accepts
+
+ReARM CD checks every value of a deployment before it uses it. A value that does not pass its rule refuses the deployment (see the next section). The rules below are the ones an operator can influence; each expression is a Go regular expression matched against the whole value. In the expressions, `L` stands for `[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?`, `S` for `[A-Za-z0-9._-]+` and `SUB` for `[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*`.
+
+| Rule | The value | The rule |
+|---|---|---|
+| `GROUP` | the group of a Helm component of the instance's export: `<namespace>---<product name>` | cut once at the first `---`; both pieces non-empty |
+| `NAMESPACE` | the namespace of a product on the instance's plan, or of the instance | `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`, 1 to 63 characters (a Kubernetes namespace name) |
+| `PRODUCT` | the product name | `^[A-Za-z0-9 .-]+$`: ASCII letters, digits, the blank, `.` and `-` |
+| `NAME` | the name the agent derives: the namespace, `---` and the product name in lower case with each blank as `-` | `^SUB$`, at most 63 characters. For a chart whose registry credentials are of the ECR kind, `ecr-` and the name must also fit in 63 |
+| `CHART_ADDRESS` | the chart's address: the name of the Helm component | `^((oci\|https\|http)://)?L(\.L)*(:[0-9]{1,5})?(/S)+$`, no path part equal to `.` or `..`, at most 512 characters |
+| `CHART_PART` | the last part of the chart address, which is the chart's name | `^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$`, at most 53 characters, not ending in `.tgz` and not one of the file names the agent keeps in a deployment's directory. Without Argo CD it is the Helm release name and must also be `^SUB$` |
+| `VERSION` | the chart's version | `^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$` |
+| `DIGEST` | the first hash of the Helm component | algorithm `md5`, `sha1`, `sha256`, `sha384` or `sha512` (written in any case, with or without a dash); value `^[A-Fa-f0-9]{1,128}$`. No hash means no digest |
+| `VALUES_FILE` | the values file setting (`CONFIGURATION`) of a product on the plan; empty or `default` means `values.yaml` | 1 to 8 paths joined by `,`; each `^(\./)?S(/S)*$`, relative to the chart, no part equal to `.` or `..`, at most 255 characters; the whole setting at most 512 |
+| `APP_VERSION` | the `HELM_APP_VERSION` property, else the version of the application component | printable ASCII, at most 128 characters, no blank at either end |
+
+The agent also checks what it reads back from its own volume: the names of the directories under `workspace/` (`DIRECTORY_NAME`: the name passes `NAME` and its text up to the first `---` passes `NAMESPACE`), the record `recorded-deployed-data.json` of a deployment (`RECORD`: at most 64 KiB, its name and namespace those of its directory, its chart part passing `CHART_PART`) and `last_version` (`LAST_VERSION`: at most 256 bytes passing `VERSION`; anything else reads as no version, and the chart is downloaded again). The agent's own namespace (`MY_NAMESPACE`) must pass `NAMESPACE`; if it does not, the agent stops at its start with a message that names the variable.
+
+## What the agent does with a value it refuses
+
+- The agent does nothing for the deployment: no program is started, no directory is made, no file is written. The rest of the export is processed as usual.
+- A refused deployment that is installed keeps running as it is. It is neither upgraded nor uninstalled, and its directory is kept, until the value is corrected on ReARM. Correcting it needs nothing on the cluster.
+- Its namespace stays watched by the watcher when the namespace itself passes.
+- On every pass the agent logs one line `deployment refused` with the deployment's name, its namespace and the names of the rules it broke, and reports the same to ReARM, where it is listed on the instance's page.
+- On the first pass after a start, and whenever one of its numbers changes, the agent logs one line `export checked` with the counts `entries`, `accepted`, `skipped`, `refused` and `unknownDirectories`. After an upgrade of the agent, `refused 0` and `unknownDirectories 0` mean there is nothing to do.
+
+## What the agent no longer removes, and how to remove it
+
+Everything not listed here is removed by the agent as before. A deployment refused for its chart address, version, digest, values file setting or app version is still uninstalled when it is set to uninstall or taken off the plan.
+
+**Before you uninstall anything by hand**, list the Helm releases of the namespace (`helm list --namespace <namespace>`) and compare them with the plan. The steps below name a release by the chart's name and the namespace only, and the same release can belong to another product: after a rename the renamed product owns the release of the same name, and two products of one namespace whose chart addresses end in the same name share one release. Where another product on the plan owns the release, delete the directory and uninstall nothing.
+
+1. **A deployment whose name Kubernetes does not accept** (rule `NAME` or `PRODUCT`). A chart without registry credentials and without Argo CD could be installed under such a name. It keeps running, and the agent neither upgrades nor uninstalls it, not when it is set to uninstall and not when the product is taken off the plan. While it is on the plan it is reported on every pass; once it is off the plan its directory is counted under `unknownDirectories`.
+   - *Rename the product* on ReARM so that the name passes. The next pass takes the running release over under the new name and upgrades it in place; from then on it is upgraded and uninstalled as usual. The old directory under `workspace/` stays and is deleted by hand; nothing is uninstalled for it, because the renamed product now owns its release.
+   - *Or remove it by hand*: uninstall the Helm release whose name is the last part of the chart address, in the deployment's namespace, and delete the directory `workspace/<name>/` on the agent's volume.
+   - For a product name with a `/`, the agent removes the top directory itself once the product is off the plan, as before; the release has to be uninstalled by hand.
+2. **Any other directory under `workspace/` whose name does not pass** (`DIRECTORY_NAME`): one restored from a backup or made by hand, or the old directory of a renamed product. It is left alone and counted under `unknownDirectories`, with up to ten names in the `export checked` line. Delete it by hand. If a record lies in it and its release should go, uninstall the release that the record names (the chart's name, in the record's namespace) first, unless a renamed product now owns the release.
+3. **A directory whose record the agent does not trust** (`RECORD`): the record's name is not the directory's, its namespace is not a valid name or not the one the directory's name begins with, its chart's name does not pass, or it cannot be read. The directory is kept and nothing is uninstalled; every pass logs one line `record refused` and reports it. Look at the record, then remove by hand: without Argo CD the Helm release named after the chart, in the namespace the directory's name begins with (the text before its first `---`); with Argo CD the Application named like the directory, in the secrets namespace; the SealedSecret and the Secret named like the directory and the SealedSecret `ecr-` plus that name, in the secrets namespace (all carry the label `reliza.io/name` with that name); then the directory. The report stops when the directory is gone.
 
 ## The watcher
 
@@ -194,3 +234,70 @@ The backup process:
 1. Creates a tar.gz archive of the workspace directory
 2. Encrypts it using `openssl enc -aes-256-cbc -a -pbkdf2 -iter 600000 -salt`
 3. Uploads the encrypted file to the specified S3 bucket
+
+The password is handed to `openssl` exactly as `ENCRYPTION_PASSWORD` holds it. Versions of ReARM CD that ran `openssl` through a shell let the shell read a `$`, a backquote, a backslash or a double quote in the password first, so an archive made by such a version with such a password opens with what the shell made of it, not with the password as written.
+
+### Restoring
+
+ReARM CD uploads backups and never downloads one. A restore is done by hand,
+and in almost every case the right restore is an **empty workspace**.
+
+**What the workspace is.** ReARM CD's working memory: the charts it
+downloaded, the values it merged, and small records of what it installed last.
+All of it is rebuilt from ReARM and from the cluster. The backup lets you look
+up what ReARM CD had installed and with which values. ReARM CD does not need
+it to start again.
+
+**After a lost or damaged volume**
+
+1. Stop ReARM CD:
+   `kubectl scale statefulset <release>-rearm-cd -n <namespace> --replicas=0`
+2. Give it an empty volume: delete the PersistentVolumeClaim
+   `rearm-cd-workspace-<release>-rearm-cd-0`, or empty the volume.
+3. Start it: `kubectl scale statefulset <release>-rearm-cd -n <namespace> --replicas=1`
+4. On its first pass ReARM CD downloads every chart of the instance's plan and
+   runs one `helm upgrade --install` per deployment (with Argo CD: applies each
+   Application once). This is an ordinary upgrade to the version and values of
+   the plan.
+5. Look for leftovers. ReARM CD only uninstalls what it has a record for. A
+   deployment that was removed from the plan while the records were lost stays
+   installed. Compare `helm list -A` (with Argo CD:
+   `kubectl get applications -A -l reliza.io/type=cdresource`) with the
+   instance's plan and remove by hand what is no longer planned. Deleting an
+   Application of ReARM CD also removes what it deployed (Argo CD's resources
+   finalizer): delete one only for a deployment that is no longer planned.
+
+**Looking into an archive**
+
+```bash
+aws s3 cp s3://<bucket>/<archive>.tar.gz.enc .   # or any other S3 client
+IFS= read -r -s BACKUP_PASSWORD && export BACKUP_PASSWORD   # type or paste the configured ENCRYPTION_PASSWORD; it is not shown
+openssl enc -d -aes-256-cbc -a -pbkdf2 -iter 600000 -pass env:BACKUP_PASSWORD \
+  -in <archive>.tar.gz.enc -out workspace.tar.gz
+mkdir restored && tar -xzf workspace.tar.gz -C restored
+```
+
+Do this on a machine of your own, not in the ReARM CD pod. The archive holds
+one directory per deployment, named `<namespace>---<product>` in lower case.
+The files `install-values.yaml`, `argo-app.yaml` and `rearm-custom-values.yaml`
+can hold secrets in plain text: treat the unpacked archive as a secret and
+delete it when you are done. Opening an archive does not prove that it is the
+one ReARM CD uploaded; restrict who may write to the bucket.
+
+**Copying an archive back into the workspace**
+
+Do it only when nothing was installed, upgraded, uninstalled or taken out of
+the plan since the archive was made, with ReARM CD stopped the whole time. In
+every other case a restore must not bring back:
+
+| File or directory | Why not |
+|---|---|
+| the directory of a deployment that is no longer in the plan | from the record in it, ReARM CD uninstalls the Helm release (or deletes the Application) of that name on its first pass, also when someone else has installed it since |
+| `last_version`, `values-diff.yaml`, `values-diff-prev.yaml` | they say what was installed last. When they match the plan, ReARM CD installs nothing, although the cluster may run something else |
+| the unpacked chart and its `.tgz` | with a matching `last_version` the stored chart is used for the next install |
+| `objects.json` | it names the objects ReARM CD made by their ids. For an object that was made anew since, ReARM CD refuses the deployment until the file is removed |
+| `install-values.yaml`, `argo-app.yaml`, `rearm-custom-values.yaml`, `reposecret.yaml` | they are written again before use. An old copy only puts old secrets back on the volume |
+| `sealedCert.pem`, the directory `watcher/` | marks that the sealing certificate was sent and which watcher was installed. Without them ReARM CD sends and installs once more |
+
+That leaves nothing worth copying, which is why the empty workspace is the
+supported way.

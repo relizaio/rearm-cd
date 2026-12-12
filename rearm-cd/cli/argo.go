@@ -18,7 +18,6 @@ package cli
 import (
 	"io"
 	"os"
-	"strconv"
 	"strings"
 	"text/template"
 	"time"
@@ -53,23 +52,21 @@ func detectArgo() ArgoInfo {
 	if argoInfo.IsArgoEnabled {
 		retryLeft := 3
 		for !argoInfo.IsArgoDetected && retryLeft > 0 {
-			argoDetectedOut, _, _ := shellout(KubectlApp + " get pods -A | grep argocd | wc -l")
-			argoDetectedOut = strings.Replace(argoDetectedOut, "\n", "", -1)
-			argoDetectedOutInt, err := strconv.Atoi(argoDetectedOut)
-
-			if err != nil {
-				sugar.Error(err)
-			} else if argoDetectedOutInt > 0 {
+			// Argo CD is found by a text in a listing of every pod, and its
+			// namespace below by a text in a listing of every Secret: kept
+			// unchanged by this change.
+			pods, _ := run(newCommand(KubectlApp, "get", "pods", "-A").quiet().build())
+			if len(linesHolding(pods.Stdout, "argocd")) > 0 {
 				argoInfo.IsArgoDetected = true
 			} else {
 				retryLeft--
 				sugar.Warn("Could not detect argocd, retries left = ", retryLeft)
-				time.Sleep(2 * time.Second)
+				waitBeforeRetry(2 * time.Second)
 			}
 		}
 
-		argoInfo.ArgoNamespace, _, _ = shellout(KubectlApp + " get secrets -A | grep argocd-initial-admin-secret | awk '{ print $1 }'")
-		argoInfo.ArgoNamespace = strings.Replace(argoInfo.ArgoNamespace, "\n", "", -1)
+		secrets, _ := run(newCommand(KubectlApp, "get", "secrets", "-A").quiet().build())
+		argoInfo.ArgoNamespace = firstFieldsJoined(linesHolding(secrets.Stdout, "argocd-initial-admin-secret"))
 
 	}
 
@@ -77,17 +74,10 @@ func detectArgo() ArgoInfo {
 }
 
 func IsFirstArgoInstallDone(rd *RearmDeployment) bool {
-	isFirstInstallDone := false
-	argoAppListOut, _, _ := shellout(KubectlApp + " kubectl get applications -A | grep " + rd.Name + " | wc -l")
-	argoAppListOut = strings.Replace(argoAppListOut, "\n", "", -1)
-	argoAppListOutInt, err := strconv.Atoi(argoAppListOut)
-
-	if err != nil {
-		sugar.Error(err)
-	} else if argoAppListOutInt > 0 {
-		isFirstInstallDone = true
-	}
-	return isFirstInstallDone
+	// The doubled kubectl is kept unchanged by this change: kubectl has no
+	// sub-command of that name, so the listing is always empty.
+	res, _ := run(newCommand(KubectlApp, "kubectl", "get", "applications", "-A").quiet().build())
+	return len(linesHolding(res.Stdout, rd.Name.String())) > 0
 }
 
 func indent(s string, n int) string {
@@ -135,12 +125,12 @@ spec:
 	}
 
 	argoAppTmplRes := ArgoApplicationTemplateResolver{
-		Name:                rd.Name,
+		Name:                rd.Name.String(),
 		ArgoNamespace:       namespace,
-		ReleaseNamespace:    rd.Namespace,
+		ReleaseNamespace:    rd.Namespace.String(),
 		HelmChartName:       helmRepoInfo.ChartName,
 		ChartUri:            helmRepoInfo.RepoHost,
-		Version:             rd.ArtVersion,
+		Version:             rd.ArtVersion.String(),
 		MegedValuesFromFile: string(helmValues),
 	}
 	if !helmRepoInfo.UseOci {
@@ -170,7 +160,7 @@ func installArgoApplication(groupPath string, rd *RearmDeployment, argoNameSpace
 	if err != nil {
 		return err
 	}
-	CreateNamespaceIfMissing(rd.Namespace)
+	CreateNamespaceIfMissing(rd.Namespace.String())
 	KubectlApply(applicationPath)
 	return nil
 }
@@ -178,23 +168,36 @@ func installArgoApplication(groupPath string, rd *RearmDeployment, argoNameSpace
 func installArgoCD() {
 	sugar.Info("Installing argocd")
 	CreateNamespaceIfMissing("argocd")
-	dryRunShellout(HelmApp + " repo add argo https://argoproj.github.io/argo-helm")
-	dryRunShellout(HelmApp + " repo update")
+	runMutating(newCommand(HelmApp, "repo", "add", "argo", "https://argoproj.github.io/argo-helm").build())
+	runMutating(newCommand(HelmApp, "repo", "update").build())
 	retryLeft := 3
 	argocdInstalled := false
 	argoVersion := os.Getenv("ARGO_HELM_VERSION")
 	for !argocdInstalled && retryLeft > 0 {
-		_, _, err := dryRunShellout(HelmApp + " upgrade --install --set dex.enabled=false --set notifications.enabled=false --set applicationSet.enabled=false --set configs.params.server.insecure=true -n argocd argocd argo/argo-cd --version " + argoVersion)
+		_, err := runMutating(newCommand(HelmApp, "upgrade", "--install").
+			words("--set=dex.enabled=false", "--set=notifications.enabled=false",
+				"--set=applicationSet.enabled=false", "--set=configs.params.server.insecure=true",
+				"--namespace=argocd", "argocd", "argo/argo-cd").
+			opt("--version", argoVersion).
+			build())
 		if err == nil {
 			argocdInstalled = true
 		} else {
 			retryLeft--
 			sugar.Warn("Could not install argocd, retries left = ", retryLeft)
-			time.Sleep(2 * time.Second)
+			waitBeforeRetry(2 * time.Second)
 		}
 	}
 	sugar.Info("Waiting for argocd installation to complete ...")
-	dryRunShellout("while ! " + KubectlApp + " get secrets -A | grep argocd-initial-admin-secret; do sleep 1; done")
+	// Found by a text in a listing of every Secret: kept unchanged by this change.
+	waitForArgoSecret := newCommand(KubectlApp, "get", "secrets", "-A").quiet().build()
+	if DryRun {
+		sugar.Info("DRY_RUN: would execute: ", waitForArgoSecret.display(), " until a line holds argocd-initial-admin-secret")
+	} else {
+		runUntil(waitForArgoSecret, func(res runResult, _ error) bool {
+			return len(linesHolding(res.Stdout, "argocd-initial-admin-secret")) > 0
+		}, "the argocd initial admin secret")
+	}
 	sugar.Info("argocd installation complete.")
 
 }

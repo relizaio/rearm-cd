@@ -21,8 +21,8 @@ import (
 //     best-effort: buffer overflow drops oldest, a failed report is logged and
 //     forgotten, and nothing propagates an error back into the reconcile.
 //     A reporting outage must not become a deployment outage.
-//  2. Command strings are never used as failure detail. Several helm
-//     invocations embed --password on the command line, so only the
+//  2. Argument lists are never used as failure detail. Several helm
+//     invocations carry --password in their argument list, so only the
 //     subprocess's own stderr/stdout is ever captured. The CLI redacts again
 //     before transmit; this is the first of the two barriers, not the only one.
 
@@ -87,7 +87,7 @@ func (e *PhaseError) Error() string {
 func (e *PhaseError) Unwrap() error { return e.Err }
 
 // NewPhaseError wraps err with the phase and the subprocess output. Pass only
-// captured stdout/stderr -- never the command string, which may contain
+// captured stdout/stderr -- never the argument list, which may contain
 // credentials.
 func NewPhaseError(phase string, err error, stdout string, stderr string) error {
 	if err == nil {
@@ -220,7 +220,8 @@ func ReportDeployFailures() {
 	}
 	f.Close()
 
-	_, stderr, err := shellout(RearmCliApp + " devops instevent --eventsfile " + f.Name())
+	res, err := run(newCommand(RearmCliApp, "devops", "instevent").opt("--eventsfile", f.Name()).build())
+	stderr := res.Stderr
 	if err != nil {
 		// Deliberately a warning, not an error: failing to REPORT a failure is
 		// not itself a deployment problem, and the real failure is already in
@@ -241,4 +242,108 @@ func firstLine(s string) string {
 		s = s[:500]
 	}
 	return s
+}
+
+// maxReportNameBytes bounds the key and the namespace of a refusal.
+const maxReportNameBytes = 253
+
+// RecordRefusal buffers the report of a value that broke a rule: an entry of
+// the export, a record read back from the volume, or the ECR name. Nothing of
+// the entry is in it but its key and its namespace, which identify it: the key
+// is escaped and cut, the namespace sent as ReARM wrote it when it is valid
+// UTF-8 without control characters, else empty. The message is one fixed
+// sentence with the rule names, so the same refusal sends the same bytes on
+// every pass. The phase and the class are words ReARM already knows.
+func RecordRefusal(key string, namespace string, phase string, rules []Rule) {
+	f := DeployFailure{
+		DeploymentName: cutEscaped(escapeText(key), maxReportNameBytes),
+		Namespace:      asWrittenText(namespace, maxReportNameBytes),
+		Phase:          phase,
+		FailureClass:   ClassUnknown,
+		Message:        firstLine(refusalMessage(rules)),
+	}
+	failureMu.Lock()
+	defer failureMu.Unlock()
+	bufferedFails = append(bufferedFails, f)
+	if len(bufferedFails) > maxBufferedFailures {
+		bufferedFails = bufferedFails[len(bufferedFails)-maxBufferedFailures:]
+	}
+}
+
+// refusalMessage is the fixed sentence of a refusal. It holds no colon and no
+// equals sign, which the CLI would mask.
+func refusalMessage(rules []Rule) string {
+	word := "rule"
+	if len(rules) > 1 {
+		word = "rules"
+	}
+	return "refused by rearm-cd before any command, " + word + " " + ruleNames(rules) +
+		". The value does not pass the rule of that name in the rearm-cd README." +
+		" The deployment is left as it runs and rearm-cd does nothing for this entry," +
+		" neither an upgrade nor an uninstall, until the value is corrected on ReARM."
+}
+
+func ruleNames(rules []Rule) string {
+	names := make([]string, len(rules))
+	for i, r := range rules {
+		names[i] = string(r)
+	}
+	return strings.Join(names, ", ")
+}
+
+// ReportRefusedEntries writes one log line and buffers one report per refused
+// entry of the export.
+func ReportRefusedEntries(refusedEntries []RefusedEntry) {
+	for _, r := range refusedEntries {
+		sugar.Warnw("deployment refused",
+			"key", r.Key,
+			"namespace", escapeText(r.Namespace),
+			"rules", ruleNames(r.Rules))
+		RecordRefusal(r.derived, r.Namespace, PhaseUnknown, r.Rules)
+	}
+}
+
+// maxUnknownDirectoryNames is how many unknown directories the summary names.
+const maxUnknownDirectoryNames = 10
+
+type exportCounts struct {
+	entries, accepted, skipped, refused, unknownDirectories int
+}
+
+var (
+	exportCountsMu   sync.Mutex
+	lastExportCounts *exportCounts
+)
+
+// LogExportChecked writes the summary line of a pass, export checked, on the
+// first pass after a start and again whenever one of its numbers changes.
+func LogExportChecked(d DecodedExport, unknownDirectories []string) {
+	counts := exportCounts{
+		entries:            d.Entries,
+		accepted:           len(d.Deployments),
+		skipped:            d.Skipped,
+		refused:            len(d.Refused),
+		unknownDirectories: len(unknownDirectories),
+	}
+	exportCountsMu.Lock()
+	unchanged := lastExportCounts != nil && *lastExportCounts == counts
+	lastExportCounts = &counts
+	exportCountsMu.Unlock()
+	if unchanged {
+		return
+	}
+	var names []string
+	for i, n := range unknownDirectories {
+		if i == maxUnknownDirectoryNames {
+			break
+		}
+		names = append(names, escapeText(n))
+	}
+	sugar.Infow("export checked",
+		"entries", counts.entries,
+		"accepted", counts.accepted,
+		"skipped", counts.skipped,
+		"refused", counts.refused,
+		"unknownDirectories", counts.unknownDirectories,
+		"unknownDirectoryNames", names)
 }

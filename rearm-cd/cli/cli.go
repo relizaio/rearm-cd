@@ -16,18 +16,15 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN 
 package cli
 
 import (
-	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"text/template"
 	"time"
 
@@ -37,9 +34,6 @@ import (
 )
 
 const (
-	ShellToUse   = "sh"
-	KubesealApp  = "tools/kubeseal"
-	RearmCliApp  = "tools/rearm"
 	HelmMimeType = "application/vnd.cncf.helm.config.v1+json"
 )
 
@@ -82,6 +76,10 @@ func init() {
 		RearmCdNamespace = os.Getenv("MY_NAMESPACE")
 	} else {
 		RearmCdNamespace = "argocd"
+	}
+	if err := checkAgentNamespace(agentNamespaceVariable, RearmCdNamespace); err != nil {
+		sugar.Error(err.Error())
+		panic(err.Error())
 	}
 	SecretsNamespace = RearmCdNamespace
 
@@ -146,31 +144,40 @@ func init() {
 	if argoInfo.IsArgoEnabled {
 		SecretsNamespace = argoInfo.ArgoNamespace
 	}
-}
-
-// shellTimeout caps how long any shelled-out command (rearm CLI, helm,
-// kubectl, kubeseal, tar, ...) may run. Without a cap, a single network
-// call that never returns — e.g. `rearm devops exportinst` against a hub
-// connection that stalls without a TCP reset — blocks the controller's
-// single-threaded reconcile loop indefinitely: no syncs, no logs, while
-// the pod stays Ready, so Kubernetes never restarts it. Observed in the
-// field as multi-hour silent reconciliation gaps.
-// Override with REARM_CD_SHELL_TIMEOUT_SECONDS; default 10 minutes (long
-// enough for slow helm upgrades and workspace backups).
-func shellTimeout() time.Duration {
-	if v := os.Getenv("REARM_CD_SHELL_TIMEOUT_SECONDS"); v != "" {
-		if secs, err := strconv.Atoi(v); err == nil && secs > 0 {
-			return time.Duration(secs) * time.Second
-		}
-		sugar.Warn("Invalid REARM_CD_SHELL_TIMEOUT_SECONDS value, using default: ", v)
+	if err := checkAgentNamespace(secretsNamespaceSource, SecretsNamespace); err != nil {
+		sugar.Error(err.Error())
+		panic(err.Error())
 	}
-	return 10 * time.Minute
 }
 
-// HelmForceConflictsFlag returns the server-side apply flags (with a trailing
-// space) when HELM_FORCE_CONFLICTS is enabled, else an empty string. Kept as a
-// helper so every helm upgrade site opts in the same way rather than each
-// growing its own conditional.
+const (
+	agentNamespaceVariable = "MY_NAMESPACE"
+	secretsNamespaceSource = "the Argo CD namespace found in the cluster"
+)
+
+// checkAgentNamespace is the start-up check of the agent's own namespace and
+// of the secrets namespace: when set, each must pass NAMESPACE. The error names
+// where the namespace came from and never its value.
+func checkAgentNamespace(source string, value string) error {
+	if value == "" {
+		return nil
+	}
+	if _, err := ParseNamespace(value); err != nil {
+		return fmt.Errorf("rearm-cd stops: %s is not a Kubernetes namespace name (rule NAMESPACE)", source)
+	}
+	return nil
+}
+
+// isStandalone says whether the agent installs with helm itself, where the
+// chart part is the Helm release name.
+func isStandalone() bool {
+	return !argoInfo.IsArgoEnabled
+}
+
+// helmForceConflictsArgs returns the server-side apply flags when
+// HELM_FORCE_CONFLICTS is enabled, else none. Kept as a helper so every helm
+// upgrade site opts in the same way rather than each growing its own
+// conditional.
 //
 // --force-conflicts only means something under server-side apply, and helm 4
 // refuses it otherwise ("forceConflicts enabled when serverSideApply
@@ -179,55 +186,11 @@ func shellTimeout() time.Duration {
 // (installed by helm 3, or with --server-side=false) would fail every
 // reconcile. --server-side=true moves such a release to server-side apply on
 // the first forced upgrade; later upgrades stay server-side under "auto".
-func HelmForceConflictsFlag() string {
+func helmForceConflictsArgs() []word {
 	if ForceConflicts {
-		return "--server-side=true --force-conflicts "
+		return []word{"--server-side=true", "--force-conflicts"}
 	}
-	return ""
-}
-
-func shellout(command string) (string, string, error) {
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	timeout := shellTimeout()
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, ShellToUse, "-c", command)
-	cmd.Dir = "/app" // Set working directory to /app where tools are located
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	// Run the command in its own process group and, on timeout, kill the
-	// whole group: helm / kubectl / rearm grandchildren of the shell would
-	// otherwise survive the shell's death and keep the inherited
-	// stdout/stderr pipes open, which would keep cmd.Run blocked.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
-	// Belt and suspenders: if anything in the group still survives the
-	// kill, stop waiting on the pipes shortly after.
-	cmd.WaitDelay = 10 * time.Second
-	err := cmd.Run()
-	if ctx.Err() == context.DeadlineExceeded {
-		// Do not echo the full command line — some commands carry
-		// credentials (e.g. helm registry login --password ...).
-		bin, _, _ := strings.Cut(command, " ")
-		err = fmt.Errorf("shellout timed out after %s running %s — killed process group", timeout, bin)
-	}
-
-	if err != nil {
-		sugar.Error("stdout: ", stdout.String(), "stderr: ", stderr.String(), "error: ", err.Error())
-	}
-
-	return stdout.String(), stderr.String(), err
-}
-
-func dryRunShellout(command string) (string, string, error) {
-	if DryRun {
-		sugar.Info("DRY_RUN: would execute: ", command)
-		return "", "", nil
-	}
-	return shellout(command)
+	return nil
 }
 
 func SetSealedCertificateOnTheHub(cert string) {
@@ -245,7 +208,7 @@ func SetSealedCertificateOnTheHub(cert string) {
 
 	if doSet {
 		sugar.Info("Setting Bitnami Sealed Certificate on ReARM")
-		_, _, err := shellout(RearmCliApp + " devops setsecretcert --cert " + cert)
+		_, err := run(newCommand(RearmCliApp, "devops", "setsecretcert").opt("--cert", cert).build())
 		if err == nil {
 			err := os.RemoveAll(certPath)
 			if err != nil {
@@ -266,31 +229,20 @@ func SetSealedCertificateOnTheHub(cert string) {
 }
 
 func GetInstanceCycloneDX() (string, error) {
-	instManifest, _, err := shellout(RearmCliApp + " devops exportinst")
-	return instManifest, err
-}
-
-func ExtractRlzDigestFromCdxDigest(cdxHash cdx.Hash) string {
-	algstr := strings.ToLower(string(cdxHash.Algorithm))
-	algstr = strings.Replace(algstr, "-", "", -1)
-	return algstr + ":" + cdxHash.Value
+	res, err := run(newCommand(RearmCliApp, "devops", "exportinst").build())
+	return res.Stdout, err
 }
 
 func GetSealedCert() string {
-	fetchCertArg := "--fetch-cert | base64 -w 0"
-	sugar.Debug("Fetching sealed cert with command: ", KubesealApp+" "+fetchCertArg)
-	cert, stderr, err := shellout(KubesealApp + " " + fetchCertArg)
+	fetchCert := newCommand(KubesealApp, "--fetch-cert").quiet().build()
+	sugar.Debug("Fetching sealed cert with command: ", fetchCert.display())
+	res, err := run(fetchCert)
 	if err != nil {
-		sugar.Error("Error fetching sealed cert: ", err, " stderr: ", stderr)
+		sugar.Error("Error fetching sealed cert: ", err, " stderr: ", res.Stderr)
 	}
+	cert := encodeBase64([]byte(res.Stdout))
 	sugar.Debug("Sealed cert fetched, length: ", len(cert))
 	return cert
-}
-
-func resolveDeploymentNameFromString(origName string) string {
-	rdName := strings.ToLower(origName)
-	rdName = strings.ReplaceAll(rdName, " ", "-")
-	return rdName
 }
 
 // dockerTagSafeVersion converts a version string to be Docker tag safe
@@ -302,19 +254,27 @@ func dockerTagSafeVersion(baseVersion string) string {
 	return re.ReplaceAllString(baseVersion, "_")
 }
 
+// The integration types of a plan product that the agent compares with.
+// Other texts are kept and written into the record as they are.
+const (
+	IntegrationNone      = "NONE"
+	IntegrationTarget    = "TARGET"
+	IntegrationUninstall = "UNINSTALL"
+)
+
 func produceAppConfigMapFromCdxComponents(cdxComponents *[]cdx.Component) map[string]appConfig {
 	appConfigMap := make(map[string]appConfig)
 	if nil != cdxComponents && len(*cdxComponents) > 0 {
 		for _, comp := range *cdxComponents {
 			if comp.Type == "application" {
 				var appConfig appConfig
-				appConfig.ValuesFile = "values.yaml"
+				appConfig.ValuesFile = defaultValuesFile
 
 				// Check for HELM_APP_VERSION property (for external Helm charts)
 				helmAppVersion := ""
 				if comp.Properties != nil && len(*comp.Properties) > 0 {
 					for _, prop := range *comp.Properties {
-						if prop.Name == "CONFIGURATION" && prop.Value != "default" {
+						if prop.Name == "CONFIGURATION" && prop.Value != defaultValuesSetting {
 							appConfig.ValuesFile = prop.Value
 						} else if prop.Name == "reliza:devops:integrationType" {
 							appConfig.IntegrationType = prop.Value
@@ -334,77 +294,175 @@ func produceAppConfigMapFromCdxComponents(cdxComponents *[]cdx.Component) map[st
 					// Your own products: use the product version directly (e.g., Reliza 25.03.0.13)
 					// No formatting needed - this is just metadata in Chart.yaml
 					appConfig.AppVersion = comp.Version
-				} else if appConfig.IntegrationType != "NONE" && appConfig.IntegrationType != "UNINSTALL" {
+				} else if appConfig.IntegrationType != IntegrationNone && appConfig.IntegrationType != IntegrationUninstall {
 					// No version found - log error and skip this component for this loop run
-					sugar.Error(fmt.Sprintf("No version found for application component %s (group: %s). Skipping this loop run.", comp.Name, comp.Group))
+					sugar.Errorw("No version found for an application component; its settings are not used in this pass",
+						"component", escapeText(comp.Name),
+						"group", escapeText(comp.Group))
 					continue
 				}
 
-				deplName := resolveDeploymentNameFromString(comp.Group)
-				appConfigMap[deplName] = appConfig
+				appConfigMap[derivedText(comp.Group)] = appConfig
 			}
 		}
 	}
 	return appConfigMap
 }
 
-func ParseInstanceCycloneDXIntoDeployments(cyclonedxManifest string) []RearmDeployment {
+// DecodedExport is the export after every rule was applied to it.
+type DecodedExport struct {
+	Deployments []RearmDeployment // passed every rule they need; in the export's order
+	Refused     []RefusedEntry    // broke a rule; nothing is done for them
+	Seen        []DeploymentName  // skipped entries and refused ones: directories that stay marked
+	Watch       []Namespace       // namespaces of refused entries that stay in the watcher's list
+	Entries     int               // Helm components in the export
+	Skipped     int               // of them: skipped by their integration type
+}
+
+// RefusedEntry is an entry of the export that broke a rule.
+type RefusedEntry struct {
+	Key       string // the derived text, escaped and cut
+	Namespace string // as ReARM wrote it, or empty
+	Rules     []Rule // the broken rules, in the fixed order
+	derived   string // the derived text as it is, for the report
+}
+
+// DecodeExport decodes the export and checks every Helm entry of it. It is the
+// only place where a text of the export becomes a checked value. A document
+// that cannot be decoded is an error, and nothing is done in that pass.
+func DecodeExport(text string) (DecodedExport, error) {
+	var d DecodedExport
 	bom := new(cdx.BOM)
-	manifestReader := strings.NewReader(cyclonedxManifest)
-	decoder := cdx.NewBOMDecoder(manifestReader, cdx.BOMFileFormatJSON)
+	decoder := cdx.NewBOMDecoder(strings.NewReader(text), cdx.BOMFileFormatJSON)
 	if err := decoder.Decode(bom); err != nil {
-		sugar.Error(err)
+		return d, fmt.Errorf("decode the export: %w", err)
+	}
+	if bom.Components == nil {
+		return d, nil
+	}
+	appConfigs := produceAppConfigMapFromCdxComponents(bom.Components)
+	standalone := isStandalone()
+	for _, comp := range *bom.Components {
+		if comp.MIMEType != HelmMimeType {
+			continue
+		}
+		d.Entries++
+		decodeEntry(&d, comp, appConfigs[derivedText(comp.Group)], standalone)
+	}
+	return d, nil
+}
+
+// decodeEntry applies the rules to one Helm entry of the export, in the order
+// of the README: a skipped entry is not checked, an entry to uninstall is
+// checked for its name only, and every broken rule of an entry is collected.
+func decodeEntry(d *DecodedExport, comp cdx.Component, app appConfig, standalone bool) {
+	derived := derivedText(comp.Group)
+	if app.IntegrationType == IntegrationNone || (app.IntegrationType == IntegrationTarget && comp.Version == "") {
+		d.Skipped++
+		if name, err := ParseDirectoryName(derived); err == nil {
+			d.Seen = append(d.Seen, name)
+		}
+		return
 	}
 
-	var rlzDeployments []RearmDeployment
-
-	appConfigMap := produceAppConfigMapFromCdxComponents(bom.Components)
-
-	if nil != bom.Components && len(*bom.Components) > 0 {
-		for _, comp := range *bom.Components {
-			if comp.MIMEType == HelmMimeType {
-				var rd RearmDeployment
-				rd.Name = resolveDeploymentNameFromString(comp.Group)
-				namespaceProduct := strings.Split(comp.Group, "---")
-				rd.Namespace = namespaceProduct[0]
-				rd.Product = namespaceProduct[1]
-				rd.ArtUri = comp.Name
-				rd.ArtVersion = comp.Version
-				appConfig := appConfigMap[rd.Name]
-				configFile := "values.yaml"
-				if len(appConfig.ValuesFile) > 0 {
-					configFile = appConfig.ValuesFile
-				}
-				rd.ConfigFile = configFile
-				appVersion := ""
-				if len(appConfig.AppVersion) > 0 {
-					appVersion = appConfig.AppVersion
-					rd.AppVersion = appVersion
-				}
-				if comp.Hashes != nil && len(*comp.Hashes) > 0 {
-					hashes := *comp.Hashes
-					rd.ArtHash = hashes[0]
-				} else {
-					// Helm charts may not have hashes - use empty hash for public repos
-					sugar.Debug("No hash found for Helm deliverable = " + rd.ArtUri + ", assuming public repository")
-					rd.ArtHash = cdx.Hash{Algorithm: cdx.HashAlgoSHA256, Value: ""}
-				}
-				rd.IntegrationType = appConfig.IntegrationType
-				rlzDeployments = append(rlzDeployments, rd)
-			}
+	var broken []Rule
+	note := func(err error) {
+		var ruleErr *RuleError
+		if errors.As(err, &ruleErr) {
+			broken = append(broken, ruleErr.Rule)
+		}
+	}
+	rd := RearmDeployment{IntegrationType: app.IntegrationType}
+	namespaceValid := false
+	nsText, productText, groupErr := splitGroup(comp.Group)
+	note(groupErr)
+	if groupErr == nil {
+		ns, nsErr := ParseNamespace(nsText)
+		note(nsErr)
+		product, productErr := parseProductName(productText)
+		note(productErr)
+		if nsErr == nil {
+			rd.Namespace = ns
+			namespaceValid = true
+		}
+		if productErr == nil {
+			rd.Product = product
+		}
+		if nsErr == nil && productErr == nil {
+			name, nameErr := deploymentNameOf(ns, product)
+			note(nameErr)
+			rd.Name = name
 		}
 	}
 
-	return rlzDeployments
+	if len(broken) == 0 && app.IntegrationType == IntegrationUninstall {
+		// The cleanup works from the record; nothing else of the entry is used.
+		d.Deployments = append(d.Deployments, rd)
+		return
+	}
+
+	address, err := parseChartAddress(comp.Name, standalone)
+	note(err)
+	rd.ArtUri = address
+	version, err := parseVersion(comp.Version)
+	note(err)
+	rd.ArtVersion = version
+	hashAlgorithm, hashValue := noHashAlgorithm, ""
+	if comp.Hashes != nil && len(*comp.Hashes) > 0 {
+		first := (*comp.Hashes)[0]
+		hashAlgorithm, hashValue = string(first.Algorithm), first.Value
+	}
+	digest, err := parseDigest(hashAlgorithm, hashValue)
+	note(err)
+	rd.ArtHash = digest
+	values, err := parseValuesFiles(app.ValuesFile)
+	note(err)
+	rd.ConfigFile = values
+	appVersion, err := parseAppVersion(app.AppVersion)
+	note(err)
+	rd.AppVersion = appVersion
+
+	if len(broken) == 0 {
+		d.Deployments = append(d.Deployments, rd)
+		return
+	}
+
+	nsPiece, _, hasSeparator := strings.Cut(comp.Group, groupSeparator)
+	if !hasSeparator {
+		nsPiece = ""
+	}
+	d.Refused = append(d.Refused, RefusedEntry{
+		Key:       cutEscaped(escapeText(derived), maxReportNameBytes),
+		Namespace: asWrittenText(nsPiece, maxReportNameBytes),
+		Rules:     sortRules(broken),
+		derived:   derived,
+	})
+	// The claim: the directory an earlier version of the agent made for this
+	// entry stays marked, so a refusal never removes a deployment.
+	if name, err := ParseDirectoryName(derived); err == nil {
+		d.Seen = append(d.Seen, name)
+	} else if slash := strings.Index(derived, "/"); slash >= 0 {
+		if name, err := ParseDirectoryName(derived[:slash]); err == nil {
+			d.Seen = append(d.Seen, name)
+		}
+	}
+	if namespaceValid {
+		d.Watch = append(d.Watch, rd.Namespace)
+	}
 }
 
 // GetComponentAuthByDeliverableDigest fetches deliverable download credentials
-// from the hub. Returns a non-nil error on shellout or unmarshal failure so
+// from the hub. Returns a non-nil error on a command or unmarshal failure so
 // callers can fail closed instead of proceeding with empty credentials, which
 // would otherwise mask hub outages as auth-less downloads.
 func GetComponentAuthByDeliverableDigest(delDigest, releaseNamespace string) (ComponentAuth, error) {
 	//TODO: use --releasens when api is updated
-	authResp, stderr, err := shellout(RearmCliApp + " devops delsecrets --deldigest " + delDigest + " --namespace " + SecretsNamespace + " --instanceuri " + releaseNamespace)
+	res, err := run(newCommand(RearmCliApp, "devops", "delsecrets").
+		opt("--deldigest", delDigest).
+		opt("--namespace", SecretsNamespace).
+		opt("--instanceuri", releaseNamespace).
+		build())
+	authResp, stderr := res.Stdout, res.Stderr
 	if err != nil {
 		sugar.Errorw("Failed to fetch deliverable download secrets from hub",
 			"deliverableDigest", delDigest,
@@ -455,7 +513,7 @@ spec:
         argocd.argoproj.io/secret-type: repository`
 
 	var secTmplRes SecretTemplateResolver
-	secTmplRes.Name = rd.Name
+	secTmplRes.Name = rd.Name.String()
 	secTmplRes.Namespace = namespace
 	secTmplRes.Username = compAuth.Login
 	secTmplRes.Password = compAuth.Password
@@ -500,8 +558,8 @@ data:
 	sugar.Debug("ProducePlainSecretYaml - EnableOci: ", helmInfo.UseOci)
 	sugar.Debug("ProducePlainSecretYaml - Url: ", helmInfo.RepoHost)
 	var secTmplRes SecretTemplateResolver
-	secTmplRes.Name = rd.Name
-	secTmplRes.NameBase64 = base64.StdEncoding.EncodeToString([]byte(rd.Name))
+	secTmplRes.Name = rd.Name.String()
+	secTmplRes.NameBase64 = base64.StdEncoding.EncodeToString([]byte(rd.Name.String()))
 	secTmplRes.Namespace = namespace
 	secTmplRes.Username = base64.StdEncoding.EncodeToString([]byte(compAuth.Login))
 	secTmplRes.Password = base64.StdEncoding.EncodeToString([]byte(compAuth.Password))
@@ -541,8 +599,8 @@ data:
   enableOCI: {{printf "%q" .EnableOci}}`
 
 	var secTmplRes SecretTemplateResolver
-	secTmplRes.Name = rd.Name
-	secTmplRes.NameBase64 = base64.StdEncoding.EncodeToString([]byte(rd.Name))
+	secTmplRes.Name = rd.Name.String()
+	secTmplRes.NameBase64 = base64.StdEncoding.EncodeToString([]byte(rd.Name.String()))
 	secTmplRes.Namespace = namespace
 	secTmplRes.Username = base64.StdEncoding.EncodeToString([]byte(compAuth.Login))
 	secTmplRes.Password = base64.StdEncoding.EncodeToString([]byte(compAuth.Password))
@@ -564,7 +622,7 @@ data:
 	}
 }
 
-func ProduceEcrSecretYaml(w io.Writer, rd *RearmDeployment, compAuth ComponentAuth, namespace string) {
+func ProduceEcrSecretYaml(w io.Writer, rd *RearmDeployment, compAuth ComponentAuth, namespace string) error {
 	secretTmpl :=
 		`apiVersion: bitnami.com/v1alpha1
 kind: SealedSecret
@@ -589,11 +647,15 @@ spec:
         reliza.io/type: cdresource`
 
 	var secTmplRes SecretTemplateResolver
-	secTmplRes.Name = "ecr-" + rd.Name
+	ecrName, err := rd.Name.EcrSecretName()
+	if err != nil {
+		return err
+	}
+	secTmplRes.Name = ecrName
 	secTmplRes.Namespace = namespace
 	secTmplRes.Username = compAuth.Login
 	secTmplRes.Password = compAuth.Password
-	secTmplRes.Url = rd.ArtUri
+	secTmplRes.Url = rd.ArtUri.String()
 
 	tmpl, err := template.New("secrettmpl").Parse(secretTmpl)
 	if err != nil {
@@ -604,11 +666,16 @@ spec:
 	if err != nil {
 		panic(err)
 	}
+	return nil
 }
 
 func WaitUntilSecretCreated(name string, namespace string) {
-	secretWaitCmd := "while ! " + KubectlApp + " get secret " + name + " -n " + namespace + "; do sleep 1; done"
-	shellout(secretWaitCmd)
+	// The Secret is waited for by name, whoever made it: kept unchanged by this change.
+	runUntil(newCommand(KubectlApp, "get", "secret").
+		opt("--namespace", namespace).
+		values(name).
+		quiet().
+		build(), succeeded, "the repository secret")
 }
 
 func IsFirstInstallDone(rd *RearmDeployment) bool {
@@ -646,15 +713,17 @@ type SecretTemplateResolver struct {
 	EnableOci  string
 }
 
+// RearmDeployment is one deployment of the export. Every field but the
+// integration type has a checked type (cli/names.go); a guard test keeps it so.
 type RearmDeployment struct {
-	Name            string
-	Namespace       string
-	Product         string
-	ArtUri          string
-	ArtVersion      string
-	ArtHash         cdx.Hash
-	ConfigFile      string
-	AppVersion      string
+	Name            DeploymentName
+	Namespace       Namespace
+	Product         ProductName
+	ArtUri          ChartAddress
+	ArtVersion      Version
+	ArtHash         Digest
+	ConfigFile      ValuesFiles
+	AppVersion      AppVersion
 	IntegrationType string
 }
 

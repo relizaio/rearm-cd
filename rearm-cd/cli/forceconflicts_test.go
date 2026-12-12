@@ -1,7 +1,7 @@
 package cli
 
 import (
-	"strings"
+	"reflect"
 	"testing"
 )
 
@@ -13,8 +13,8 @@ func TestHelmForceConflictsFlagDefaultsOff(t *testing.T) {
 	defer func() { ForceConflicts = orig }()
 
 	ForceConflicts = false
-	if got := HelmForceConflictsFlag(); got != "" {
-		t.Fatalf("expected no flag when disabled, got %q", got)
+	if got := helmForceConflictsArgs(); len(got) != 0 {
+		t.Fatalf("expected no flags when disabled, got %q", got)
 	}
 }
 
@@ -23,34 +23,49 @@ func TestHelmForceConflictsFlagWhenEnabled(t *testing.T) {
 	defer func() { ForceConflicts = orig }()
 
 	ForceConflicts = true
-	got := HelmForceConflictsFlag()
-	if got != "--server-side=true --force-conflicts " {
-		t.Fatalf("unexpected flag %q", got)
-	}
-	// Trailing space matters: the flag is concatenated directly ahead of the
-	// release name, so losing it would produce "--force-conflictsrearm-watcher".
-	if !strings.HasSuffix(got, " ") {
-		t.Fatal("flag must carry a trailing separator")
+	if got := helmForceConflictsArgs(); !reflect.DeepEqual(got, []word{"--server-side=true", "--force-conflicts"}) {
+		t.Fatalf("unexpected flags %q", got)
 	}
 }
 
-// Guards the concatenation shape at both call sites: "upgrade --install " +
-// flag + <release-name>. A missing separator silently corrupts the command.
+// Guards both upgrade sites: the two flags stand right after --install when
+// enabled, are absent when not, and the release name stays an argument of its
+// own after the "--".
 func TestHelmForceConflictsComposesIntoValidCommand(t *testing.T) {
-	orig := ForceConflicts
-	defer func() { ForceConflicts = orig }()
-
+	withAgentState(t)
+	t.Setenv("REARM_URI", "https://hub.example.com")
+	withWatcherConfig(t, "", "0.1.25", "oci://registry.example.com/library/rearm-watcher")
+	r := record(t, func(c command, _ int) (runResult, error) {
+		if c.program == KubectlApp && c.args[0] == "get" {
+			return runResult{Stdout: "NAME\nns-a\n"}, nil
+		}
+		return runResult{}, nil
+	})
 	for _, enabled := range []bool{true, false} {
 		ForceConflicts = enabled
-		cmd := "helm upgrade --install " + HelmForceConflictsFlag() + "rearm-watcher -n rearm-cd"
-		if !strings.Contains(cmd, " rearm-watcher -n ") {
-			t.Fatalf("release name got mangled (enabled=%v): %q", enabled, cmd)
+		r.reset()
+		InstallHelmChart(goldenDir, goldenDeployment())
+		installWatcherRoutine("a")
+		upgrades := helmOnly(r)
+		if len(upgrades) != 2 {
+			t.Fatalf("expected two upgrades, got %v", upgrades)
 		}
-		if enabled && !strings.Contains(cmd, "--force-conflicts rearm-watcher") {
-			t.Fatalf("expected flag immediately before release name: %q", cmd)
-		}
-		if !enabled && (strings.Contains(cmd, "force-conflicts") || strings.Contains(cmd, "server-side")) {
-			t.Fatalf("flag leaked while disabled: %q", cmd)
+		for i, release := range []string{goldenChart, "rearm-watcher"} {
+			args := upgrades[i].Args
+			hasForce := len(args) > 3 && args[2] == "--server-side=true" && args[3] == "--force-conflicts"
+			if hasForce != enabled {
+				t.Fatalf("enabled=%v: %q", enabled, args)
+			}
+			if !enabled {
+				for _, a := range args {
+					if a == "--force-conflicts" || a == "--server-side=true" {
+						t.Fatalf("flag leaked while disabled: %q", args)
+					}
+				}
+			}
+			if args[len(args)-2] != release || args[len(args)-3] != "--" {
+				t.Fatalf("release name not intact: %q", args)
+			}
 		}
 	}
 }
@@ -58,13 +73,19 @@ func TestHelmForceConflictsComposesIntoValidCommand(t *testing.T) {
 // helm 4 rejects --force-conflicts unless the upgrade is server-side, and its
 // --server-side default ("auto") follows the previous release, so a release
 // last written client-side fails with "forceConflicts enabled when
-// serverSideApply disabled". The flag must always carry --server-side=true.
+// serverSideApply disabled". The flags must always carry --server-side=true.
 func TestHelmForceConflictsForcesServerSideApply(t *testing.T) {
 	orig := ForceConflicts
 	defer func() { ForceConflicts = orig }()
 
 	ForceConflicts = true
-	if got := HelmForceConflictsFlag(); !strings.Contains(got, "--server-side=true ") {
+	got := helmForceConflictsArgs()
+	hasForce, hasServerSide := false, false
+	for _, w := range got {
+		hasForce = hasForce || w == "--force-conflicts"
+		hasServerSide = hasServerSide || w == "--server-side=true"
+	}
+	if hasForce && !hasServerSide {
 		t.Fatalf("--force-conflicts without --server-side=true: %q", got)
 	}
 }
