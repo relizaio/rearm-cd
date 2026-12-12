@@ -78,22 +78,6 @@ func r2Releases(cmds []cli.Rec) []string {
 	return found
 }
 
-// r2Watched is the namespace lists the watcher was installed with.
-func r2Watched(cmds []cli.Rec) []string {
-	var lists []string
-	for _, c := range cmds {
-		if r2Release(c) != "rearm-watcher" {
-			continue
-		}
-		for _, a := range c.Args {
-			if list, ok := strings.CutPrefix(a, "--set=namespace="); ok {
-				lists = append(lists, list)
-			}
-		}
-	}
-	return lists
-}
-
 func r2Uninstall(chart string) cli.Rec {
 	return cli.CmdOf(cli.HelmApp, "uninstall", "--namespace=ns-a", "--", chart)
 }
@@ -137,7 +121,7 @@ func TestAnUninstallEntryIsUninstalledAndNeverDeployed(t *testing.T) {
 		t.Errorf("events %+v", p.Events())
 	}
 	// Its namespace stays watched while the release goes away.
-	if got := r2Watched(cmds); !reflect.DeepEqual(got, []string{"ns-a"}) {
+	if got := p.WatcherLists(); !reflect.DeepEqual(got, []string{"ns-a"}) {
 		t.Errorf("the watcher namespaces %q, want ns-a", got)
 	}
 }
@@ -167,7 +151,7 @@ func TestAnUninstallEntryDoesNotStopTheEntriesAroundIt(t *testing.T) {
 			if !exists(t, "workspace/ns-a---shop") || !exists(t, "workspace/ns-b---more") {
 				t.Error("a deployment directory is gone")
 			}
-			if got := r2Watched(cmds); len(got) != 1 || got[0] != "ns-a\\,ns-b" {
+			if got := p.WatcherLists(); len(got) != 1 || got[0] != "ns-a,ns-b" {
 				t.Errorf("the watcher namespaces %q", got)
 			}
 		})
@@ -179,7 +163,7 @@ func TestAnUninstallEntryAloneKeepsItsNamespaceWatched(t *testing.T) {
 	cli.WriteRecord(t, "ns-b---old", "ns-b", "old", "registry.example.com/charts/old")
 	e := r2UninstallEntry("ns-b---old")
 	p := pass(t, world{export: cli.ExportJSON(e), namespaces: "ns-a ns-b"})
-	if got := r2Watched(p.Commands()); !reflect.DeepEqual(got, []string{"ns-b"}) {
+	if got := p.WatcherLists(); !reflect.DeepEqual(got, []string{"ns-b"}) {
 		t.Errorf("the watcher namespaces %q, want ns-b", got)
 	}
 	if !holds(p.Commands(), cli.CmdOf(cli.HelmApp, "uninstall", "--namespace=ns-b", "--", "old")) {

@@ -175,6 +175,40 @@ Everything not listed here is removed by the agent as before. A deployment refus
 
 The watcher (image `rearm-watcher-app`, chart `rearm-watcher`) runs beside ReARM CD and reports to ReARM which images run in the namespaces it watches. On every pass, every 30 seconds plus 5 seconds per namespace, it lists the pods of each namespace and, when they changed since its last pass, sends that namespace's pod list with the rearm CLI under the sender id `<SENDER_ID><namespace>` (by default `default<namespace>`). A new pod sends every namespace once, because it starts with nothing to compare with.
 
+### How ReARM CD installs the watcher
+
+ReARM CD installs the watcher's chart as the Helm release `rearm-watcher` in its own namespace, for the namespaces of the instance's plan. Before it does, it checks every namespace as a Kubernetes namespace name (the rule `NAMESPACE` above). An entry that is not one is left out, and so is a namespace named `allnamespaces`, because the watcher's chart reads that word as every namespace of the cluster: such a namespace is not watched through ReARM CD. Where ReARM CD may list the cluster's namespaces, a namespace that does not exist yet is left out until it exists. The others are watched. On the first pass after a start, and whenever one of its numbers changes, ReARM CD logs one line `watcher namespaces checked` with the counts `given`, `watched`, `refused` and `notExisting`, as a warning when an entry was refused. The line never holds an entry.
+
+The settings reach Helm in a values file, `workspace/watcher/values.json` on ReARM CD's volume, never as `--set` options: `namespace` (the namespaces joined by commas), `rearmUri`, and `image.repository` when the chart value `watcherImage` is set. The file is written again before every install of the watcher and is kept as the copy of what ReARM CD last handed to Helm. It holds no secret.
+
+### Switching the watcher off: `enableWatcher`
+
+With `enableWatcher: false` in ReARM CD's chart, ReARM CD installs no watcher: it does not apply the Secret `rearm-watcher`, writes no values file and starts no Helm command to install or upgrade the watcher. What happens to a watcher that is already there depends on ReARM CD's record of it, the file `workspace/watcher/lastKnownWatcherHelmVersion` on its volume, which it writes after every install of the watcher it tries:
+
+| Case | What ReARM CD does |
+|---|---|
+| The record is there | It uninstalls its watcher once, on its first pass with the switch off: `helm uninstall --namespace=<namespace> --ignore-not-found -- rearm-watcher`, in its own namespace only. Then it removes the values file and the record, and nothing else. It logs `watcher is switched off: removing the watcher release this agent installed` and one line with the result. If the uninstall fails, the record stays and the next pass tries again. Under `DRY_RUN` the command is only logged, on every pass, and the record is kept. |
+| No record, and the Deployment `rearm-watcher-deployment` is in ReARM CD's namespace | It removes nothing. Once per start it writes the warning `watcher is switched off: a watcher is present that this agent has no record of installing; it is left as it is (README, The watcher: removing it by hand)`. The watcher keeps running, on the chart and the image it had, until it is removed by hand (next section). |
+| No record, and no such Deployment | Once per start it writes the line `watcher is switched off: no watcher is recorded and none is present`. |
+
+To tell the cases apart without a record, ReARM CD reads once per start whether the Deployment is there (`kubectl get deployment rearm-watcher-deployment --namespace=<namespace> --ignore-not-found`); it also does so under `DRY_RUN`. If the cluster cannot be asked, the warning says so: `watcher is switched off: no watcher is recorded; the cluster could not be asked whether one is present (README, The watcher: removing it by hand)`.
+
+The record lives on ReARM CD's volume, so a restart, a move to another node and an upgrade keep it. It is missing when the volume claim was deleted, replaced or lost, when ReARM CD was installed again under another release name, when the workspace was restored empty, when the watcher was installed by a ReARM CD older than March 2026, or when the record could not be written. ReARM CD then removes nothing, because it cannot tell its own watcher from one a person installed under the same name.
+
+After the switch-off, the instance's images on ReARM are no longer updated from this cluster. The Secret `rearm-watcher` is left in place in every case: remove it with `kubectl delete secret rearm-watcher --namespace <namespace>` if nothing else uses it. If you run a watcher of your own under the release name `rearm-watcher` in ReARM CD's namespace, switch ReARM CD's watcher off first, wait until ReARM CD has removed its release, then install yours.
+
+Switched on again, ReARM CD has no record, so its next pass installs the watcher; over a watcher that is still there this is an upgrade of the same release.
+
+### Removing it by hand
+
+`<namespace>` is ReARM CD's namespace.
+
+1. `helm list --namespace <namespace>`: ReARM CD's watcher is the release named `rearm-watcher`, with a chart `rearm-watcher-<version>`. `helm get values rearm-watcher --namespace <namespace>` shows what it was installed with; ReARM CD sets `namespace` (the namespaces of the instance's plan) and `rearmUri`. Helm does not record who installed a release: if someone installed a watcher of their own under that name, this is that release, and it is theirs to keep or remove.
+2. `helm uninstall rearm-watcher --namespace <namespace>`. It removes the watcher's Deployment, its ServiceAccount and its Roles and RoleBindings in the watched namespaces.
+3. What is left, by design: the Secret `rearm-watcher`. `kubectl delete secret rearm-watcher --namespace <namespace>` removes it if nothing else uses it.
+
+After step 2 the next start of ReARM CD writes the line `watcher is switched off: no watcher is recorded and none is present`. A watcher in a namespace ReARM CD no longer runs in is not looked for; remove it the same way, in that namespace.
+
 ### The watcher's script
 
 The script (`rearm-watcher/entrypoint.sh`) reads its settings from the container's environment, which the chart fills:
@@ -240,7 +274,10 @@ it to start again.
 4. On its first pass ReARM CD downloads every chart of the instance's plan and
    runs one `helm upgrade --install` per deployment (with Argo CD: applies each
    Application once). This is an ordinary upgrade to the version and values of
-   the plan.
+   the plan. If the watcher is switched off (`enableWatcher: false`), ReARM CD
+   has no record of a watcher after this: it leaves a watcher that is still
+   installed running and names it in a warning at each start (see "The
+   watcher: removing it by hand").
 5. Look for leftovers. ReARM CD only uninstalls what it has a record for. A
    deployment that was removed from the plan while the records were lost stays
    installed. Compare `helm list -A` (with Argo CD:

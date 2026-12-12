@@ -45,8 +45,9 @@ func TestWatcherSkipsNamespacesThatDoNotExist(t *testing.T) {
 	if len(got) != 2 || !got["rearm-cd"] || !got["scully-rearm"] || got["scully-reliza-dtrack5"] {
 		t.Fatalf("want only the existing namespaces, got %v", got)
 	}
-	if constructNamespaceStringFromMap(&got) != `rearm-cd\,scully-rearm` {
-		t.Errorf("namespace string = %q", constructNamespaceStringFromMap(&got))
+	list, _ := watcherNamespaces([]string{"scully-reliza-dtrack5", "scully-rearm", "rearm-cd"})
+	if joinNamespaces(list) != "rearm-cd,scully-rearm" {
+		t.Errorf("namespace string = %q", joinNamespaces(list))
 	}
 	if len(in) != 3 {
 		t.Errorf("the caller's set must not be modified, got %v", in)

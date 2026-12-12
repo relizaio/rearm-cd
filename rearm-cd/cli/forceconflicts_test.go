@@ -33,6 +33,8 @@ func TestHelmForceConflictsFlagWhenEnabled(t *testing.T) {
 // own after the "--".
 func TestHelmForceConflictsComposesIntoValidCommand(t *testing.T) {
 	withAgentState(t)
+	// The watcher's install writes its values file under workspace/.
+	t.Chdir(t.TempDir())
 	t.Setenv("REARM_URI", "https://hub.example.com")
 	withWatcherConfig(t, "", "0.1.25", "oci://registry.example.com/library/rearm-watcher")
 	r := record(t, func(c command, _ int) (runResult, error) {
