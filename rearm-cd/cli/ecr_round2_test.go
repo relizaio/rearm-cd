@@ -102,10 +102,10 @@ func TestTheEcrFlowOfANameAtTheLimitAppliesBothSecretsAsksAwsOnceAndDownloadsWit
 		cli.CmdOf(cli.KubectlApp, "apply", "--filename=workspace/"+group+"/ecrreposecret.yaml"),
 		cli.CmdOf(cli.KubectlApp, "get", "secret", "--namespace="+agentNs, "--", ecr),
 		read(ecr, "username"), read(ecr, "password"), read(ecr, "url"),
-		cli.CmdOf(cli.KubectlApp, "apply", "--filename=workspace/"+group+"/reposecret.yaml"),
+		cli.CmdOf(cli.KubectlApp, "apply", "--filename=-"),
 		cli.CmdOf(cli.KubectlApp, "get", "secret", "--namespace="+agentNs, "--", group),
 		read(group, "username"), read(group, "password"), read(group, "url"),
-		cli.CmdOf(cli.HelmApp, "registry", "login", "--username=AWS", "--password=tok-en", "--", "registry.example.com"),
+		cli.CmdOf(cli.HelmApp, "registry", "login", "--username=AWS", "--password-stdin", "--", "registry.example.com"),
 	}
 	last := -1
 	for _, step := range steps {
@@ -125,9 +125,22 @@ func TestTheEcrFlowOfANameAtTheLimitAppliesBothSecretsAsksAwsOnceAndDownloadsWit
 		!strings.Contains(h.Get("Authorization"), "Credential=AKIDTEST/") || !strings.Contains(h.Get("Authorization"), "/us-east-1/ecr/aws4_request") {
 		t.Errorf("the request to AWS: %v", h)
 	}
-	manifest, err := os.ReadFile("workspace/" + group + "/reposecret.yaml")
-	if err != nil || !strings.Contains(string(manifest), "  username: "+r2Base64("AWS")+"\n") || !strings.Contains(string(manifest), "  password: "+r2Base64("tok-en")+"\n") {
-		t.Errorf("the repository secret: %q %v", manifest, err)
+	// The repository Secret goes to the cluster from memory, by the input of
+	// the apply; the token reaches the login by its input.
+	var repoInput, loginInput string
+	for _, c := range p.Full() {
+		if c.Program == cli.KubectlApp && len(c.Args) == 2 && c.Args[1] == "--filename=-" && c.InputLabel == "repository Secret" {
+			repoInput = c.SecretInput
+		}
+		if c.Program == cli.HelmApp && len(c.Args) > 1 && c.Args[1] == "login" {
+			loginInput = c.SecretInput
+		}
+	}
+	if !strings.Contains(repoInput, r2Base64("AWS")) || !strings.Contains(repoInput, r2Base64("tok-en")) || loginInput != "tok-en" {
+		t.Errorf("the repository secret: %q, the login input: %q", repoInput, loginInput)
+	}
+	if exists(t, "workspace/"+group+"/reposecret.yaml") {
+		t.Error("the repository secret was written to a file")
 	}
 	ecrManifest, err := os.ReadFile("workspace/" + group + "/ecrreposecret.yaml")
 	if err != nil || !strings.Contains(string(ecrManifest), "name: "+ecr+"\n") {
