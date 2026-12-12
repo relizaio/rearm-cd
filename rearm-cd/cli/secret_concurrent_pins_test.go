@@ -78,7 +78,7 @@ func concurrentText(kind string, worker, i int) string {
 
 func TestTextsRegisteredFromSeveralGoroutinesAreAllKept(t *testing.T) {
 	t.Cleanup(clearSecretSetsForTest)
-	for round := 0; round < 5; round++ {
+	for round := 0; round < 15; round++ {
 		clearSecretSetsForTest()
 		run := inWorkers(func(w int, run *concurrentRun) {
 			for i := 0; i < 300 && !run.stop.Load(); i++ {
