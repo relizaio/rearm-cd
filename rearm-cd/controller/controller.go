@@ -58,6 +58,12 @@ func loopInit() {
 	sugar.Info("Completed loopInit")
 }
 
+// RunPass runs one pass of the agent: the export is fetched, checked and
+// deployed, and obsolete deployments are cleaned up.
+func RunPass() {
+	singleLoopRun()
+}
+
 func singleLoopRun() {
 	instManifest, err := cli.GetInstanceCycloneDX()
 
@@ -66,32 +72,41 @@ func singleLoopRun() {
 	}
 
 	if err == nil {
-		rlzDeployments := cli.ParseInstanceCycloneDXIntoDeployments(instManifest)
+		decoded, decodeErr := cli.DecodeExport(instManifest)
+		if decodeErr != nil {
+			// Nothing is done in a pass whose export cannot be read.
+			sugar.Error(decodeErr)
+			return
+		}
+		rlzDeployments := decoded.Deployments
 
-		existingDeployments := collectExistingDeployments()
+		existingDeployments, unknownDirectories := collectExistingDeployments()
+
+		// Skipped and refused entries keep their directories: a refusal
+		// never removes a deployment.
+		for _, name := range decoded.Seen {
+			existingDeployments[name] = true
+		}
+		cli.LogExportChecked(decoded, unknownDirectories)
+		cli.ReportRefusedEntries(decoded.Refused)
 
 		namespacesForWatcher := make(map[string]bool)
+		// A refused deployment that is left running stays watched.
+		for _, ns := range decoded.Watch {
+			namespacesForWatcher[ns.String()] = true
+		}
 
 		isError := false
 		didDeploy := false
 
 		for _, rd := range rlzDeployments {
-			if rd.IntegrationType == "NONE" || (rd.IntegrationType == "TARGET" && rd.ArtVersion == "") {
-				// Mark as seen to prevent uninstall, but skip install/upgrade
-				// Do NOT add namespace to watcher - if all products in this namespace are NONE, it shouldn't be monitored
-				existingDeployments[rd.Name] = true
-				sugar.Debugw("Skipping deployment due to integrationType=NONE or TARGET without version",
-					"product", rd.Product,
-					"deploymentName", rd.Name)
-				continue
-			}
-			if rd.IntegrationType == "UNINSTALL" {
+			if rd.IntegrationType == cli.IntegrationUninstall {
 				// Do NOT mark as seen - leave existingDeployments[rd.Name] = false
 				// so deleteObsoleteDeployments will uninstall it if present
-				namespacesForWatcher[rd.Namespace] = true
+				namespacesForWatcher[rd.Namespace.String()] = true
 				sugar.Debugw("Marking deployment for uninstall due to integrationType=UNINSTALL",
-					"product", rd.Product,
-					"deploymentName", rd.Name)
+					"product", rd.Product.String(),
+					"deploymentName", rd.Name.String())
 				continue
 			}
 			existingDeployments[rd.Name] = true
@@ -99,23 +114,26 @@ func singleLoopRun() {
 			if err != nil {
 				// Errors already logged in processSingleDeployment with full context
 				sugar.Infow("Skipping deployment due to error",
-					"product", rd.Product,
-					"version", rd.ArtVersion,
-					"namespace", rd.Namespace,
-					"deploymentName", rd.Name)
+					"product", rd.Product.String(),
+					"version", rd.ArtVersion.String(),
+					"namespace", rd.Namespace.String(),
+					"deploymentName", rd.Name.String())
 			}
 			isError = (err != nil)
 			if deployed {
 				didDeploy = true
 			}
-			namespacesForWatcher[rd.Namespace] = true
+			namespacesForWatcher[rd.Namespace.String()] = true
 		}
 
 		cli.InstallWatcher(&namespacesForWatcher)
 
-		if !isError && len(rlzDeployments) > 0 {
+		// The gate counts the entries that were not refused: accepted and
+		// skipped ones.
+		notRefused := len(rlzDeployments) + decoded.Skipped
+		if !isError && notRefused > 0 {
 			deleteObsoleteDeployments(&existingDeployments)
-		} else if isError && len(rlzDeployments) > 0 {
+		} else if isError && notRefused > 0 {
 			// Worth saying out loud: a deployment error also suppresses cleanup
 			// of obsolete deployments, so a failing reconcile silently leaves
 			// stale workloads running. Previously this only showed up as
@@ -145,18 +163,18 @@ func Loop() {
 	}
 }
 
-func helmDataStreamToHub(existingDeployments *map[string]bool) {
+func helmDataStreamToHub(existingDeployments *map[cli.DeploymentName]bool) {
 	// collect per namespace
 	perNamespaceActiveDepl := map[string]cli.PathsPerNamespace{}
 	for edKey, edVal := range *existingDeployments {
-		ns := getNamespaceFromPath(edKey)
+		ns := edKey.Namespace().String()
 		curPaths, exists := perNamespaceActiveDepl[ns]
 		if exists && edVal {
-			curPaths.Paths = append(curPaths.Paths, "workspace/"+edKey+"/")
+			curPaths.Paths = append(curPaths.Paths, edKey.Dir())
 			perNamespaceActiveDepl[ns] = curPaths
 		} else if edVal {
 			curPaths = cli.PathsPerNamespace{}
-			curPaths.Paths = append(curPaths.Paths, "workspace/"+edKey+"/")
+			curPaths.Paths = append(curPaths.Paths, edKey.Dir())
 			curPaths.Namespace = ns
 			perNamespaceActiveDepl[ns] = curPaths
 		} else if !exists {
@@ -173,30 +191,38 @@ func helmDataStreamToHub(existingDeployments *map[string]bool) {
 
 }
 
-func getNamespaceFromPath(path string) string {
-	return strings.Split(path, "---")[0]
-}
-
-func deleteObsoleteDeployments(existingDeployments *map[string]bool) {
+func deleteObsoleteDeployments(existingDeployments *map[cli.DeploymentName]bool) {
 	for edKey, edVal := range *existingDeployments {
 		if !edVal {
-			cli.DeleteObsoleteDeployment("workspace/" + edKey + "/")
+			cli.DeleteObsoleteDeployment(edKey)
 		}
 	}
 }
 
-func collectExistingDeployments() map[string]bool {
-	existingDeployments := make(map[string]bool)
+// collectExistingDeployments lists the deployment directories of the
+// workspace. Only a directory whose name passes DIRECTORY_NAME is one; any
+// other directory is unknown: it is never cleaned up, never streamed and its
+// name is never handed to a program. The unknown names are returned for the
+// summary line.
+func collectExistingDeployments() (map[cli.DeploymentName]bool, []string) {
+	existingDeployments := make(map[cli.DeploymentName]bool)
+	var unknownDirectories []string
 	workspaceEntries, err := os.ReadDir("workspace")
 	if err != nil {
 		sugar.Error(err)
 	}
 	for _, we := range workspaceEntries {
-		if we.IsDir() && we.Name() != "watcher" && we.Name() != "lost+found" {
-			existingDeployments[we.Name()] = false
+		if !we.IsDir() || we.Name() == "watcher" || we.Name() == "lost+found" {
+			continue
 		}
+		name, err := cli.ParseDirectoryName(we.Name())
+		if err != nil {
+			unknownDirectories = append(unknownDirectories, we.Name())
+			continue
+		}
+		existingDeployments[name] = false
 	}
-	return existingDeployments
+	return existingDeployments, unknownDirectories
 }
 
 func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
@@ -205,25 +231,25 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 		panic("secretnamespace must be set by this point")
 	}
 	var compAuth cli.ComponentAuth
-	if rd.ArtHash.Value == "" {
+	name := rd.Name.String()
+	namespace := rd.Namespace.String()
+	if rd.ArtHash.IsZero() {
 		// No hash means public repo, assume NOCREDS
 		compAuth.Type = "NOCREDS"
 	} else {
-		digest := cli.ExtractRlzDigestFromCdxDigest(rd.ArtHash)
 		var caErr error
-		compAuth, caErr = cli.GetComponentAuthByDeliverableDigest(digest, rd.Namespace)
+		compAuth, caErr = cli.GetComponentAuthByDeliverableDigest(rd.ArtHash.String(), namespace)
 		if caErr != nil {
 			sugar.Errorw("Aborting deployment due to hub error fetching component auth",
-				"product", rd.Product,
-				"namespace", rd.Namespace,
+				"product", rd.Product.String(),
+				"namespace", namespace,
 				"error", caErr)
-			cli.RecordDeployFailure(rd.Name, rd.Namespace, cli.PhaseSecrets, caErr)
+			cli.RecordDeployFailure(name, namespace, cli.PhaseSecrets, caErr)
 			return false, caErr
 		}
 	}
-	dirName := rd.Name
-	os.MkdirAll("workspace/"+dirName, 0700)
-	groupPath := "workspace/" + dirName + "/"
+	groupPath := rd.Name.Dir()
+	os.MkdirAll(groupPath, 0700)
 
 	var helmDownloadPa cli.ComponentAuth
 
@@ -232,53 +258,61 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 	helmDownloadPa.Type = compAuth.Type
 	helmInfo := cli.GetHelmRepoInfoFromDeployment(rd)
 	if compAuth.Type == "ECR" {
-		ecrSecretPath := "workspace/" + dirName + "/ecrreposecret.yaml"
+		// The ECR name is checked where it is made: ecr-<name> is a label
+		// value too, at most 63.
+		ecrName, ecrErr := rd.Name.EcrSecretName()
+		if ecrErr != nil {
+			cli.RecordRefusal(name, namespace, cli.PhaseSecrets, []cli.Rule{cli.RuleName})
+			sugar.Warnw("deployment refused", "key", name, "namespace", namespace, "rules", string(cli.RuleName))
+			return false, ecrErr
+		}
+		ecrSecretPath := groupPath + "ecrreposecret.yaml"
 		ecrSecretFile := utils.CreateFile(ecrSecretPath)
 		cli.ProduceEcrSecretYaml(ecrSecretFile, rd, compAuth, cli.SecretsNamespace)
 		cli.KubectlApply(ecrSecretPath)
-		cli.WaitUntilSecretCreated("ecr-"+rd.Name, cli.SecretsNamespace)
-		ecrAuthPa := cli.ResolveHelmAuthSecret("ecr-" + dirName)
+		cli.WaitUntilSecretCreated(ecrName, cli.SecretsNamespace)
+		ecrAuthPa := cli.ResolveHelmAuthSecret(ecrName)
 		ecrToken := getEcrToken(&ecrAuthPa)
 		var paForPlainSecret cli.ComponentAuth
 		paForPlainSecret.Login = "AWS"
 		paForPlainSecret.Password = ecrToken
 		paForPlainSecret.Type = "ECR"
 		paForPlainSecret.Url = ecrAuthPa.Url
-		secretPath := "workspace/" + dirName + "/reposecret.yaml"
+		secretPath := groupPath + "reposecret.yaml"
 		secretFile := utils.CreateFile(secretPath)
 		cli.ProducePlainSecretYaml(secretFile, rd, paForPlainSecret, cli.SecretsNamespace, helmInfo)
 		cli.KubectlApply(secretPath)
-		cli.WaitUntilSecretCreated(rd.Name, cli.SecretsNamespace)
-		helmDownloadPa = cli.ResolveHelmAuthSecret(dirName)
+		cli.WaitUntilSecretCreated(name, cli.SecretsNamespace)
+		helmDownloadPa = cli.ResolveHelmAuthSecret(name)
 	}
 
 	if compAuth.Type == "CREDS" {
-		sugar.Debug("CREDS auth type detected for deployment: ", rd.Name, ", namespace: ", rd.Namespace)
-		secretPath := "workspace/" + dirName + "/reposecret.yaml"
+		sugar.Debug("CREDS auth type detected for deployment: ", name, ", namespace: ", namespace)
+		secretPath := groupPath + "reposecret.yaml"
 		sugar.Debug("Creating sealed secret at: ", secretPath)
 		secretFile := utils.CreateFile(secretPath)
 		cli.ProduceSecretYaml(secretFile, rd, compAuth, cli.SecretsNamespace, helmInfo)
-		sugar.Debug("Applying sealed secret for: ", rd.Name)
+		sugar.Debug("Applying sealed secret for: ", name)
 		cli.KubectlApply(secretPath)
-		sugar.Debug("Waiting for secret to be created: ", rd.Name, " in namespace: ", cli.SecretsNamespace)
-		cli.WaitUntilSecretCreated(rd.Name, cli.SecretsNamespace)
-		sugar.Debug("Resolving helm auth secret for: ", dirName)
-		helmDownloadPa = cli.ResolveHelmAuthSecret(dirName)
+		sugar.Debug("Waiting for secret to be created: ", name, " in namespace: ", cli.SecretsNamespace)
+		cli.WaitUntilSecretCreated(name, cli.SecretsNamespace)
+		sugar.Debug("Resolving helm auth secret for: ", name)
+		helmDownloadPa = cli.ResolveHelmAuthSecret(name)
 		sugar.Debug("Helm download auth resolved, type: ", helmDownloadPa.Type)
 	}
 
 	if compAuth.Type == "NOCREDS" {
-		secretPath := "workspace/" + dirName + "/reposecret.yaml"
+		secretPath := groupPath + "reposecret.yaml"
 		secretFile := utils.CreateFile(secretPath)
 		cli.ProduceSecretYaml(secretFile, rd, compAuth, cli.SecretsNamespace, helmInfo)
 		cli.KubectlApply(secretPath)
-		cli.WaitUntilSecretCreated(rd.Name, cli.SecretsNamespace)
-		helmDownloadPa.Url = rd.ArtUri
+		cli.WaitUntilSecretCreated(name, cli.SecretsNamespace)
+		helmDownloadPa.Url = rd.ArtUri.String()
 	}
 	var err error
 	lastHelmVer := cli.GetLastHelmVersion(groupPath)
 	doDownloadChart := false
-	if rd.ArtVersion != lastHelmVer {
+	if rd.ArtVersion.String() != lastHelmVer {
 		doDownloadChart = true
 	} else {
 		if _, err := os.Stat(groupPath + cli.GetChartNameFromDeployment(rd) + "/Chart.yaml"); err != nil {
@@ -292,7 +326,7 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 			doInstall = true
 		} else {
 			// Error already logged in DownloadHelmChart with full context
-			cli.RecordDeployFailure(rd.Name, rd.Namespace, cli.PhaseHelmInstall, err)
+			cli.RecordDeployFailure(name, namespace, cli.PhaseHelmInstall, err)
 			isError = true
 		}
 	}
@@ -304,13 +338,13 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 
 	if !isError {
 		err = cli.MergeHelmValues(groupPath, rd)
-		cli.RecordDeployFailure(rd.Name, rd.Namespace, cli.PhaseValuesMerge, err)
+		cli.RecordDeployFailure(name, namespace, cli.PhaseValuesMerge, err)
 		isError = (err != nil)
 	}
 
 	if !isError {
-		err = cli.ReplaceTagsForDiff(groupPath, rd.Namespace)
-		cli.RecordDeployFailure(rd.Name, rd.Namespace, cli.PhaseTagReplace, err)
+		err = cli.ReplaceTagsForDiff(groupPath, namespace)
+		cli.RecordDeployFailure(name, namespace, cli.PhaseTagReplace, err)
 		isError = (err != nil)
 	}
 
@@ -323,19 +357,19 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 
 	if !isError && doInstall {
 		err = cli.SetHelmChartAppVersion(groupPath, rd)
-		cli.RecordDeployFailure(rd.Name, rd.Namespace, cli.PhaseHelmInstall, err)
+		cli.RecordDeployFailure(name, namespace, cli.PhaseHelmInstall, err)
 		isError = (err != nil)
 	}
 
 	if !isError && doInstall {
-		err = cli.ReplaceTagsForInstall(groupPath, rd.Namespace)
-		cli.RecordDeployFailure(rd.Name, rd.Namespace, cli.PhaseTagReplace, err)
+		err = cli.ReplaceTagsForInstall(groupPath, namespace)
+		cli.RecordDeployFailure(name, namespace, cli.PhaseTagReplace, err)
 		isError = (err != nil)
 	}
 
 	if !isError && doInstall {
 		err := cli.InstallApplication(groupPath, rd)
-		cli.RecordDeployFailure(rd.Name, rd.Namespace, cli.PhaseHelmInstall, err)
+		cli.RecordDeployFailure(name, namespace, cli.PhaseHelmInstall, err)
 		isError = (err != nil)
 	}
 

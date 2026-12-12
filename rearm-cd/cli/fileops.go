@@ -25,6 +25,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -174,11 +175,23 @@ func writeLastVersion(path string, version string) error {
 	return os.WriteFile(path, []byte(version+"\n"), 0644)
 }
 
-// readLastVersion is `cat <file> || echo -n 'none'`.
+// noLastVersion is what a missing or unusable last_version reads as.
+const noLastVersion = "none"
+
+// maxLastVersionBytes is the largest last_version that is read.
+const maxLastVersionBytes = 256
+
+// readLastVersion is `cat <file> || echo -n 'none'`, for a file of at most
+// 256 bytes; a larger one reads as none too.
 func readLastVersion(path string) string {
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
-		return "none"
+		return noLastVersion
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxLastVersionBytes+1))
+	if err != nil || len(data) > maxLastVersionBytes {
+		return noLastVersion
 	}
 	return string(data)
 }

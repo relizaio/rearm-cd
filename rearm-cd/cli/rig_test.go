@@ -263,13 +263,5 @@ func withAgentState(t *testing.T) {
 }
 
 func goldenDeployment() *RearmDeployment {
-	return &RearmDeployment{
-		Name:       goldenName,
-		Namespace:  goldenNs,
-		Product:    goldenProduct,
-		ArtUri:     goldenChartUri,
-		ArtVersion: goldenVersion,
-		ConfigFile: goldenValues,
-		AppVersion: goldenAppVer,
-	}
+	return uncheckedDeployment(goldenName, goldenNs, goldenProduct, goldenChartUri, goldenVersion, goldenValues, goldenAppVer)
 }

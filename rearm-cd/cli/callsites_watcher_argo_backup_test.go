@@ -222,7 +222,7 @@ func TestArgoApplicationListingKeepsItsDoubledWordAndMatchesPlainText(t *testing
 		t.Fatal("a line holding the name must count")
 	}
 	listing = "NAMESPACE NAME\nargocd axb\n"
-	if IsFirstArgoInstallDone(&RearmDeployment{Name: "a.b"}) {
+	if IsFirstArgoInstallDone(&RearmDeployment{Name: uncheckedName("a.b")}) {
 		t.Fatal("a.b must not match axb")
 	}
 }

@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -87,7 +87,7 @@ func TestOciPullLogsInThenPulls(t *testing.T) {
 		h.RegistryHost = s
 		h.OciUri = s
 		rdS := *rd
-		rdS.ArtVersion = s
+		rdS.ArtVersion = uncheckedVersion(s)
 		r.reset()
 		pullHelmChartOci(goldenDir, &rdS, &ComponentAuth{Login: s, Password: s, Type: "CREDS"}, h)
 		assertCommands(t, r, login(s, s, s), pull(s, s))
@@ -137,7 +137,7 @@ func TestClassicPullAddsUpdatesAndPulls(t *testing.T) {
 		h.ChartName = s
 		h.RepoUri = "https://" + s
 		rdS := *rd
-		rdS.ArtVersion = s
+		rdS.ArtVersion = uncheckedVersion(s)
 		r.reset()
 		pullHelmChartClassic(goldenDir, &rdS, pa, h)
 		assertCommands(t, r, golden(s, "https://"+s, s, true)...)
@@ -193,7 +193,7 @@ func TestDownloadRemovesOldFilesTriesBothTransportsAndUnpacks(t *testing.T) {
 
 	prepare()
 	rdClassic := *rd
-	rdClassic.ArtUri = "https://registry.example.com/charts/shop"
+	rdClassic.ArtUri = uncheckedAddress("https://registry.example.com/charts/shop")
 	DownloadHelmChart(goldenDir, &rdClassic, nocreds, GetHelmRepoInfoFromDeployment(&rdClassic))
 	assertCommands(t, r, append(append([]rec{}, classic...), untar)...)
 
@@ -236,14 +236,14 @@ func TestCustomValuesAreAskedForWithTheProductAsOneArgument(t *testing.T) {
 	}
 	for _, product := range []string{"my shop", ""} {
 		r.reset()
-		rd.Product = product
+		rd.Product = uncheckedProduct(product)
 		resolveCustomValuesFromHub(dir, rd)
 		assertCommands(t, r, golden(goldenNs, product))
 	}
 	forShapes(t, func(t *testing.T, s string) {
 		r.reset()
-		resolveCustomValuesFromHub(dir, &RearmDeployment{Namespace: s, Product: goldenProduct, ArtUri: goldenChartUri})
-		resolveCustomValuesFromHub(dir, &RearmDeployment{Namespace: goldenNs, Product: s, ArtUri: goldenChartUri})
+		resolveCustomValuesFromHub(dir, &RearmDeployment{Namespace: uncheckedNamespace(s), Product: uncheckedProduct(goldenProduct), ArtUri: uncheckedAddress(goldenChartUri)})
+		resolveCustomValuesFromHub(dir, &RearmDeployment{Namespace: uncheckedNamespace(goldenNs), Product: uncheckedProduct(s), ArtUri: uncheckedAddress(goldenChartUri)})
 		assertCommands(t, r, golden(s, goldenProduct), golden(goldenNs, s))
 	})
 }
@@ -298,7 +298,7 @@ func TestValuesMergeTakesEachValuesFileAsOneArgument(t *testing.T) {
 	forShapes(t, func(t *testing.T, s string) {
 		r.reset()
 		rdS := *rd
-		rdS.ConfigFile = s
+		rdS.ConfigFile = uncheckedValues(s)
 		MergeHelmValues(dir, &rdS)
 		if got := r.lists()[1]; !reflect.DeepEqual(got, merge(s)) {
 			t.Fatalf("merge %v", got)
@@ -341,15 +341,17 @@ func TestFirstHelmInstallIsCountedFromTheListing(t *testing.T) {
 		}
 	}
 	golden := func(chart, ns string) rec {
-		return cmdOf(HelmApp, "list", "--filter=^"+chart+"$", "--namespace="+ns)
+		// The chart part is quoted for the pattern: a dot or a dollar sign
+		// matches itself only.
+		return cmdOf(HelmApp, "list", "--filter=^"+regexp.QuoteMeta(chart)+"$", "--namespace="+ns)
 	}
 	r.reset()
 	IsFirstHelmInstallDone(rd)
 	assertCommands(t, r, golden(goldenChart, goldenNs))
 	forShapes(t, func(t *testing.T, s string) {
 		r.reset()
-		IsFirstHelmInstallDone(&RearmDeployment{ArtUri: "registry.example.com/charts/" + s, Namespace: goldenNs})
-		IsFirstHelmInstallDone(&RearmDeployment{ArtUri: goldenChartUri, Namespace: s})
+		IsFirstHelmInstallDone(&RearmDeployment{ArtUri: uncheckedAddress("registry.example.com/charts/" + s), Namespace: uncheckedNamespace(goldenNs)})
+		IsFirstHelmInstallDone(&RearmDeployment{ArtUri: uncheckedAddress(goldenChartUri), Namespace: uncheckedNamespace(s)})
 		assertCommands(t, r, golden(s, goldenNs), golden(goldenChart, s))
 	})
 }
@@ -403,7 +405,7 @@ func TestHelmInstallCreatesTheNamespaceWithoutADashThenUpgrades(t *testing.T) {
 	forShapes(t, func(t *testing.T, s string) {
 		r.reset()
 		rdS := *rd
-		rdS.Namespace = s
+		rdS.Namespace = uncheckedNamespace(s)
 		logs := observeLog(t)
 		InstallHelmChart(goldenDir, &rdS)
 		if s == "-x" {
@@ -417,7 +419,7 @@ func TestHelmInstallCreatesTheNamespaceWithoutADashThenUpgrades(t *testing.T) {
 		assertCommands(t, r, getNs(s), createNs(s), upgradeOf(s, goldenChart, false))
 		r.reset()
 		rdS = *rd
-		rdS.ArtUri = "registry.example.com/charts/" + s
+		rdS.ArtUri = uncheckedAddress("registry.example.com/charts/" + s)
 		InstallHelmChart(goldenDir, &rdS)
 		assertCommands(t, r, getNs(goldenNs), createNs(goldenNs), upgradeOf(goldenNs, s, false))
 	})
@@ -455,6 +457,7 @@ func TestArgoNamespaceIsCreatedWithoutADash(t *testing.T) {
 
 func TestObsoleteDeploymentIsUninstalledAndItsObjectsDeleted(t *testing.T) {
 	withAgentState(t)
+	t.Chdir(t.TempDir())
 	r := record(t, nil)
 	deletes := func(name string) []rec {
 		var out []rec
@@ -467,19 +470,18 @@ func TestObsoleteDeploymentIsUninstalledAndItsObjectsDeleted(t *testing.T) {
 	app := func(name string) rec {
 		return cmdOf(KubectlApp, "delete", "application", "--selector=reliza.io/type=cdresource", "--selector=reliza.io/name="+name, "--namespace="+goldenAgentNs)
 	}
-	withRecord := func(t *testing.T, rd RearmDeployment) string {
+	name := uncheckedName(goldenName)
+	withRecord := func(t *testing.T, rec deployedRecord) DeploymentName {
 		t.Helper()
-		dir := t.TempDir() + "/" + goldenName + "/"
-		data, _ := json.Marshal(rd)
-		writeFile(t, dir+RecordedDeloyedData, string(data))
-		return dir
+		data, _ := json.Marshal(rec)
+		writeFile(t, goldenDir+RecordedDeloyedData, string(data))
+		return name
 	}
-	rd := *goldenDeployment()
+	rd := recordOf(goldenDeployment())
 
-	dir := withRecord(t, rd)
-	DeleteObsoleteDeployment(dir)
+	DeleteObsoleteDeployment(withRecord(t, rd))
 	assertCommands(t, r, append([]rec{uninstall(goldenNs, goldenChart)}, deletes(goldenName)...)...)
-	if exists(dir) {
+	if exists(goldenDir) {
 		t.Fatal("the directory is still there")
 	}
 
@@ -490,19 +492,23 @@ func TestObsoleteDeploymentIsUninstalledAndItsObjectsDeleted(t *testing.T) {
 	argoInfo.IsArgoEnabled = false
 
 	r.reset()
-	empty := filepath.Join(t.TempDir(), "x") + "/"
-	os.MkdirAll(empty, 0755)
-	DeleteObsoleteDeployment(empty)
+	os.MkdirAll(goldenDir, 0755)
+	DeleteObsoleteDeployment(name)
 	assertCommands(t, r)
-	if exists(empty) {
+	if exists(goldenDir) {
 		t.Fatal("the directory without a record is still there")
 	}
 
+	// A record whose name is not the directory's, or whose values have the
+	// shapes, is refused (rule RECORD): nothing runs and the directory stays.
 	r.reset()
 	noName := rd
 	noName.Name = ""
 	DeleteObsoleteDeployment(withRecord(t, noName))
-	assertCommands(t, r, append([]rec{uninstall(goldenNs, goldenChart)}, deletes("")...)...)
+	assertCommands(t, r)
+	if !exists(goldenDir) {
+		t.Fatal("the directory of a refused record was removed")
+	}
 
 	forShapes(t, func(t *testing.T, s string) {
 		r.reset()
@@ -511,6 +517,6 @@ func TestObsoleteDeploymentIsUninstalledAndItsObjectsDeleted(t *testing.T) {
 		v.Namespace = s
 		v.Name = s
 		DeleteObsoleteDeployment(withRecord(t, v))
-		assertCommands(t, r, append([]rec{uninstall(s, s)}, deletes(s)...)...)
+		assertCommands(t, r)
 	})
 }

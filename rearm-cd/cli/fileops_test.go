@@ -56,10 +56,11 @@ func TestLastVersionIsWrittenAndReadAsBefore(t *testing.T) {
 	if got := GetLastHelmVersion(old); got != "1.2.3" {
 		t.Fatalf("old file read %q", got)
 	}
+	// A content that does not pass VERSION reads as none: every shape does.
 	forShapes(t, func(t *testing.T, s string) {
-		rd.ArtVersion = s
+		rd.ArtVersion = uncheckedVersion(s)
 		RecordHelmChartVersion(dir, rd)
-		if got := GetLastHelmVersion(dir); got != s {
+		if got := GetLastHelmVersion(dir); got != "none" {
 			t.Fatalf("read %q", got)
 		}
 	})
@@ -98,7 +99,7 @@ func TestChartFilesAreRemovedButNeverAboveTheDirectory(t *testing.T) {
 
 	logs := observeLog(t)
 	for _, chart := range []string{".", ".."} {
-		cleanupHelmChart(dir, chart)
+		removeChartFiles(dir, chart)
 		for _, f := range []string{dir + "shop/Chart.yaml", dir + "shop-1.2.3.tgz", dir + "other-1.0.0.tgz", dir + LastVersionFile, base + "/workspace/marker"} {
 			if !exists(f) {
 				t.Fatalf("chart part %q removed %s", chart, f)
@@ -109,7 +110,7 @@ func TestChartFilesAreRemovedButNeverAboveTheDirectory(t *testing.T) {
 		t.Fatalf("expected an error per refused chart part, got %v", logs.All())
 	}
 
-	cleanupHelmChart(dir, "shop")
+	cleanupHelmChart(dir, uncheckedAddress(goldenChartUri).Part())
 	if exists(dir+"shop") || exists(dir+"shop-1.2.3.tgz") {
 		t.Fatal("the chart files are still there")
 	}
@@ -163,7 +164,7 @@ func TestChartAppVersionIsSetLikeSedWithoutItsSurprises(t *testing.T) {
 	set := func(t *testing.T, content, version string) (string, error) {
 		t.Helper()
 		writeFile(t, chartFile, content)
-		rd.AppVersion = version
+		rd.AppVersion = uncheckedAppVersion(version)
 		err := SetHelmChartAppVersion(dir, rd)
 		return readFile(t, chartFile), err
 	}
@@ -187,7 +188,7 @@ func TestChartAppVersionIsSetLikeSedWithoutItsSurprises(t *testing.T) {
 		t.Fatalf("a line break must be refused: %v %q", err, got)
 	}
 	os.RemoveAll(dir + goldenChart)
-	rd.AppVersion = "2.0.1"
+	rd.AppVersion = uncheckedAppVersion("2.0.1")
 	if err := SetHelmChartAppVersion(dir, rd); err == nil {
 		t.Fatal("no file must be an error")
 	}
