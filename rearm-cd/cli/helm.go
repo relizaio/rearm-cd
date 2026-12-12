@@ -19,10 +19,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
+
+	cdx "github.com/CycloneDX/cyclonedx-go"
 )
 
 const (
@@ -77,20 +81,22 @@ func KubectlApply(path string) {
 }
 
 // cleanupHelmChart removes the unpacked chart and its archives from the
-// deployment's directory.
-func cleanupHelmChart(dir string, chart string) {
-	removeChartFiles(dir, chart)
+// deployment's directory. It takes a checked chart part, so an empty part,
+// which would name the deployment directory itself, cannot reach it.
+func cleanupHelmChart(dir string, chart ChartPart) {
+	removeChartFiles(dir, chart.String())
 }
 
 func GetHelmRepoInfoFromDeployment(rd *RearmDeployment) HelmRepoInfo {
 	var helmRepoInfo HelmRepoInfo
 
+	artUri := rd.ArtUri.String()
 	helmRepoInfo.ChartName = GetChartNameFromDeployment(rd)
-	lastSlash := strings.LastIndex(rd.ArtUri, "/")
+	lastSlash := strings.LastIndex(artUri, "/")
 	if lastSlash > 0 {
-		helmRepoInfo.RepoUri = rd.ArtUri[:lastSlash]
+		helmRepoInfo.RepoUri = artUri[:lastSlash]
 	} else {
-		helmRepoInfo.RepoUri = rd.ArtUri
+		helmRepoInfo.RepoUri = artUri
 	}
 
 	// OCI unless the chart address says otherwise. Every deployment reaching here comes from a BOM
@@ -102,10 +108,10 @@ func GetHelmRepoInfoFromDeployment(rd *RearmDeployment) HelmRepoInfo {
 	// A classic repository is still used when the address asks for one: an explicit http:// or
 	// https:// scheme, or a Harbor /chartrepo/ path.
 	helmRepoInfo.UseOci = true
-	if strings.HasPrefix(rd.ArtUri, "oci://") {
-		helmRepoInfo.OciUri = rd.ArtUri
-	} else if strings.HasPrefix(rd.ArtUri, "http://") || strings.HasPrefix(rd.ArtUri, "https://") ||
-		strings.Contains(rd.ArtUri, "/chartrepo/") {
+	if strings.HasPrefix(artUri, "oci://") {
+		helmRepoInfo.OciUri = artUri
+	} else if strings.HasPrefix(artUri, "http://") || strings.HasPrefix(artUri, "https://") ||
+		strings.Contains(artUri, "/chartrepo/") {
 		helmRepoInfo.UseOci = false
 	}
 
@@ -183,7 +189,7 @@ func pullHelmChartOci(path string, rd *RearmDeployment, pa *ComponentAuth, hri H
 	}
 	if err == nil {
 		_, err = run(newCommand(HelmApp, "pull").
-			opt("--version", rd.ArtVersion).
+			opt("--version", rd.ArtVersion.String()).
 			opt("--destination", path).
 			values(hri.ociRef()).
 			build())
@@ -205,7 +211,7 @@ func pullHelmChartClassic(path string, rd *RearmDeployment, pa *ComponentAuth, h
 		// This pull error used to be discarded, which made a failed pull after a
 		// successful `repo add` look like success. The retry below needs it.
 		_, err = run(newCommand(HelmApp, "pull").
-			opt("--version", rd.ArtVersion).
+			opt("--version", rd.ArtVersion.String()).
 			opt("--destination", path).
 			values(hri.ChartName + "/" + hri.ChartName).
 			build())
@@ -214,7 +220,7 @@ func pullHelmChartClassic(path string, rd *RearmDeployment, pa *ComponentAuth, h
 }
 
 func DownloadHelmChart(path string, rd *RearmDeployment, pa *ComponentAuth, helmRepoInfo HelmRepoInfo) error {
-	cleanupHelmChart(path, helmRepoInfo.ChartName)
+	cleanupHelmChart(path, rd.ArtUri.Part())
 
 	primary, secondary := pullHelmChartClassic, pullHelmChartOci
 	primaryKind, secondaryKind := "classic", "oci"
@@ -231,17 +237,17 @@ func DownloadHelmChart(path string, rd *RearmDeployment, pa *ComponentAuth, helm
 		// chart on an unrecognised OCI registry deployable without an allowlist
 		// entry, and vice versa.
 		sugar.Infow("Helm chart download failed, retrying with the other transport",
-			"product", rd.Product,
+			"product", rd.Product.String(),
 			"chartName", helmRepoInfo.ChartName,
 			"tried", primaryKind,
 			"retryingWith", secondaryKind,
 			"error", err)
-		cleanupHelmChart(path, helmRepoInfo.ChartName)
+		cleanupHelmChart(path, rd.ArtUri.Part())
 		if fallbackErr := secondary(path, rd, pa, helmRepoInfo); fallbackErr == nil {
 			err = nil
 		} else {
 			sugar.Errorw("Helm chart download failed on both transports",
-				"product", rd.Product,
+				"product", rd.Product.String(),
 				"chartName", helmRepoInfo.ChartName,
 				primaryKind+"Error", err,
 				secondaryKind+"Error", fallbackErr)
@@ -252,10 +258,10 @@ func DownloadHelmChart(path string, rd *RearmDeployment, pa *ComponentAuth, helm
 	}
 	if err != nil {
 		sugar.Errorw("Failed to download helm chart",
-			"product", rd.Product,
-			"version", rd.ArtVersion,
+			"product", rd.Product.String(),
+			"version", rd.ArtVersion.String(),
 			"chartName", helmRepoInfo.ChartName,
-			"namespace", rd.Namespace,
+			"namespace", rd.Namespace.String(),
 			"repoUri", helmRepoInfo.RepoUri,
 			"error", err)
 	}
@@ -286,34 +292,34 @@ func unpackChartArchives(path string) error {
 func resolveCustomValuesFromHub(groupPath string, rd *RearmDeployment) (bool, error) {
 	custValCmd := newCommand(RearmCliApp, "devops", "instprops").
 		words("--property=CUSTOM_VALUES", "--usenamespaceproduct=true").
-		opt("--namespace", rd.Namespace).
-		optEmptyOk("--product", rd.Product).
+		opt("--namespace", rd.Namespace.String()).
+		optEmptyOk("--product", rd.Product.String()).
 		build()
-	sugar.Debug("Fetching CUSTOM_VALUES for product: ", rd.Product, " namespace: ", rd.Namespace)
+	sugar.Debug("Fetching CUSTOM_VALUES for product: ", rd.Product.String(), " namespace: ", rd.Namespace.String())
 	sugar.Debug("Command: ", custValCmd.display())
 	res, err := run(custValCmd)
 	propsFromCli, stderr := res.Stdout, res.Stderr
 	if err != nil {
 		sugar.Errorw("Failed to fetch CUSTOM_VALUES from hub",
-			"product", rd.Product,
-			"namespace", rd.Namespace,
+			"product", rd.Product.String(),
+			"namespace", rd.Namespace.String(),
 			"stderr", stderr,
 			"error", err)
-		return false, fmt.Errorf("fetch CUSTOM_VALUES for %s/%s: %w", rd.Namespace, rd.Product, err)
+		return false, fmt.Errorf("fetch CUSTOM_VALUES for %s/%s: %w", rd.Namespace.String(), rd.Product.String(), err)
 	}
 	sugar.Debug("custValues response = ", propsFromCli)
 	var secretPropsResp SecretPropsCliResponse
 	if unmarshalErr := json.Unmarshal([]byte(propsFromCli), &secretPropsResp); unmarshalErr != nil {
 		sugar.Errorw("Failed to unmarshal CUSTOM_VALUES response",
-			"product", rd.Product,
-			"namespace", rd.Namespace,
+			"product", rd.Product.String(),
+			"namespace", rd.Namespace.String(),
 			"response", propsFromCli,
 			"error", unmarshalErr)
-		return false, fmt.Errorf("unmarshal CUSTOM_VALUES for %s/%s: %w", rd.Namespace, rd.Product, unmarshalErr)
+		return false, fmt.Errorf("unmarshal CUSTOM_VALUES for %s/%s: %w", rd.Namespace.String(), rd.Product.String(), unmarshalErr)
 	}
 
 	if len(secretPropsResp.Properties) == 0 {
-		sugar.Debug("No CUSTOM_VALUES found for product: ", rd.Product, " namespace: ", rd.Namespace)
+		sugar.Debug("No CUSTOM_VALUES found for product: ", rd.Product.String(), " namespace: ", rd.Namespace.String())
 		return false, nil
 	}
 
@@ -352,7 +358,7 @@ func MergeHelmValues(groupPath string, rd *RearmDeployment) error {
 		return custValErr
 	}
 	helmChartName := GetChartNameFromDeployment(rd)
-	merge := newCommand(RearmCliApp, "devops", "helmvalues").opt("--values", rd.ConfigFile)
+	merge := newCommand(RearmCliApp, "devops", "helmvalues").opt("--values", rd.ConfigFile.String())
 	if hasCustomValues {
 		merge.opt("--values", CustomValuesFile)
 		sugar.Debug("Merging with CUSTOM_VALUES")
@@ -440,8 +446,8 @@ func IsValuesDiff(groupPath string) bool {
 func IsFirstHelmInstallDone(rd *RearmDeployment) bool {
 	helmChartName := GetChartNameFromDeployment(rd)
 	res, _ := run(newCommand(HelmApp, "list").
-		opt("--filter", "^"+helmChartName+"$").
-		opt("--namespace", rd.Namespace).
+		opt("--filter", "^"+regexp.QuoteMeta(helmChartName)+"$").
+		opt("--namespace", rd.Namespace.String()).
 		quiet().
 		build())
 	// The listing has a header line; a second line is the release.
@@ -450,9 +456,9 @@ func IsFirstHelmInstallDone(rd *RearmDeployment) bool {
 
 func SetHelmChartAppVersion(groupPath string, rd *RearmDeployment) error {
 	var err error
-	if len(rd.AppVersion) > 0 {
+	if len(rd.AppVersion.String()) > 0 {
 		helmChartName := GetChartNameFromDeployment(rd)
-		err = setChartAppVersion(groupPath+helmChartName+"/Chart.yaml", rd.AppVersion)
+		err = setChartAppVersion(groupPath+helmChartName+"/Chart.yaml", rd.AppVersion.String())
 		if err != nil {
 			sugar.Error("Failed to set the chart's appVersion: ", err)
 		}
@@ -462,11 +468,11 @@ func SetHelmChartAppVersion(groupPath string, rd *RearmDeployment) error {
 
 func InstallHelmChart(groupPath string, rd *RearmDeployment) error {
 	helmChartName := GetChartNameFromDeployment(rd)
-	sugar.Info("Installing chart ", helmChartName, " for namespace ", rd.Namespace)
-	CreateNamespaceIfMissing(rd.Namespace)
+	sugar.Info("Installing chart ", helmChartName, " for namespace ", rd.Namespace.String())
+	CreateNamespaceIfMissing(rd.Namespace.String())
 	helmCmd := newCommand(HelmApp, "upgrade", "--install").
 		words(helmForceConflictsArgs()...).
-		opt("--namespace", rd.Namespace).
+		opt("--namespace", rd.Namespace.String()).
 		opt("--values", groupPath+InstallValues).
 		values(helmChartName, groupPath+helmChartName).
 		build()
@@ -475,7 +481,7 @@ func InstallHelmChart(groupPath string, rd *RearmDeployment) error {
 	res, err := runMutating(helmCmd)
 	stdout, stderr := res.Stdout, res.Stderr
 	if err == nil {
-		sugar.Info("Successfully deployed chart ", helmChartName, " version ", rd.ArtVersion, " to namespace ", rd.Namespace)
+		sugar.Info("Successfully deployed chart ", helmChartName, " version ", rd.ArtVersion.String(), " to namespace ", rd.Namespace.String())
 		return nil
 	}
 	sugar.Error("Failed to install chart: ", err)
@@ -484,8 +490,40 @@ func InstallHelmChart(groupPath string, rd *RearmDeployment) error {
 	return NewPhaseError(PhaseHelmInstall, err, stdout, stderr)
 }
 
+// deployedRecord is recorded-deployed-data.json, with today's field names, so
+// a record written by an earlier version of the agent is read by this one and
+// the other way round.
+type deployedRecord struct {
+	Name            string
+	Namespace       string
+	Product         string
+	ArtUri          string
+	ArtVersion      string
+	ArtHash         cdx.Hash
+	ConfigFile      string
+	AppVersion      string
+	IntegrationType string
+}
+
+// maxRecordBytes is the largest record the cleanup reads.
+const maxRecordBytes = 64 * 1024
+
+func recordOf(rd *RearmDeployment) deployedRecord {
+	return deployedRecord{
+		Name:            rd.Name.String(),
+		Namespace:       rd.Namespace.String(),
+		Product:         rd.Product.String(),
+		ArtUri:          rd.ArtUri.String(),
+		ArtVersion:      rd.ArtVersion.String(),
+		ArtHash:         cdx.Hash{Algorithm: cdx.HashAlgorithm(rd.ArtHash.exportSpelling()), Value: rd.ArtHash.Hex()},
+		ConfigFile:      rd.ConfigFile.String(),
+		AppVersion:      rd.AppVersion.String(),
+		IntegrationType: rd.IntegrationType,
+	}
+}
+
 func RecordDeployedData(groupPath string, rd *RearmDeployment) {
-	rdJson, err := json.Marshal(rd)
+	rdJson, err := json.Marshal(recordOf(rd))
 	if err != nil {
 		sugar.Error(err)
 	}
@@ -498,14 +536,19 @@ func RecordDeployedData(groupPath string, rd *RearmDeployment) {
 }
 
 func RecordHelmChartVersion(groupPath string, rd *RearmDeployment) {
-	if err := writeLastVersion(groupPath+LastVersionFile, rd.ArtVersion); err != nil {
+	if err := writeLastVersion(groupPath+LastVersionFile, rd.ArtVersion.String()); err != nil {
 		sugar.Error("Failed to record the chart version: ", err)
 	}
 }
 
+// GetLastHelmVersion is the version in last_version. A content that does not
+// pass VERSION reads as none, which makes the agent download the chart again.
 func GetLastHelmVersion(groupPath string) string {
 	lastVerOut := readLastVersion(groupPath + LastVersionFile)
 	lastVerOut = strings.Replace(lastVerOut, "\n", "", -1)
+	if _, err := parseVersion(lastVerOut); err != nil {
+		return noLastVersion
+	}
 	return lastVerOut
 }
 
@@ -565,8 +608,7 @@ func recordStreamedHelmData(ppn *PathsPerNamespace, images string) {
 }
 
 func GetChartNameFromDeployment(rd *RearmDeployment) string {
-	helmChartSplit := strings.Split(rd.ArtUri, "/")
-	return helmChartSplit[len(helmChartSplit)-1]
+	return rd.ArtUri.Part().String()
 }
 
 func CreateNamespaceIfMissing(namespace string) {
@@ -579,7 +621,14 @@ func CreateNamespaceIfMissing(namespace string) {
 	}
 }
 
-func DeleteObsoleteDeployment(groupPath string) {
+// DeleteObsoleteDeployment removes a deployment that left the plan: its Helm
+// release (or Argo Application), its repository objects and its directory. The
+// name passed DIRECTORY_NAME. Its record is used only when its name is the
+// directory's, its namespace is the one in that name and the last part of its
+// chart address passes CHART_PART; otherwise nothing is uninstalled, the
+// directory is kept and the refused record is reported on every pass.
+func DeleteObsoleteDeployment(name DeploymentName) {
+	groupPath := name.Dir()
 	recordedDataPath := groupPath + RecordedDeloyedData
 
 	// Check if recorded deployment data file exists
@@ -591,29 +640,60 @@ func DeleteObsoleteDeployment(groupPath string) {
 		return
 	}
 
-	recordedData, err := os.ReadFile(recordedDataPath)
-	if err != nil {
-		sugar.Error(err)
-	} else {
-		var rd RearmDeployment
-		json.Unmarshal(recordedData, &rd)
-		helmChartName := GetChartNameFromDeployment(&rd)
-		if !argoInfo.IsArgoEnabled {
-			sugar.Info("Uninstalling chart ", helmChartName, " from namespace ", rd.Namespace)
-			runMutating(newCommand(HelmApp, "uninstall").
-				opt("--namespace", rd.Namespace).
-				values(helmChartName).
-				build())
-		} else {
-			sugar.Info("Uninstalling argo application for release", rd.Name, " from namespace ", rd.Namespace)
-			deleteCdResources("application", rd.Name)
-		}
-
-		deleteCdResources("sealedsecret", rd.Name)
-		deleteCdResources("sealedsecret", "ecr-"+rd.Name)
-		deleteCdResources("secret", rd.Name)
-		os.RemoveAll(groupPath)
+	chart, ok := checkedRecord(recordedDataPath, name)
+	if !ok {
+		sugar.Warnw("record refused", "key", escapeText(name.String()))
+		RecordRefusal(name.String(), name.Namespace().String(), PhaseHelmUninstall, []Rule{RuleRecord})
+		return
 	}
+	if !argoInfo.IsArgoEnabled {
+		sugar.Info("Uninstalling chart ", chart.String(), " from namespace ", name.Namespace().String())
+		runMutating(newCommand(HelmApp, "uninstall").
+			opt("--namespace", name.Namespace().String()).
+			values(chart.String()).
+			build())
+	} else {
+		sugar.Info("Uninstalling argo application for release", name.String(), " from namespace ", name.Namespace().String())
+		deleteCdResources("application", name.String())
+	}
+
+	deleteCdResources("sealedsecret", name.String())
+	deleteCdResources("sealedsecret", "ecr-"+name.String())
+	deleteCdResources("secret", name.String())
+	os.RemoveAll(groupPath)
+}
+
+// checkedRecord reads the record of a deployment directory and checks the
+// three fields the cleanup uses (rule RECORD). It gives the chart part to
+// uninstall, or false for a refused record: larger than 64 KiB, not JSON, or
+// failing one of the checks.
+func checkedRecord(path string, name DeploymentName) (ChartPart, bool) {
+	var none ChartPart
+	f, err := os.Open(path)
+	if err != nil {
+		sugar.Error("Failed to read the record of an obsolete deployment: ", err)
+		return none, false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxRecordBytes+1))
+	if err != nil || len(data) > maxRecordBytes {
+		return none, false
+	}
+	var rec deployedRecord
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return none, false
+	}
+	if rec.Name != name.String() {
+		return none, false
+	}
+	if ns, err := ParseNamespace(rec.Namespace); err != nil || ns != name.Namespace() {
+		return none, false
+	}
+	chart, err := parseChartPart(lastPart(rec.ArtUri), isStandalone())
+	if err != nil {
+		return none, false
+	}
+	return chart, true
 }
 
 // deleteCdResources deletes the agent's objects of one kind for one name.

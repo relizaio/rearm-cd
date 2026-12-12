@@ -77,7 +77,7 @@ func IsFirstArgoInstallDone(rd *RearmDeployment) bool {
 	// The doubled kubectl is kept unchanged by this change: kubectl has no
 	// sub-command of that name, so the listing is always empty.
 	res, _ := run(newCommand(KubectlApp, "kubectl", "get", "applications", "-A").quiet().build())
-	return len(linesHolding(res.Stdout, rd.Name)) > 0
+	return len(linesHolding(res.Stdout, rd.Name.String())) > 0
 }
 
 func indent(s string, n int) string {
@@ -125,12 +125,12 @@ spec:
 	}
 
 	argoAppTmplRes := ArgoApplicationTemplateResolver{
-		Name:                rd.Name,
+		Name:                rd.Name.String(),
 		ArgoNamespace:       namespace,
-		ReleaseNamespace:    rd.Namespace,
+		ReleaseNamespace:    rd.Namespace.String(),
 		HelmChartName:       helmRepoInfo.ChartName,
 		ChartUri:            helmRepoInfo.RepoHost,
-		Version:             rd.ArtVersion,
+		Version:             rd.ArtVersion.String(),
 		MegedValuesFromFile: string(helmValues),
 	}
 	if !helmRepoInfo.UseOci {
@@ -160,7 +160,7 @@ func installArgoApplication(groupPath string, rd *RearmDeployment, argoNameSpace
 	if err != nil {
 		return err
 	}
-	CreateNamespaceIfMissing(rd.Namespace)
+	CreateNamespaceIfMissing(rd.Namespace.String())
 	KubectlApply(applicationPath)
 	return nil
 }

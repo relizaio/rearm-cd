@@ -131,6 +131,46 @@ LOG_LEVEL=debug
 
 This will output additional diagnostic information such as custom values resolution details and other internal state.
 
+## Names and values the agent accepts
+
+ReARM CD checks every value of a deployment before it uses it. A value that does not pass its rule refuses the deployment (see the next section). The rules below are the ones an operator can influence; each expression is a Go regular expression matched against the whole value. In the expressions, `L` stands for `[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?`, `S` for `[A-Za-z0-9._-]+` and `SUB` for `[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*`.
+
+| Rule | The value | The rule |
+|---|---|---|
+| `GROUP` | the group of a Helm component of the instance's export: `<namespace>---<product name>` | cut once at the first `---`; both pieces non-empty |
+| `NAMESPACE` | the namespace of a product on the instance's plan, or of the instance | `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`, 1 to 63 characters (a Kubernetes namespace name) |
+| `PRODUCT` | the product name | `^[A-Za-z0-9 .-]+$`: ASCII letters, digits, the blank, `.` and `-` |
+| `NAME` | the name the agent derives: the namespace, `---` and the product name in lower case with each blank as `-` | `^SUB$`, at most 63 characters. For a chart whose registry credentials are of the ECR kind, `ecr-` and the name must also fit in 63 |
+| `CHART_ADDRESS` | the chart's address: the name of the Helm component | `^((oci\|https\|http)://)?L(\.L)*(:[0-9]{1,5})?(/S)+$`, no path part equal to `.` or `..`, at most 512 characters |
+| `CHART_PART` | the last part of the chart address, which is the chart's name | `^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$`, at most 53 characters, not ending in `.tgz` and not one of the file names the agent keeps in a deployment's directory. Without Argo CD it is the Helm release name and must also be `^SUB$` |
+| `VERSION` | the chart's version | `^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$` |
+| `DIGEST` | the first hash of the Helm component | algorithm `md5`, `sha1`, `sha256`, `sha384` or `sha512` (written in any case, with or without a dash); value `^[A-Fa-f0-9]{1,128}$`. No hash means no digest |
+| `VALUES_FILE` | the values file setting (`CONFIGURATION`) of a product on the plan; empty or `default` means `values.yaml` | 1 to 8 paths joined by `,`; each `^(\./)?S(/S)*$`, relative to the chart, no part equal to `.` or `..`, at most 255 characters; the whole setting at most 512 |
+| `APP_VERSION` | the `HELM_APP_VERSION` property, else the version of the application component | printable ASCII, at most 128 characters, no blank at either end |
+
+The agent also checks what it reads back from its own volume: the names of the directories under `workspace/` (`DIRECTORY_NAME`: the name passes `NAME` and its text up to the first `---` passes `NAMESPACE`), the record `recorded-deployed-data.json` of a deployment (`RECORD`: at most 64 KiB, its name and namespace those of its directory, its chart part passing `CHART_PART`) and `last_version` (`LAST_VERSION`: at most 256 bytes passing `VERSION`; anything else reads as no version, and the chart is downloaded again). The agent's own namespace (`MY_NAMESPACE`) must pass `NAMESPACE`; if it does not, the agent stops at its start with a message that names the variable.
+
+## What the agent does with a value it refuses
+
+- The agent does nothing for the deployment: no program is started, no directory is made, no file is written. The rest of the export is processed as usual.
+- A refused deployment that is installed keeps running as it is. It is neither upgraded nor uninstalled, and its directory is kept, until the value is corrected on ReARM. Correcting it needs nothing on the cluster.
+- Its namespace stays watched by the watcher when the namespace itself passes.
+- On every pass the agent logs one line `deployment refused` with the deployment's name, its namespace and the names of the rules it broke, and reports the same to ReARM, where it is listed on the instance's page.
+- On the first pass after a start, and whenever one of its numbers changes, the agent logs one line `export checked` with the counts `entries`, `accepted`, `skipped`, `refused` and `unknownDirectories`. After an upgrade of the agent, `refused 0` and `unknownDirectories 0` mean there is nothing to do.
+
+## What the agent no longer removes, and how to remove it
+
+Everything not listed here is removed by the agent as before. A deployment refused for its chart address, version, digest, values file setting or app version is still uninstalled when it is set to uninstall or taken off the plan.
+
+**Before you uninstall anything by hand**, list the Helm releases of the namespace (`helm list --namespace <namespace>`) and compare them with the plan. The steps below name a release by the chart's name and the namespace only, and the same release can belong to another product: after a rename the renamed product owns the release of the same name, and two products of one namespace whose chart addresses end in the same name share one release. Where another product on the plan owns the release, delete the directory and uninstall nothing.
+
+1. **A deployment whose name Kubernetes does not accept** (rule `NAME` or `PRODUCT`). A chart without registry credentials and without Argo CD could be installed under such a name. It keeps running, and the agent neither upgrades nor uninstalls it, not when it is set to uninstall and not when the product is taken off the plan. While it is on the plan it is reported on every pass; once it is off the plan its directory is counted under `unknownDirectories`.
+   - *Rename the product* on ReARM so that the name passes. The next pass takes the running release over under the new name and upgrades it in place; from then on it is upgraded and uninstalled as usual. The old directory under `workspace/` stays and is deleted by hand; nothing is uninstalled for it, because the renamed product now owns its release.
+   - *Or remove it by hand*: uninstall the Helm release whose name is the last part of the chart address, in the deployment's namespace, and delete the directory `workspace/<name>/` on the agent's volume.
+   - For a product name with a `/`, the agent removes the top directory itself once the product is off the plan, as before; the release has to be uninstalled by hand.
+2. **Any other directory under `workspace/` whose name does not pass** (`DIRECTORY_NAME`): one restored from a backup or made by hand, or the old directory of a renamed product. It is left alone and counted under `unknownDirectories`, with up to ten names in the `export checked` line. Delete it by hand. If a record lies in it and its release should go, uninstall the release that the record names (the chart's name, in the record's namespace) first, unless a renamed product now owns the release.
+3. **A directory whose record the agent does not trust** (`RECORD`): the record's name is not the directory's, its namespace is not a valid name or not the one the directory's name begins with, its chart's name does not pass, or it cannot be read. The directory is kept and nothing is uninstalled; every pass logs one line `record refused` and reports it. Look at the record, then remove by hand: without Argo CD the Helm release named after the chart, in the namespace the directory's name begins with (the text before its first `---`); with Argo CD the Application named like the directory, in the secrets namespace; the SealedSecret and the Secret named like the directory and the SealedSecret `ecr-` plus that name, in the secrets namespace (all carry the label `reliza.io/name` with that name); then the directory. The report stops when the directory is gone.
+
 ## The watcher
 
 The watcher (image `rearm-watcher-app`, chart `rearm-watcher`) runs beside ReARM CD and reports to ReARM which images run in the namespaces it watches. On every pass, every 30 seconds plus 5 seconds per namespace, it lists the pods of each namespace and, when they changed since its last pass, sends that namespace's pod list with the rearm CLI under the sender id `<SENDER_ID><namespace>` (by default `default<namespace>`). A new pod sends every namespace once, because it starts with nothing to compare with.

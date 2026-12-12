@@ -66,7 +66,7 @@ func TestHelmOciDetection(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rd := &RearmDeployment{ArtUri: tc.artUri}
+			rd := &RearmDeployment{ArtUri: uncheckedAddress(tc.artUri)}
 			got := GetHelmRepoInfoFromDeployment(rd)
 			if got.UseOci != tc.wantUseOci {
 				t.Fatalf("UseOci = %v, want %v (artUri %q)", got.UseOci, tc.wantUseOci, tc.artUri)
@@ -88,7 +88,7 @@ func TestHelmTransportRefs(t *testing.T) {
 	t.Run("oci ref derived for a classic-detected repo", func(t *testing.T) {
 		// An explicit https:// scheme selects the classic transport, so UseOci=false
 		// and OciUri is unset. The OCI fallback still needs a usable reference.
-		rd := &RearmDeployment{ArtUri: "https://charts.example.com/mafia"}
+		rd := &RearmDeployment{ArtUri: uncheckedAddress("https://charts.example.com/mafia")}
 		hri := GetHelmRepoInfoFromDeployment(rd)
 		if hri.UseOci {
 			t.Fatalf("precondition: expected classic detection for %q", rd.ArtUri)
@@ -99,7 +99,7 @@ func TestHelmTransportRefs(t *testing.T) {
 	})
 
 	t.Run("explicit oci uri wins", func(t *testing.T) {
-		rd := &RearmDeployment{ArtUri: "oci://registry.example.com/charts/mafia"}
+		rd := &RearmDeployment{ArtUri: uncheckedAddress("oci://registry.example.com/charts/mafia")}
 		hri := GetHelmRepoInfoFromDeployment(rd)
 		if got, want := hri.ociRef(), "oci://registry.example.com/charts/mafia"; got != want {
 			t.Errorf("ociRef() = %q, want %q", got, want)
@@ -110,7 +110,7 @@ func TestHelmTransportRefs(t *testing.T) {
 		// For an OCI-detected chart RepoUri carries the oci:// scheme, so the
 		// classic fallback must rebuild https:// from the host rather than pass
 		// RepoUri to `helm repo add` verbatim.
-		rd := &RearmDeployment{ArtUri: "registry.rearmhq.com/card-shuffle/mafia"}
+		rd := &RearmDeployment{ArtUri: uncheckedAddress("registry.rearmhq.com/card-shuffle/mafia")}
 		hri := GetHelmRepoInfoFromDeployment(rd)
 		if !hri.UseOci {
 			t.Fatalf("precondition: expected OCI detection for %q", rd.ArtUri)
@@ -123,7 +123,7 @@ func TestHelmTransportRefs(t *testing.T) {
 	t.Run("bare-host classic repo falls back to its https repository", func(t *testing.T) {
 		// A classic repository recorded without a scheme is detected as OCI. The
 		// fallback must reach the repository itself, path included.
-		rd := &RearmDeployment{ArtUri: "helm.traefik.io/traefik/traefik"}
+		rd := &RearmDeployment{ArtUri: uncheckedAddress("helm.traefik.io/traefik/traefik")}
 		hri := GetHelmRepoInfoFromDeployment(rd)
 		if !hri.UseOci {
 			t.Fatalf("precondition: expected OCI detection for %q", rd.ArtUri)
@@ -134,7 +134,7 @@ func TestHelmTransportRefs(t *testing.T) {
 	})
 
 	t.Run("explicit http repo stays on http", func(t *testing.T) {
-		rd := &RearmDeployment{ArtUri: "http://charts.internal.example/repo/mafia"}
+		rd := &RearmDeployment{ArtUri: uncheckedAddress("http://charts.internal.example/repo/mafia")}
 		hri := GetHelmRepoInfoFromDeployment(rd)
 		if hri.UseOci {
 			t.Fatalf("precondition: expected classic detection for %q", rd.ArtUri)
