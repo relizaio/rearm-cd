@@ -109,6 +109,14 @@ func (d *deploymentDir) unpackInto(chart string) error {
 			return err
 		}
 		if skip {
+			// A skipped entry (a regular file named . or ./) is still read to
+			// reach the next header, so its data counts toward the limit.
+			if hdr.Typeflag != tar.TypeDir {
+				if hdr.Size < 0 || total+hdr.Size > maxUnpackedBytes {
+					return errors.New("the unpacked size is over the limit")
+				}
+				total += hdr.Size
+			}
 			continue
 		}
 		isDir := hdr.Typeflag == tar.TypeDir || (hdr.Typeflag == tar.TypeRegA && strings.HasSuffix(hdr.Name, "/"))
