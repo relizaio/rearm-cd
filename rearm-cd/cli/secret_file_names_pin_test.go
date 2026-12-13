@@ -1,7 +1,12 @@
 package cli
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -27,5 +32,41 @@ func TestTheEcrPathNamesItsFilesByTheManifestConstants(t *testing.T) {
 	}
 	if strings.Contains(text, "repositorySecretFile") {
 		t.Error("cli.go has the duplicate constant repositorySecretFile again")
+	}
+}
+
+// The two paths are pinned as expressions of the source: a constant that only
+// a comment names, beside a literal of the same value, does not count, and no
+// behaviour can tell the two apart.
+func TestTheEcrPathBuildsItsTwoPathsFromTheManifestConstants(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "cli.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var written, removed []string
+	ast.Inspect(file, func(node ast.Node) bool {
+		function, ok := node.(*ast.FuncDecl)
+		if ok {
+			return function.Name.Name == "ResolveEcrCredentials"
+		}
+		switch n := node.(type) {
+		case *ast.AssignStmt:
+			if types.ExprString(n.Lhs[0]) == "ecrSecretPath" {
+				written = append(written, types.ExprString(n.Rhs[0]))
+			}
+		case *ast.CallExpr:
+			if types.ExprString(n.Fun) == "os.Remove" {
+				removed = append(removed, types.ExprString(n.Args[0]))
+			}
+		}
+		return true
+	})
+	got := map[string][]string{"written": written, "removed": removed}
+	want := map[string][]string{
+		"written": {"groupPath + EcrSecretManifest"},
+		"removed": {"groupPath + RepositorySecretManifest"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the paths of the ECR Secrets are built as %q, want %q", got, want)
 	}
 }
