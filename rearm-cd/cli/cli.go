@@ -584,7 +584,11 @@ type ComponentAuth struct {
 	Login    string `json:"login"`
 	Password string `json:"password"`
 	Type     string `json:"type"`
-	Url      string
+	// RegistryHost is the host the hub names for these credentials: the host,
+	// with its port when there is one, of the deliverable it resolved. Null
+	// or absent: an older hub or CLI names none.
+	RegistryHost *string `json:"registryHost"`
+	Url          string
 }
 
 // RegistryCredentials are the plain credentials of a chart registry, read

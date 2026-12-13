@@ -58,6 +58,7 @@ func RunPass() {
 func singleLoopRun() {
 	// The credentials read back in the last pass are no longer masked by value.
 	cli.ResetPassSecrets()
+	cli.ResetNamedHostCount()
 	instManifest, err := cli.GetInstanceCycloneDX()
 
 	if err != nil {
@@ -80,7 +81,6 @@ func singleLoopRun() {
 		for _, name := range decoded.Seen {
 			existingDeployments[name] = true
 		}
-		cli.LogExportChecked(decoded, unknownDirectories)
 		cli.ReportRefusedEntries(decoded.Refused)
 		// A type set for the agent's own entry is reported; the entry itself is
 		// processed below as a managed one.
@@ -121,6 +121,9 @@ func singleLoopRun() {
 			}
 			namespacesForWatcher[rd.Namespace.String()] = true
 		}
+
+		// The summary counts what the loop above found, so it is logged after it.
+		cli.LogExportChecked(decoded, unknownDirectories)
 
 		cli.InstallWatcher(&namespacesForWatcher)
 
@@ -243,6 +246,15 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 			cli.RecordDeployFailure(name, namespace, cli.PhaseSecrets, caErr)
 			return false, caErr
 		}
+	}
+	// The hub names the host these credentials belong to. They are used only
+	// when it is the host of this entry's address: nothing is written, applied,
+	// logged in with or pulled before this.
+	if hostErr := cli.CheckCredentialHost(rd.ArtUri, compAuth); hostErr != nil {
+		cli.ReportCredentialHostRefusal(rd.Name, rd.Namespace)
+		// A refusal is no error of the pass: the deployment keeps running and
+		// the cleanup of other deployments goes on.
+		return false, nil
 	}
 	groupPath := rd.Name.Dir()
 	os.MkdirAll(groupPath, 0700)

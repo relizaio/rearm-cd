@@ -1,0 +1,94 @@
+/*
+The MIT License (MIT)
+
+Copyright (c) 2022-2026 Reliza Incorporated (Reliza (tm), https://reliza.io)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+*/
+package cli
+
+import (
+	"errors"
+	"testing"
+)
+
+func hostPtr(s string) *string { return &s }
+
+func TestTheHostOfTheEntryAndTheNamedHostAreComparedAsWholeTexts(t *testing.T) {
+	for _, c := range []struct {
+		address, named string
+		equal          bool
+	}{
+		{"registry.example.com/charts/shop", "registry.example.com", true},
+		{"oci://Registry.Example.com/charts/shop", "registry.example.com", true},
+		{"https://registry.example.com:8443/shop", "registry.example.com:8443", true},
+		{"registry.example.com:443/charts/shop", "registry.example.com", false},
+		{"registry.example.com/charts/shop", "registry.example.com:443", false},
+		{"registry.example.com.evil.example/x/shop", "registry.example.com", false},
+		{"registry.example.com/charts/shop", "registry.example", false},
+	} {
+		addr, err := parseChartAddress(c.address, false)
+		if err != nil {
+			t.Fatalf("%s: %v", c.address, err)
+		}
+		err = CheckCredentialHost(addr, ComponentAuth{Type: "CREDS", RegistryHost: hostPtr(c.named)})
+		if c.equal && err != nil {
+			t.Errorf("%s and %s: %v", c.address, c.named, err)
+		}
+		var re *RuleError
+		if !c.equal && !(errors.As(err, &re) && re.Rule == RuleCredentialHost) {
+			t.Errorf("%s and %s: %v", c.address, c.named, err)
+		}
+	}
+}
+
+func TestOnlyAnAnswerWithCredentialsIsComparedAndOnlyAMissingNameIsCounted(t *testing.T) {
+	addr, _ := parseChartAddress("registry.example.com/charts/shop", false)
+	ResetNamedHostCount()
+	for _, c := range []struct {
+		auth    ComponentAuth
+		refused bool
+	}{
+		{ComponentAuth{Type: "NOCREDS", RegistryHost: hostPtr("other.example.net")}, false},
+		{ComponentAuth{Type: "NOCREDS"}, false},
+		{ComponentAuth{Type: "CREDS"}, false},
+		{ComponentAuth{Type: "ECR", RegistryHost: hostPtr("")}, false},
+		{ComponentAuth{Type: "CREDS", RegistryHost: hostPtr("other.example.net")}, true},
+		{ComponentAuth{Type: "ECR", RegistryHost: hostPtr("registry.example.com")}, false},
+		{ComponentAuth{Type: "ECR", RegistryHost: hostPtr(" ")}, true},
+		{ComponentAuth{Type: "CREDS", RegistryHost: hostPtr("registry.example.com\n")}, true},
+	} {
+		if err := CheckCredentialHost(addr, c.auth); (err != nil) != c.refused {
+			t.Errorf("%+v: %v", c.auth, err)
+		}
+	}
+	if got := countWithoutNamedHost(); got != 2 {
+		t.Errorf("counted %d, want 2 (CREDS without a host, ECR with an empty one)", got)
+	}
+	ResetNamedHostCount()
+	if got := countWithoutNamedHost(); got != 0 {
+		t.Errorf("not reset: %d", got)
+	}
+}
+
+func TestTheRefusalOfAHostHasOneFixedSentenceWithNoColonAndNoEquals(t *testing.T) {
+	m := refusalMessage([]Rule{RuleCredentialHost})
+	if len(m) > 400 {
+		t.Errorf("%d characters", len(m))
+	}
+	for _, bad := range []rune{':', '='} {
+		for _, r := range m {
+			if r == bad {
+				t.Errorf("the sentence holds %q", bad)
+			}
+		}
+	}
+}
