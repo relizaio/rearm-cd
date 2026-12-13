@@ -553,11 +553,6 @@ func applySecretManifest(manifest Secret, label word) error {
 // EcrTokenFunc asks AWS for a registry token with the ECR key pair.
 type EcrTokenFunc func(keyID string, key Secret, registryURL string) Secret
 
-// repositorySecretFile is the file a repository Secret is written to on the
-// paths with sealed credentials. On the ECR path it would hold the token, so
-// it is not written there, and an old one is removed.
-const repositorySecretFile = "reposecret.yaml"
-
 // ResolveEcrCredentials makes the repository Secret of a chart in ECR and
 // reads the credentials back: the sealed ecr-<name> Secret is applied from its
 // file and read back, AWS is asked for a token with that key pair, and the
@@ -570,7 +565,7 @@ func ResolveEcrCredentials(rd *RearmDeployment, sealed ComponentAuth, helmInfo H
 		return RegistryCredentials{}, err
 	}
 	groupPath := rd.Name.Dir()
-	ecrSecretPath := groupPath + "ecrreposecret.yaml"
+	ecrSecretPath := groupPath + EcrSecretManifest
 	if err := WriteEcrSecret(ecrSecretPath, rd, sealed, SecretsNamespace); err != nil {
 		return RegistryCredentials{}, err
 	}
@@ -583,7 +578,7 @@ func ResolveEcrCredentials(rd *RearmDeployment, sealed ComponentAuth, helmInfo H
 
 	// An earlier version wrote the token into this file: removed on every
 	// pass, under dry run too.
-	if err := os.Remove(groupPath + repositorySecretFile); err != nil && !os.IsNotExist(err) {
+	if err := os.Remove(groupPath + RepositorySecretManifest); err != nil && !os.IsNotExist(err) {
 		sugar.Error("Failed to remove the old repository Secret file: ", err)
 	}
 	url := helmInfo.RepoUri

@@ -252,7 +252,7 @@ func TestEcrCredentialsReachTheClusterByTheInputAndNoFileHoldsTheToken(t *testin
 	for _, dry := range []bool{false, true} {
 		DryRun = dry
 		r.reset()
-		writeFile(t, goldenDir+repositorySecretFile, "an old file")
+		writeFile(t, goldenDir+RepositorySecretManifest, "an old file")
 		var calls []tokenCall
 		pa, err := ResolveEcrCredentials(rd, ComponentAuth{Login: "sealed-login", Password: "sealed-password", Type: "ECR"},
 			GetHelmRepoInfoFromDeployment(rd), markerToken(&calls))
@@ -272,7 +272,7 @@ func TestEcrCredentialsReachTheClusterByTheInputAndNoFileHoldsTheToken(t *testin
 		if pa.Login != "AWS" || pa.Password.reveal() != "MARKER-07" {
 			t.Fatalf("the result %q", pa.Login)
 		}
-		if exists(goldenDir + repositorySecretFile) {
+		if exists(goldenDir + RepositorySecretManifest) {
 			t.Fatal("the old repository Secret file is still there")
 		}
 		if dry {
