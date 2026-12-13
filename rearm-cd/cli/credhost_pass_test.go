@@ -21,11 +21,13 @@ package cli_test
 
 import (
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/relizaio/rearm-cd/cli"
 	"github.com/relizaio/rearm-cd/controller"
+	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 )
 
@@ -234,10 +236,16 @@ func TestAnEcrDeploymentForAnotherHostDoesNotUseTheAwsKeys(t *testing.T) {
 	inWorkspace(t)
 	seen := ecrService(t, "TOKEN-NEVER-ASKED-1")
 	e := cli.GoldenEntry()
-	e.Address = "other.example.net/charts/shop"
+	// Another ECR registry: were the keys used, the request would be made.
+	e.Address = "999999999999.dkr.ecr.us-east-2.amazonaws.com/charts/shop"
+	// The cluster would give the keys back, as for a chart that is not refused.
+	w := ecrWorld(cli.ExportJSON(e))
 	answer := credsAnswer("ECR", hostField(passEcrHost))
 	p := cli.RecordPass(t, func(program string, args []string) (string, bool) {
-		return world{export: cli.ExportJSON(e), delsecrets: answer}.answer(program, args)
+		if program == string(cli.RearmCliApp) && strings.HasPrefix(strings.Join(args, " "), "devops delsecrets") {
+			return answer, false
+		}
+		return w(program, args)
 	})
 	controller.RunPass()
 	if len(*seen) != 0 {
@@ -293,5 +301,93 @@ func TestAnAnswerWithNoCredentialsIsNotRefusedWhateverHostItNames(t *testing.T) 
 	// Nothing to protect: not counted as credentials without a named host either.
 	if got := summaryCount(t, logs); got != 0 {
 		t.Errorf("credentialsWithoutNamedHost %d", got)
+	}
+}
+
+// The whole report and the whole line of a refused chart, and nothing of the
+// pass goes on for it: no release data is streamed as after a deployment.
+func TestARefusedHostIsReportedAndLoggedInFullAndDeploysNothing(t *testing.T) {
+	inWorkspace(t)
+	logs := cli.ObserveLog(t)
+	e := entry("ns-a---shop", otherAddress)
+	e.HashAlg, e.Hash = "SHA-256", "abc123"
+	p := cli.RecordPass(t, credsWorld(cli.ExportJSON(e), credsAnswer("CREDS", hostField("registry.example.com"))))
+	controller.RunPass()
+
+	want := cli.DeployFailure{DeploymentName: "ns-a---shop", Namespace: "ns-a", Phase: cli.PhaseSecrets,
+		FailureClass: cli.ClassUnknown, Message: namedHostSentence}
+	if got := p.Events(); len(got) != 1 || got[0] != want {
+		t.Errorf("events %+v", got)
+	}
+	lines := logs.FilterMessage("chart refused").All()
+	if len(lines) != 1 {
+		t.Fatalf("%d lines", len(lines))
+	}
+	wantLine := map[string]any{"key": "ns-a---shop", "namespace": "ns-a", "rule": "CREDENTIAL_HOST"}
+	if lines[0].Level != zapcore.WarnLevel || !reflect.DeepEqual(lines[0].ContextMap(), wantLine) {
+		t.Errorf("%s %v", lines[0].Level, lines[0].ContextMap())
+	}
+	for _, c := range p.Full() {
+		if c.Program == cli.RearmCliApp && strings.HasPrefix(strings.Join(c.Args, " "), "devops instdata") {
+			t.Errorf("release data was streamed: %v", c)
+		}
+	}
+}
+
+// The count of answers without a named host is of one pass, and the summary
+// line is written again when that count alone changes.
+func TestTheCountOfAnswersWithoutAHostIsOfOnePass(t *testing.T) {
+	inWorkspace(t)
+	logs := cli.ObserveLog(t)
+	cli.ResetExportSummary()
+	e := entry("ns-a---shop", chartAddress)
+	e.HashAlg, e.Hash = "SHA-256", "abc123"
+	answer := credsAnswer("CREDS", "")
+	cli.RecordPass(t, func(program string, args []string) (string, bool) {
+		return credsWorld(cli.ExportJSON(e), answer)(program, args)
+	})
+	counts := func() []int64 {
+		var found []int64
+		for _, l := range logs.FilterMessage("export checked").All() {
+			n, _ := l.ContextMap()["credentialsWithoutNamedHost"].(int64)
+			found = append(found, n)
+		}
+		return found
+	}
+	controller.RunPass()
+	controller.RunPass()
+	if got := counts(); !reflect.DeepEqual(got, []int64{1}) {
+		t.Fatalf("after two passes with the same answer the summaries count %v", got)
+	}
+	answer = credsAnswer("CREDS", hostField("registry.example.com"))
+	controller.RunPass()
+	if got := counts(); !reflect.DeepEqual(got, []int64{1, 0}) {
+		t.Errorf("after the hub names the host the summaries count %v", got)
+	}
+}
+
+// A refusal of the host is no error of the pass: the obsolete deployment is
+// still uninstalled, and the refused one keeps its directory and its record and
+// gets no command.
+func TestARefusedHostLeavesTheDeploymentAndTheCleanupRuns(t *testing.T) {
+	cleanupWorld(t)
+	record, err := os.ReadFile("workspace/ns-a---shop/recorded-deployed-data.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := entry("ns-a---shop", otherAddress)
+	e.HashAlg, e.Hash = "SHA-256", "abc123"
+	p := cli.RecordPass(t, credsWorld(cli.ExportJSON(e), credsAnswer("CREDS", hostField("registry.example.com"))))
+	controller.RunPass()
+	if !holds(p.Commands(), uninstallGone) {
+		t.Errorf("ns-a---gone was not uninstalled: %v", p.Commands())
+	}
+	if got, err := os.ReadFile("workspace/ns-a---shop/recorded-deployed-data.json"); err != nil || string(got) != string(record) {
+		t.Errorf("the refused deployment's record changed: %q %v", got, err)
+	}
+	for _, c := range p.Full() {
+		if c.Program == cli.HelmApp && strings.Contains(strings.Join(c.Args, " "), "shop") {
+			t.Errorf("a helm command for the refused deployment: %v", c)
+		}
 	}
 }

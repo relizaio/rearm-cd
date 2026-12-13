@@ -17,6 +17,7 @@ package cli
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -34,6 +35,9 @@ func TestTheHostOfTheEntryAndTheNamedHostAreComparedAsWholeTexts(t *testing.T) {
 		{"registry.example.com/charts/shop", "registry.example.com:443", false},
 		{"registry.example.com.evil.example/x/shop", "registry.example.com", false},
 		{"registry.example.com/charts/shop", "registry.example", false},
+		{"registry.example.com/charts/shop", "example.com", false},
+		{"registry.example.com/charts/shop", "registry.example.com.evil.example", false},
+		{"registry.example.com:65535/charts/shop", "registry.example.com:65535", true},
 	} {
 		addr, err := parseChartAddress(c.address, false)
 		if err != nil {
@@ -59,6 +63,10 @@ func TestOnlyAnAnswerWithCredentialsIsComparedAndOnlyAMissingNameIsCounted(t *te
 	}{
 		{ComponentAuth{Type: "NOCREDS", RegistryHost: hostPtr("other.example.net")}, false},
 		{ComponentAuth{Type: "NOCREDS"}, false},
+		// A type that is neither CREDS nor ECR carries no credentials: it is
+		// not compared and not counted.
+		{ComponentAuth{}, false},
+		{ComponentAuth{Type: "OTHER", RegistryHost: hostPtr("other.example.net")}, false},
 		{ComponentAuth{Type: "CREDS"}, false},
 		{ComponentAuth{Type: "ECR", RegistryHost: hostPtr("")}, false},
 		{ComponentAuth{Type: "CREDS", RegistryHost: hostPtr("other.example.net")}, true},
@@ -90,5 +98,42 @@ func TestTheRefusalOfAHostHasOneFixedSentenceWithNoColonAndNoEquals(t *testing.T
 				t.Errorf("the sentence holds %q", bad)
 			}
 		}
+	}
+}
+
+func TestANamedHostOfAtMostTwoHundredAndSixtyCharactersIsAccepted(t *testing.T) {
+	const suffix = ".example.com"
+	for length, refused := range map[int]bool{260: false, 261: true} {
+		host := strings.Repeat("a", length-len(suffix)) + suffix
+		addr, err := parseChartAddress(host+"/charts/shop", false)
+		if err != nil {
+			t.Fatalf("%d: %v", length, err)
+		}
+		err = CheckCredentialHost(addr, ComponentAuth{Type: "CREDS", RegistryHost: hostPtr(host)})
+		if (err != nil) != refused {
+			t.Errorf("a host of %d characters: %v", length, err)
+		}
+	}
+}
+
+// The form of a named host is a check of its own: it refuses a malformed name
+// even when the address, here one that never passed rule CHART_ADDRESS, has the
+// same text as its host.
+func TestAMalformedNamedHostIsRefusedByItsFormAlone(t *testing.T) {
+	for _, host := range []string{"registry example.com", "registry.example.com extra"} {
+		addr := ChartAddress{text: host + "/charts/shop"}
+		err := CheckCredentialHost(addr, ComponentAuth{Type: "CREDS", RegistryHost: hostPtr(host)})
+		var re *RuleError
+		if !(errors.As(err, &re) && re.Rule == RuleCredentialHost) {
+			t.Errorf("%q: %v", host, err)
+		}
+	}
+}
+
+// The rule of the host stands last in the order of the reported rules.
+func TestTheRuleOfTheHostIsKeptByTheOrderOfRules(t *testing.T) {
+	got := sortRules([]Rule{RuleCredentialHost, RuleChartArchive})
+	if len(got) != 2 || got[0] != RuleChartArchive || got[1] != RuleCredentialHost {
+		t.Errorf("%v", got)
 	}
 }
