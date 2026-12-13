@@ -37,6 +37,9 @@ import (
 var noFileOs = map[string]bool{
 	"Getenv": true, "LookupEnv": true, "Environ": true, "Exit": true, "Args": true,
 	"Stdin": true, "Stdout": true, "Stderr": true, "IsNotExist": true, "ErrNotExist": true, "ErrExist": true,
+	// Types and constants: a file is reached only through a function.
+	"File": true, "FileMode": true, "FileInfo": true, "DirEntry": true, "PathError": true, "LinkError": true,
+	"O_RDONLY": true, "O_WRONLY": true, "O_RDWR": true, "O_CREATE": true, "O_EXCL": true, "O_TRUNC": true, "O_APPEND": true,
 }
 
 // noFileSyscall are the names of package syscall that the module may use.
