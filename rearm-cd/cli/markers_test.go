@@ -172,15 +172,15 @@ type markerRun struct {
 
 // tokenCall is what the token function of the ECR path was given.
 type tokenCall struct {
-	keyID, key, url string
+	region, keyID, key string
 }
 
 // markerToken is the token function of the rows: it records what it was
 // given and answers the token.
 func markerToken(calls *[]tokenCall) EcrTokenFunc {
-	return func(keyID string, key Secret, registryURL string) Secret {
-		*calls = append(*calls, tokenCall{keyID: keyID, key: key.reveal(), url: registryURL})
-		return NewSecret("MARKER-07")
+	return func(region string, keyID string, key Secret) (Secret, error) {
+		*calls = append(*calls, tokenCall{region: region, keyID: keyID, key: key.reveal()})
+		return NewSecret("MARKER-07"), nil
 	}
 }
 
@@ -206,7 +206,7 @@ func classicDeployment() *RearmDeployment {
 }
 
 func pullWithReadCredentials(pull func(string, *RearmDeployment, *RegistryCredentials, HelmRepoInfo) error, rd *RearmDeployment) {
-	pa := ResolveHelmAuthSecret(goldenName)
+	pa, _ := ResolveHelmAuthSecret(goldenName, CredentialsCreds, rd.ArtUri)
 	pull(goldenDir, rd, &pa, GetHelmRepoInfoFromDeployment(rd))
 }
 
@@ -233,8 +233,12 @@ var markerRows = []markerRow{
 	{"cli/watcher.go", "listClusterNamespaces", 1, func(t *testing.T, _ *markerRun) { listClusterNamespaces() }},
 	{"cli/watcher.go", "uninstallRecordedWatcher", 1, func(t *testing.T, _ *markerRun) { uninstallRecordedWatcher() }},
 	{"cli/watcher.go", "watcherDeploymentPresent", 1, func(t *testing.T, _ *markerRun) { watcherDeploymentPresent() }},
-	{"cli/helm.go", "readSecretField", 1, func(t *testing.T, _ *markerRun) { ResolveHelmAuthSecret(goldenName) }},
-	{"cli/helm.go", "readSecretPassword", 1, func(t *testing.T, _ *markerRun) { ResolveHelmAuthSecret(goldenName) }},
+	{"cli/helm.go", "readSecretField", 1, func(t *testing.T, _ *markerRun) {
+		ResolveHelmAuthSecret(goldenName, CredentialsCreds, uncheckedAddress(goldenChartUri))
+	}},
+	{"cli/helm.go", "readSecretPassword", 1, func(t *testing.T, _ *markerRun) {
+		ResolveHelmAuthSecret(goldenName, CredentialsCreds, uncheckedAddress(goldenChartUri))
+	}},
 	{"cli/helm.go", "KubectlApply", 1, func(t *testing.T, _ *markerRun) { KubectlApply(goldenDir + "reposecret.yaml") }},
 	{"cli/helm.go", "pullHelmChartOci", 2, func(t *testing.T, _ *markerRun) {
 		pullWithReadCredentials(pullHelmChartOci, goldenDeployment())
@@ -513,7 +517,7 @@ func checkMarkerRun(t *testing.T, run *markerRun, mode runMode) {
 		}
 	}
 	for _, call := range run.tokens {
-		if call.keyID != "MARKER-05" || call.key != "MARKER-06" || call.url != ecrHost {
+		if call.keyID != "MARKER-05" || call.key != "MARKER-06" || call.region != "eu-west-1" {
 			t.Fatalf("the token function was given %v", call)
 		}
 	}
@@ -600,7 +604,7 @@ func TestEachSiteRegistersItsSecretsInItsSet(t *testing.T) {
 	t.Run("registry credentials", func(t *testing.T) {
 		clearSecretSetsForTest()
 		record(t, func(c command, _ int) (runResult, error) { return markerAnswers(c), nil })
-		ResolveHelmAuthSecret(goldenName)
+		ResolveHelmAuthSecret(goldenName, CredentialsCreds, uncheckedAddress(goldenChartUri))
 		expect(t, true, "MARKER-04")
 		expect(t, false, loginMarker)
 	})

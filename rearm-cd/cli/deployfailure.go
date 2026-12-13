@@ -104,6 +104,15 @@ func NewPhaseError(phase string, err error, stdout string, stderr string) error 
 	return &PhaseError{Phase: phase, Detail: detail, Err: err}
 }
 
+// withPhase gives a failure its phase: a PhaseError keeps its detail, any
+// other error gets none.
+func withPhase(err error, phase string) error {
+	if pe, ok := err.(*PhaseError); ok {
+		return &PhaseError{Phase: phase, Detail: pe.Detail, Err: pe.Err}
+	}
+	return &PhaseError{Phase: phase, Err: err}
+}
+
 var classPatterns = []struct {
 	class string
 	re    *regexp.Regexp
@@ -118,7 +127,7 @@ var classPatterns = []struct {
 	{ClassRbacForbidden, regexp.MustCompile(`(?i)\bis forbidden\b|\bcannot (get|list|create|update|patch|delete|watch) resource\b|\bRBAC\b`)},
 	{ClassImagePull, regexp.MustCompile(`(?i)ImagePullBackOff|ErrImagePull|\bpull access denied\b|\bmanifest unknown\b|\bunauthorized: authentication required\b`)},
 	{ClassTimeout, regexp.MustCompile(`(?i)\btimed out\b|\bcontext deadline exceeded\b|\btimeout\b|\bDeadlineExceeded\b`)},
-	{ClassPreconditionMissing, regexp.MustCompile(`(?i)sealed[- ]secrets.*not installed|no matches for kind|\bCRD\b.*not (found|installed)|could not find the requested resource`)},
+	{ClassPreconditionMissing, regexp.MustCompile(`(?i)sealed[- ]secrets.*not installed|no matches for kind|\bCRD\b.*not (found|installed)|could not find the requested resource|the server doesn't have a resource type`)},
 	{ClassChartNotFound, regexp.MustCompile(`(?i)chart not found|failed to (download|pull|fetch).*chart|\bno chart (name|version) found\b|repo .* not found|\b404\b.*(chart|manifest)`)},
 	{ClassValuesInvalid, regexp.MustCompile(`(?i)error converting YAML|failed to parse|cannot unmarshal|values don't meet the specifications|\byaml: line\b|invalid value|template: .*(executing|undefined)`)},
 }
@@ -283,6 +292,12 @@ const ownChartTypeMessage = "not applied by rearm-cd, rule OWN_CHART_TYPE." +
 	" rearm-cd neither holds nor uninstalls that release for a plan entry and keeps it at the version the deployment data gives." +
 	" Remove that plan entry on ReARM or give it another type. To uninstall rearm-cd, run helm uninstall on the cluster."
 
+// ecrAddressMessage is the fixed sentence of rule ECR_ADDRESS.
+const ecrAddressMessage = "refused by rearm-cd before any credentials are used, rule ECR_ADDRESS." +
+	" ReARM answers credentials of the type ECR for this chart, and the chart address of this entry is not the address of an ECR registry." +
+	" The deployment is left as it runs." +
+	" Correct the chart address of the release, or the credential type of the component."
+
 // refusalMessage is the fixed sentence of a refusal. It holds no colon and no
 // equals sign, which the CLI would mask. The rules of the integration type
 // have sentences of their own.
@@ -292,6 +307,9 @@ func refusalMessage(rules []Rule) string {
 	}
 	if len(rules) == 1 && rules[0] == RuleOwnChartType {
 		return ownChartTypeMessage
+	}
+	if len(rules) == 1 && rules[0] == RuleEcrAddress {
+		return ecrAddressMessage
 	}
 	word := "rule"
 	if len(rules) > 1 {

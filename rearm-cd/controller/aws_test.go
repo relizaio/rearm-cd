@@ -26,6 +26,7 @@ import (
 )
 
 const (
+	testRegion   = "eu-west-1"
 	testEcrHost  = "123456789012.dkr.ecr.eu-west-1.amazonaws.com"
 	testKeyID    = "KEYID-0001"
 	testKeyText  = "KEYTEXT-SECRET-0002"
@@ -107,7 +108,10 @@ func TestGetEcrTokenSignsWithTheKeyPairAndGivesTheTokenAsASecret(t *testing.T) {
 	t.Cleanup(func() { cli.ResetPassSecrets() })
 	seen := fakeEcr(t, http.StatusOK, tokenAnswer(testTokenTxt))
 	logs := observeController(t)
-	token := getEcrToken(testKeyID, cli.NewSecret(testKeyText), testEcrHost)
+	token, err := getEcrToken(testRegion, testKeyID, cli.NewSecret(testKeyText))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got := tokenText(t, token); got != testTokenTxt {
 		t.Fatalf("the token %q", got)
 	}
@@ -158,23 +162,20 @@ func TestGetEcrTokenSignsWithTheKeyPairAndGivesTheTokenAsASecret(t *testing.T) {
 	}
 }
 
-func TestGetEcrTokenTakesTheRegionFromTheRegistryAddress(t *testing.T) {
+// The region is the caller's: the function takes no address and reads none.
+func TestGetEcrTokenSignsInTheRegionItIsGiven(t *testing.T) {
 	t.Cleanup(func() { cli.ResetPassSecrets() })
-	for host, region := range map[string]string{
-		"123456789012.dkr.ecr.us-east-2.amazonaws.com":      "us-east-2",
-		"210987654321.dkr.ecr.ap-southeast-1.amazonaws.com": "ap-southeast-1",
-	} {
+	for _, region := range []string{"us-east-2", "ap-southeast-1"} {
 		seen := fakeEcr(t, http.StatusOK, tokenAnswer(testTokenTxt))
-		getEcrToken(testKeyID, cli.NewSecret(testKeyText), host)
+		if _, err := getEcrToken(region, testKeyID, cli.NewSecret(testKeyText)); err != nil {
+			t.Fatal(err)
+		}
 		if len(*seen) != 1 {
-			t.Fatalf("%s: %d requests", host, len(*seen))
+			t.Fatalf("%s: %d requests", region, len(*seen))
 		}
 		if m := authHeader.FindStringSubmatch((*seen)[0].header.Get("Authorization")); m == nil || m[3] != region {
-			t.Fatalf("%s: the region of the request is not %s: %q", host, region, (*seen)[0].header.Get("Authorization"))
+			t.Fatalf("the region of the request is not %s: %q", region, (*seen)[0].header.Get("Authorization"))
 		}
-	}
-	if getRegionFromUrl(testEcrHost) != "eu-west-1" {
-		t.Fatalf("the region %q", getRegionFromUrl(testEcrHost))
 	}
 }
 
@@ -182,78 +183,68 @@ func TestGetEcrTokenKeepsEveryByteOfTheTokenAfterTheUser(t *testing.T) {
 	t.Cleanup(func() { cli.ResetPassSecrets() })
 	for _, token := range []string{"a b\n", " lead", "tail "} {
 		fakeEcr(t, http.StatusOK, tokenAnswer(token))
-		if got := tokenText(t, getEcrToken(testKeyID, cli.NewSecret(testKeyText), testEcrHost)); got != token {
-			t.Fatalf("%q gave %q", token, got)
+		got, err := getEcrToken(testRegion, testKeyID, cli.NewSecret(testKeyText))
+		if err != nil || tokenText(t, got) != token {
+			t.Fatalf("%q gave %v", token, err)
 		}
 	}
 }
 
-// failed runs getEcrToken, which goes on to read an answer that is not there
-// and so ends in a panic after it has logged; the log is what matters here.
-func failed(t *testing.T) (panicked bool) {
+// failed runs getEcrToken, which returns the error of the library and never
+// stops the process (T-4107, the function that asks).
+func failed(t *testing.T) error {
 	t.Helper()
-	defer func() {
-		if recover() != nil {
-			panicked = true
-		}
-	}()
-	getEcrToken(testKeyID, cli.NewSecret(testKeyText), testEcrHost)
-	return false
+	_, err := getEcrToken(testRegion, testKeyID, cli.NewSecret(testKeyText))
+	if err == nil {
+		t.Fatal("no error")
+	}
+	return err
 }
 
-func TestAnErrorOfTheRegistryServiceIsLoggedAfterTheOutputRule(t *testing.T) {
+// An error of the registry service is returned, nothing is logged by the
+// function, and the text that reaches a report passes the output rule.
+func TestAnErrorOfTheRegistryServiceIsReturnedAndPassesTheOutputRuleOnItsWay(t *testing.T) {
 	t.Cleanup(func() { cli.ResetPassSecrets() })
 	cli.NewSecret("MARKER-ERR-ANSWER")
 	cli.NewSecret(testKeyText)
 	fakeEcr(t, http.StatusBadRequest, `{"__type":"InvalidParameterException","message":"refused MARKER-ERR-ANSWER and `+testKeyText+`"}`)
 	logs := observeController(t)
-	failed(t)
-	if logs.Len() < 1 {
-		t.Fatal("nothing logged")
+	err := failed(t)
+	if logs.Len() != 0 {
+		t.Fatalf("the function logged %v", logs.All())
 	}
-	first := logs.All()[0]
-	if first.Level != zap.ErrorLevel || !strings.Contains(first.Message, "InvalidParameterException") || !strings.Contains(first.Message, "refused [REDACTED] and [REDACTED]") {
-		t.Fatalf("the first entry %s %q", first.Level, first.Message)
-	}
-	for _, e := range logs.All() {
-		if strings.Contains(e.Message, "MARKER-ERR-ANSWER") || strings.Contains(e.Message, testKeyText) {
-			t.Fatalf("an entry holds a secret: %q", e.Message)
-		}
+	if shown := cli.Shown(err.Error()); !strings.Contains(shown, "InvalidParameterException") || !strings.Contains(shown, "refused [REDACTED] and [REDACTED]") {
+		t.Fatalf("the error after the rule: %q", shown)
 	}
 }
 
-func TestAnErrorOfTheConfigurationIsLoggedAfterTheOutputRule(t *testing.T) {
+func TestAnErrorOfTheConfigurationIsReturnedAndPassesTheOutputRuleOnItsWay(t *testing.T) {
 	t.Cleanup(func() { cli.ResetPassSecrets() })
 	cli.NewSecret("MARKER-ERR-PROFILE")
 	fakeEcr(t, http.StatusOK, tokenAnswer(testTokenTxt))
 	t.Setenv("AWS_PROFILE", "MARKER-ERR-PROFILE")
 	logs := observeController(t)
-	failed(t)
-	if logs.Len() < 1 {
-		t.Fatal("nothing logged")
+	err := failed(t)
+	if logs.Len() != 0 {
+		t.Fatalf("the function logged %v", logs.All())
 	}
-	first := logs.All()[0]
-	if first.Level != zap.ErrorLevel || !strings.Contains(first.Message, "failed to get shared config profile, [REDACTED]") {
-		t.Fatalf("the first entry %s %q", first.Level, first.Message)
-	}
-	for _, e := range logs.All() {
-		if strings.Contains(e.Message, "MARKER-ERR-PROFILE") {
-			t.Fatalf("an entry holds a secret: %q", e.Message)
-		}
+	if shown := cli.Shown(err.Error()); !strings.Contains(shown, "failed to get shared config profile, [REDACTED]") || strings.Contains(shown, "MARKER-ERR-PROFILE") {
+		t.Fatalf("the error after the rule: %q", shown)
 	}
 }
 
-func TestEveryAwsPrefixIsTakenOffTheTokenAndABadEncodingIsLoggedWithNoText(t *testing.T) {
+func TestEveryAwsPrefixIsTakenOffTheTokenAndABadEncodingIsAnErrorWithNoText(t *testing.T) {
 	t.Cleanup(func() { cli.ResetPassSecrets() })
 	fakeEcr(t, http.StatusOK, tokenAnswer("PART-ONE-0001AWS:PART-TWO-0002"))
-	if got := tokenText(t, getEcrToken(testKeyID, cli.NewSecret(testKeyText), testEcrHost)); got != "PART-ONE-0001PART-TWO-0002" {
-		t.Fatalf("the token %q", got)
+	got, err := getEcrToken(testRegion, testKeyID, cli.NewSecret(testKeyText))
+	if err != nil || tokenText(t, got) != "PART-ONE-0001PART-TWO-0002" {
+		t.Fatalf("the token: %v", err)
 	}
 	body := `{"authorizationData":[{"authorizationToken":"!MARKER-BAD-ENCODING","expiresAt":1893456000,"proxyEndpoint":"https://` + testEcrHost + `"}]}`
 	fakeEcr(t, http.StatusOK, body)
 	logs := observeController(t)
-	getEcrToken(testKeyID, cli.NewSecret(testKeyText), testEcrHost)
-	if logs.Len() != 1 || logs.All()[0].Level != zap.ErrorLevel || logs.All()[0].Message != "illegal base64 data at input byte 0" {
-		t.Fatalf("the log %v", logs.All())
+	_, err = getEcrToken(testRegion, testKeyID, cli.NewSecret(testKeyText))
+	if err == nil || strings.Contains(err.Error(), "MARKER-BAD-ENCODING") || logs.Len() != 0 {
+		t.Fatalf("the error %v, the log %v", err, logs.All())
 	}
 }

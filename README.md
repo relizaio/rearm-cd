@@ -133,6 +133,14 @@ This will output additional diagnostic information such as custom values resolut
 
 No log level prints a password, a key, a token or the answers of the ReARM hub; for an answer, its length is logged. A registry user name is an identifier and is not masked: it can appear where a tool prints it in its own output.
 
+## Failed writes and where credentials go
+
+- A write to the cluster that fails (a SealedSecret, the repository Secret, an Argo CD Application, the Secret `rearm-watcher`) fails the deployment at once: the failure is shown on the instance's page with the phase `SECRETS`, `HELM_INSTALL` or `WATCHER_INSTALL`, and the agent starts no further command for that deployment in that pass. A kubectl message in the report passes the same output rule as every other line. An Application that was not written is not recorded as installed and is tried again on the next pass.
+- ReARM CD waits at most 60 seconds per deployment for the sealed-secrets controller to make the Secret of a SealedSecret.
+- The credential type (`CREDS`, `ECR`, `NOCREDS`) is the one ReARM answers; an answer this version does not know fails the deployment before anything is written. The login goes to the host of the chart address, and the `url` stored in a Secret is not read.
+- The chart address of a component with ECR credentials must have the form `<12 digits>.dkr.ecr.<region>.amazonaws.com` (also `dkr.ecr-fips`, also `.amazonaws.com.cn`), in any case, with or without a port; the region is taken from it. Another form is refused with the rule `ECR_ADDRESS`: the deployment is left as it runs and the instance's page shows the refusal.
+- If you install ReARM CD with roles of your own, it needs `get`, `create` and `update` on Secrets and SealedSecrets and `get`, `create` and `patch` on Applications in the namespace where it keeps its secrets (`apply` uses all three).
+
 ## Names and values the agent accepts
 
 ReARM CD checks every value of a deployment before it uses it. A value that does not pass its rule refuses the deployment (see the next section). The rules below are the ones an operator can influence; each expression is a Go regular expression matched against the whole value. In the expressions, `L` stands for `[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?`, `S` for `[A-Za-z0-9._-]+` and `SUB` for `[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*`.

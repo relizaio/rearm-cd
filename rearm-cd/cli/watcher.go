@@ -279,7 +279,15 @@ func writeWatcherValues(namespaces, rearmUri string) error {
 // was tried: when the values file cannot be written, Helm is not started in
 // this pass and the next pass tries again.
 func installWatcherRoutine(namespacesForWatcherStr string) bool {
-	applyWatcherSecret()
+	if err := applyWatcherSecret(); err != nil {
+		// The Secret is the watcher's key to the hub: without it the upgrade
+		// would start a watcher that cannot report. No upgrade, and no record,
+		// so that the step is due again on the next pass.
+		sugar.Errorw("the watcher's Secret could not be applied; the watcher is not installed in this pass",
+			"error", err)
+		RecordDeployFailure(watcherReleaseName, RearmCdNamespace, PhaseWatcherInstall, err)
+		return false
+	}
 	rearmUri := os.Getenv("REARM_URI")
 	if len(rearmUri) < 1 {
 		sugar.Fatal("URI environment variable must be defined for watcher installation")

@@ -187,21 +187,28 @@ func runMutating(c command) (runResult, error) {
 	return run(c)
 }
 
+// clockNow is the clock of the waits; a test sets it.
+var clockNow = time.Now
+
 // runUntil runs the command again, one second apart, until done says so or
 // the agent's time limit has passed since the first try. Each try gets what is
 // left of the limit. A wait that runs out is logged once, not per try.
 func runUntil(c command, done func(runResult, error) bool, what string) error {
+	return runUntilWithin(c, done, what, commandTimeout())
+}
+
+// runUntilWithin is runUntil with a limit of its own.
+func runUntilWithin(c command, done func(runResult, error) bool, what string, limit time.Duration) error {
 	if c.buildErr != nil {
 		_, err := run(c)
 		return err
 	}
-	limit := commandTimeout()
-	start := time.Now()
+	start := clockNow()
 	var last runResult
 	for {
-		remaining := limit - time.Since(start)
+		remaining := limit - clockNow().Sub(start)
 		if remaining <= 0 {
-			err := fmt.Errorf("timed out after %s waiting for %s", limit, what)
+			err := fmt.Errorf("timed out after %s waiting for %s", limitText(limit), what)
 			sugar.Error(err.Error(), "; last stderr: ", last.Stderr)
 			return err
 		}
@@ -213,6 +220,15 @@ func runUntil(c command, done func(runResult, error) bool, what string) error {
 		last = res
 		waitBeforeRetry(time.Second)
 	}
+}
+
+// limitText writes a limit of whole seconds as seconds, "60s", and any other
+// limit as Go writes a duration.
+func limitText(d time.Duration) string {
+	if d > 0 && d%time.Second == 0 {
+		return strconv.FormatInt(int64(d/time.Second), 10) + "s"
+	}
+	return d.String()
 }
 
 // succeeded is the done test of a wait for a command that must end with status 0.

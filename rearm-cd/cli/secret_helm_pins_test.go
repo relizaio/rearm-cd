@@ -26,36 +26,36 @@ func displays(t *testing.T) *[]string {
 	return &lines
 }
 
-func TestTheCredentialsReadBackKeepTheUrlAndTakeTheTypeFromTheAddress(t *testing.T) {
+// T-4104: the url of the Secret is not read, whatever it holds; the type is the
+// caller's and the address is the entry's chart address.
+func TestTheCredentialsReadBackNeverReadTheUrlOfTheSecret(t *testing.T) {
 	withAgentState(t)
 	t.Cleanup(clearSecretSetsForTest)
 	SecretsNamespace = "pin-secrets-ns"
-	for _, c := range []struct{ url, wantType string }{
-		{"https://registry.example.com/charts/", "CREDS"},
-		{"/leading/and/trailing/", "CREDS"},
-		{"a.dkr.ecr.b.example.com", "CREDS"},
-		{"example.amazonaws.com/x", "CREDS"},
-		{"", "CREDS"},
-		{"123.dkr.ecr.eu-west-1.amazonaws.com/", "ECR"},
-		{"https://123.dkr.ecr.eu-west-1.amazonaws.com", "ECR"},
+	for _, c := range []struct {
+		credType CredentialType
+		address  string
+	}{
+		{CredentialsCreds, "registry.example.com/charts/shop"},
+		{CredentialsEcr, "123456789012.dkr.ecr.eu-west-1.amazonaws.com/charts/shop"},
 	} {
 		r := record(t, func(cm command, n int) (runResult, error) {
 			switch {
 			case strings.Contains(cm.args[2], ".data.url"):
-				return runResult{Stdout: b64(c.url)}, nil
+				return runResult{Stdout: b64("other.example.net")}, nil
 			case strings.Contains(cm.args[2], ".data.password"):
 				return runResult{Stdout: b64("PW-READ-0001")}, nil
 			}
 			return runResult{Stdout: b64("login-read")}, nil
 		})
-		pa := ResolveHelmAuthSecret("some-name")
-		if pa.Url != c.url || pa.Type != c.wantType || pa.Login != "login-read" || pa.Password.reveal() != "PW-READ-0001" {
-			t.Fatalf("%q: url %q type %q", c.url, pa.Url, pa.Type)
+		pa, err := ResolveHelmAuthSecret("some-name", c.credType, uncheckedAddress(c.address))
+		if err != nil || pa.Url != c.address || pa.Type != c.credType.String() || pa.Login != "login-read" || pa.Password.reveal() != "PW-READ-0001" {
+			t.Fatalf("%q: url %q type %q: %v", c.address, pa.Url, pa.Type, err)
 		}
-		if len(r.cmds) != 3 {
+		if len(r.cmds) != 2 {
 			t.Fatalf("%d commands", len(r.cmds))
 		}
-		for _, f := range []string{"username", "password", "url"} {
+		for _, f := range []string{"username", "password"} {
 			found := false
 			for _, cm := range r.cmds {
 				if reflect.DeepEqual(cm.Args, []string{"get", "secret", "--output=jsonpath={.data." + f + "}", "--namespace=pin-secrets-ns", "--", "some-name"}) {
@@ -93,7 +93,7 @@ func TestThePasswordReadBackIsASecretTrimmedAndEmptyOnAnyFailure(t *testing.T) {
 	} {
 		record(t, func(cm command, n int) (runResult, error) { return c.answer() })
 		logs.TakeAll()
-		got := readSecretPassword("some-name")
+		got, _ := readSecretPassword("some-name")
 		if got.reveal() != c.want {
 			t.Fatalf("the password %q, want %q", got.reveal(), c.want)
 		}

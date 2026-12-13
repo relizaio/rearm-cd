@@ -94,7 +94,7 @@ func checkEcrToken(t *testing.T, token string) {
 	if exists(t, "workspace/"+group+"/reposecret.yaml") {
 		t.Error("the repository secret was written to a file")
 	}
-	if !loggedIn || loginInput != strings.Trim(token, " \t\r\n") {
-		t.Errorf("no registry login with the token on its input, read back trimmed of blanks as every registry credential is (logged in %v)", loggedIn)
+	if !loggedIn || loginInput != token {
+		t.Errorf("no registry login with the token on its input, held in memory as it is (logged in %v)", loggedIn)
 	}
 }
