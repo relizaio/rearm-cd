@@ -20,6 +20,7 @@ package cli_test
 // the SDK is pointed at by its environment: nothing leaves the machine.
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -126,11 +127,19 @@ func TestTheEcrFlowOfANameAtTheLimitAppliesBothSecretsAsksAwsOnceAndDownloadsWit
 		t.Errorf("the request to AWS: %v", h)
 	}
 	manifest, err := os.ReadFile("workspace/" + group + "/reposecret.yaml")
-	if err != nil || !strings.Contains(string(manifest), "  username: "+r2Base64("AWS")+"\n") || !strings.Contains(string(manifest), "  password: "+r2Base64("tok-en")+"\n") {
+	var plain struct {
+		Data map[string]string `json:"data"`
+	}
+	if err != nil || json.Unmarshal(manifest, &plain) != nil || plain.Data["username"] != r2Base64("AWS") || plain.Data["password"] != r2Base64("tok-en") {
 		t.Errorf("the repository secret: %q %v", manifest, err)
 	}
 	ecrManifest, err := os.ReadFile("workspace/" + group + "/ecrreposecret.yaml")
-	if err != nil || !strings.Contains(string(ecrManifest), "name: "+ecr+"\n") {
+	var sealed struct {
+		Metadata struct {
+			Name string `json:"name"`
+		} `json:"metadata"`
+	}
+	if err != nil || json.Unmarshal(ecrManifest, &sealed) != nil || sealed.Metadata.Name != ecr {
 		t.Errorf("the ECR secret: %q %v", ecrManifest, err)
 	}
 	// The rig pulls no archive, so the download is the one thing that fails.

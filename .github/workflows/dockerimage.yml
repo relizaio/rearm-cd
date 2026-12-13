@@ -50,7 +50,27 @@ jobs:
           source_code_sbom_type: none
           enable_public_cosign_sigstore: true
           enable_codeql: false
+  test-rearm-watcher-helm:
+    permissions:
+      contents: read
+    name: Test ReARM Watcher Helm Chart
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch helm 4.3.2 and check it against rearm-cd/tools.amd64.sha256
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://get.helm.sh/helm-v4.3.2-linux-amd64.tar.gz
+          grep -x '[0-9a-f]\{64\}  helm-v4.3.2-linux-amd64.tar.gz' "$GITHUB_WORKSPACE/rearm-cd/tools.amd64.sha256" | sha256sum -c -
+          tar -xzf helm-v4.3.2-linux-amd64.tar.gz linux-amd64/helm
+      - name: Run the chart's tests
+        run: HELM="$RUNNER_TEMP/linux-amd64/helm" bash deploy/rearm-watcher-helm/tests/run.sh
   build-rearm-watcher-helm:
+    needs: test-rearm-watcher-helm
     if: github.ref == 'refs/heads/main'
     permissions:
       contents: write

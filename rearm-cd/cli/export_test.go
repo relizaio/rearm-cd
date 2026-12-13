@@ -108,3 +108,10 @@ func ResetExportSummary() {
 	lastExportCounts = nil
 	exportCountsMu.Unlock()
 }
+
+// WithArgo runs a test in Argo CD mode, with Argo CD in the namespace argocd.
+// WithAgentState restores the mode after the test.
+func WithArgo(t *testing.T) {
+	t.Helper()
+	argoInfo = ArgoInfo{IsArgoDetected: true, IsArgoEnabled: true, ArgoNamespace: "argocd"}
+}

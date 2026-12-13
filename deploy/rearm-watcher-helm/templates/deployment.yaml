@@ -2,13 +2,13 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  namespace: {{ .Release.Namespace }}
-  name: {{ include "rearm-watcher.fullname" . }}-deployment
+  namespace: {{ .Release.Namespace | quote }}
+  name: {{ printf "%s-deployment" (include "rearm-watcher.fullname" .) | quote }}
   labels:
-    app.kubernetes.io/name: {{ include "rearm-watcher.fullname" . }}-deployment  
+    app.kubernetes.io/name: {{ printf "%s-deployment" (include "rearm-watcher.fullname" .) | quote }}
     {{- include "rearm-watcher.labels" . | indent 4 }}
 spec:
-  replicas: {{ .Values.replicaCount }}
+  replicas: {{ .Values.replicaCount | int }}
   selector:
     matchLabels:
       {{- include "rearm-watcher.selectorLabels" . | nindent 6 }}
@@ -19,18 +19,18 @@ spec:
       labels:
         {{- include "rearm-watcher.selectorLabels" . | nindent 8 }}
     spec:
-      serviceAccountName: {{ $.Release.Name }}
+      serviceAccountName: {{ $.Release.Name | quote }}
       containers:
-        - name: {{ .Chart.Name }}
-          image: {{ .Values.image.repository }}
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+        - name: {{ .Chart.Name | quote }}
+          image: {{ .Values.image.repository | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy | quote }}
           env:
           - name: REARM_URI
-            value: {{ .Values.rearmUri }}
+            value: {{ .Values.rearmUri | quote }}
           - name: NAMESPACE
-            value: {{ .Values.namespace }}
+            value: {{ .Values.namespace | quote }}
           - name: SENDER_ID
-            value: {{.Values.sender}}
+            value: {{ .Values.sender | quote }}
           - name: REARM_API_ID
             valueFrom:
               secretKeyRef:
