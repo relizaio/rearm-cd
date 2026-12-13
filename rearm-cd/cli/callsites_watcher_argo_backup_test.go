@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -289,11 +290,13 @@ func TestArgoInstallAddsUpgradesAndWaitsForItsSecret(t *testing.T) {
 func withBackupPassword(t *testing.T, password string) {
 	t.Helper()
 	orig := backupConfig
-	backupConfig = BackupConfig{EncryptionPassword: password, AwsBucket: "bucket", AwsRegion: "eu-west-1"}
+	backupConfig = BackupConfig{EncryptionPassword: NewSecret(password), AwsBucket: "bucket", AwsRegion: "eu-west-1"}
 	t.Cleanup(func() { backupConfig = orig })
 }
 
-func TestBackupPacksThenEncryptsWithThePasswordInOneArgument(t *testing.T) {
+// The backup packs the workspace into a directory of its own, then encrypts
+// with the password as the variable of the openssl process and nowhere else.
+func TestBackupPacksThenEncryptsWithThePasswordInTheEnvironment(t *testing.T) {
 	failTar := false
 	r := record(t, func(c command, _ int) (runResult, error) {
 		if c.program == TarApp && failTar {
@@ -301,6 +304,7 @@ func TestBackupPacksThenEncryptsWithThePasswordInOneArgument(t *testing.T) {
 		}
 		return runResult{}, nil
 	})
+	withUploadRecorder(t, nil)
 	check := func(t *testing.T, password string) {
 		t.Helper()
 		cmds := r.lists()
@@ -308,12 +312,15 @@ func TestBackupPacksThenEncryptsWithThePasswordInOneArgument(t *testing.T) {
 			t.Fatalf("recorded %v", cmds)
 		}
 		tarFile := cmds[0].Args[1]
-		if !strings.HasPrefix(tarFile, "/tmp/workspace-backup-") || !strings.HasSuffix(tarFile, ".tar.gz") {
+		if filepath.Base(tarFile) != "workspace.tar.gz" || !strings.HasPrefix(filepath.Base(filepath.Dir(tarFile)), "rearm-cd-backup-") {
 			t.Fatalf("archive name %q", tarFile)
 		}
 		assertCommands(t, r,
 			cmdOf(TarApp, "-czf", tarFile, "-C", "/app", "workspace"),
-			cmdOf(OpensslApp, "enc", "-aes-256-cbc", "-a", "-pbkdf2", "-iter", "600000", "-salt", "-pass", "pass:"+password, "-in", tarFile, "-out", tarFile+".enc"))
+			cmdOf(OpensslApp, "enc", "-aes-256-cbc", "-a", "-pbkdf2", "-iter", "600000", "-salt", "-pass", "env:BACKUP_ARCHIVE_PASSWORD", "-in", tarFile, "-out", tarFile+".enc"))
+		if got, ok := lookupEnv(r.cmds[1].Env, "BACKUP_ARCHIVE_PASSWORD"); !ok || got != password {
+			t.Fatalf("the variable holds %q", got)
+		}
 	}
 	withBackupPassword(t, "secret-1")
 	runBackup()
