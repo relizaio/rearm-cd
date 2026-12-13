@@ -138,7 +138,7 @@ func TestAConflictIsKeptWhileTheCleanupRunsForOthers(t *testing.T) {
 	if !holds(cmds, cli.CmdOf(cli.HelmApp, "upgrade", "--install", "--namespace=ns-a", "--values=workspace/ns-a---ok/install-values.yaml", "--", "ok", "workspace/ns-a---ok/ok")) {
 		t.Fatalf("ns-a---ok was not deployed: %v", cmds)
 	}
-	if got := r2Watched(cmds); !reflect.DeepEqual(got, []string{"ns-a"}) {
+	if got := p.WatcherLists(); !reflect.DeepEqual(got, []string{"ns-a"}) {
 		t.Fatalf("watcher namespace lists %q", got)
 	}
 }
