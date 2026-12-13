@@ -342,11 +342,16 @@ it to start again.
 
 ```bash
 aws s3 cp s3://<bucket>/<archive>.tar.gz.enc .   # or any other S3 client
-IFS= read -r -s BACKUP_PASSWORD && export BACKUP_PASSWORD   # type or paste the configured ENCRYPTION_PASSWORD; it is not shown
+# Fill the variable with every byte of the configured ENCRYPTION_PASSWORD, a line break at its end included.
+# Taken from the Secret that holds ENCRYPTION_PASSWORD (the trailing x keeps a final line break; it is cut off again):
+BACKUP_PASSWORD=$(kubectl get secret <secret> -n <namespace> -o jsonpath='{.data.ENCRYPTION_PASSWORD}' | base64 -d; printf x)
+BACKUP_PASSWORD=${BACKUP_PASSWORD%x}; export BACKUP_PASSWORD
 openssl enc -d -aes-256-cbc -a -pbkdf2 -iter 600000 -pass env:BACKUP_PASSWORD \
   -in <archive>.tar.gz.enc -out workspace.tar.gz
 mkdir restored && tar -xzf workspace.tar.gz -C restored
 ```
+
+Give the password with `-pass env:<NAME>`, from a variable that holds exactly the configured value (the command above keeps every byte; a plain `read -r` or a bare `$(...)` stops at or drops a final line break, and the archive then does not open; if the password comes from another source than the Secret, such as a password manager's command, use the same `$(...; printf x)` form and cut the `x` off, and do not type the password into a shell prompt, where it would also reach the shell's history): ReARM CD gives it to `openssl` the same way, through the environment of that one process, and never trims it. A line break at the end of the configured value is part of the password, and `-pass file:` or `-pass stdin` would drop it (they read the first line only, and at most 1023 bytes), so the archive would not open. An archive made by a version that still started a shell, with a `$`, a backquote, a backslash or a double quote in the password, opens with what the shell made of the password at that time; the simplest cure is a password without these characters and a new backup. Each backup is staged in a directory of its own (mode 0700) that is removed when the backup ends.
 
 Do this on a machine of your own, not in the ReARM CD pod. The archive holds
 one directory per deployment, named `<namespace>---<product>` in lower case.
