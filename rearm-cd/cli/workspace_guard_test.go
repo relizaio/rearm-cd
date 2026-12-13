@@ -107,7 +107,7 @@ func checkFileCalls(sources map[string][]byte) ([]violation, error) {
 			}
 			ast.Inspect(fn, func(n ast.Node) bool {
 				if call, ok := n.(*ast.CallExpr); ok && isOsFileCall(call, osName) {
-					sel := call.Fun.(*ast.SelectorExpr)
+					sel := ast.Unparen(call.Fun).(*ast.SelectorExpr)
 					found = append(found, violation{rule: "N4", file: name, line: fset.Position(call.Pos()).Line, what: "os." + sel.Sel.Name + " in " + fn.Name.Name})
 				}
 				return true

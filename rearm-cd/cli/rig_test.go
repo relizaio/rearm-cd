@@ -31,7 +31,14 @@ func TestMain(m *testing.M) {
 	if mode := os.Getenv(helperModeEnv); mode != "" {
 		os.Exit(helperMain(mode))
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	if os.Geteuid() == 0 {
+		// The tests that need a permission to be obeyed skipped above.
+		if userCode := runAsOrdinaryUser(); code == 0 {
+			code = userCode
+		}
+	}
+	os.Exit(code)
 }
 
 type helperReport struct {
