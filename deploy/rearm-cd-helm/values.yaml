@@ -3,6 +3,12 @@ imagePullPolicy: IfNotPresent
 images:
   rearmcdImage: registry.relizahub.com/library/rearm-cd-app:26.10.5@sha256:018f292320c30bbb6011e6e074bb154a2feb35f0d3f080034c218cd637540e14
 
+# enableWatcher: false installs no watcher. A watcher this agent installed
+# earlier, and has a record of on its workspace volume, is uninstalled once:
+# the Helm release rearm-watcher in the agent's namespace. Without that record
+# the agent removes nothing and, when a watcher is there, logs one warning per
+# start (README, The watcher: removing it by hand). The Secret rearm-watcher is
+# left in place.
 enableWatcher: true
 watcherHelmVersion: "0.1.25"
 watcherHelmChart: "oci://registry.relizahub.com/library/rearm-watcher"
