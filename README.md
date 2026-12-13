@@ -139,7 +139,7 @@ No log level prints a password, a key, a token or the answers of the ReARM hub; 
 - ReARM CD waits at most 60 seconds per deployment for the sealed-secrets controller to make the Secret of a SealedSecret.
 - The credential type (`CREDS`, `ECR`, `NOCREDS`) is the one ReARM answers; an answer this version does not know fails the deployment before anything is written. The login goes to the host of the chart address, and the `url` stored in a Secret is not read.
 - The chart address of a component with ECR credentials must have the form `<12 digits>.dkr.ecr.<region>.amazonaws.com` (also `dkr.ecr-fips`, also `.amazonaws.com.cn`), in any case, with or without a port; the region is taken from it. Another form is refused with the rule `ECR_ADDRESS`: the deployment is left as it runs and the instance's page shows the refusal.
-- If you install ReARM CD with roles of your own, it needs `get`, `create` and `update` on Secrets and SealedSecrets and `get`, `create` and `patch` on Applications in the namespace where it keeps its secrets (`apply` uses all three).
+- If you install ReARM CD with roles of your own, it needs `get`, `create` and `patch` on Secrets, SealedSecrets and Applications in the namespace where it keeps its secrets: it writes them with `kubectl apply`, which reads the object, creates it when it is absent and sends a patch when it exists and differs. It sends no `update`; a role that lacks `patch` fails every deployment with credentials of type `CREDS` or `ECR` with the class `RBAC_FORBIDDEN` on every pass.
 
 ## Names and values the agent accepts
 
