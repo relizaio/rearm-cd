@@ -294,8 +294,8 @@ var upgradeOwn = cli.CmdOf(cli.HelmApp, "upgrade", "--install", "--namespace=rea
 
 // tpOwnWorld prepares the agent's own directory at 1.2.3 with its record, and
 // ns-a---ok, and answers a pass as a cluster does: a pull leaves the archive
-// of the version, tar unpacks it, the values for the diff are written, and a
-// release once installed is listed. The export is the one export points at.
+// of the version, which the agent unpacks, the values for the diff are written,
+// and a release once installed is listed. The export is the one export points at.
 func tpOwnWorld(t *testing.T, export *string) func(string, []string) (string, bool) {
 	t.Helper()
 	inWorkspace(t)
@@ -323,24 +323,8 @@ func tpOwnWorld(t *testing.T, export *string) func(string, []string) (string, bo
 				}
 			}
 			chart := args[len(args)-1][strings.LastIndex(args[len(args)-1], "/")+1:]
-			if err := os.WriteFile(filepath.Join(value("--destination="), chart+"-"+version+".tgz"), []byte("archive"), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(value("--destination="), chart+"-"+version+".tgz"), cli.GoodChartArchive(t, chart), 0600); err != nil {
 				t.Fatal(err)
-			}
-			return "", false
-		case program == string(cli.TarApp):
-			dir := args[len(args)-1]
-			for _, a := range args {
-				if strings.HasSuffix(a, ".tgz") {
-					base := filepath.Base(a)
-					chart := base[:strings.LastIndex(base, "-")]
-					version := strings.TrimSuffix(base[strings.LastIndex(base, "-")+1:], ".tgz")
-					if err := os.MkdirAll(filepath.Join(dir, chart), 0700); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.WriteFile(filepath.Join(dir, chart, "Chart.yaml"), []byte("apiVersion: v2\nname: "+chart+"\nversion: "+version+"\n"), 0600); err != nil {
-						t.Fatal(err)
-					}
-				}
 			}
 			return "", false
 		case r2Rearm(program, args, "devops", "replacetags") && value("--outfile=") != "":
