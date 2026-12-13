@@ -43,6 +43,40 @@ var (
 // size of its header, so that entries without content are counted too.
 const entryHeaderBytes = 512
 
+// entryStreamSlack is what the tar stream may hold beyond the counted bytes
+// for each entry: the padding of its data and the records of its extended
+// (PAX) or long name headers, which the tar reader consumes inside Next where
+// the loop below cannot count them.
+const entryStreamSlack = 4096
+
+// maxStreamBytes is the most the tar reader may read from the unpacked
+// stream: the unpacked limit, the slack of every entry the limit allows and
+// the end of the archive. An archive whose header records exceed it is refused.
+func maxStreamBytes() int64 {
+	return maxUnpackedBytes + int64(maxArchiveEntries+2)*entryStreamSlack
+}
+
+// boundedStream fails, rather than ends, once more than n bytes are read.
+type boundedStream struct {
+	r io.Reader
+	n int64
+}
+
+func (b *boundedStream) Read(p []byte) (int, error) {
+	if b.n < 0 {
+		return 0, errors.New("the unpacked stream is over the limit")
+	}
+	if int64(len(p)) > b.n+1 {
+		p = p[:b.n+1]
+	}
+	k, err := b.r.Read(p)
+	b.n -= int64(k)
+	if b.n < 0 {
+		return 0, errors.New("the unpacked stream is over the limit")
+	}
+	return k, err
+}
+
 // unpackChartArchive unpacks <chart>.tgz of the deployment directory into
 // <chart>/. On any refusal the chart directory is removed and the error
 // carries the rule CHART_ARCHIVE and nothing of the archive.
@@ -77,7 +111,7 @@ func (d *deploymentDir) unpackInto(chart string) error {
 		return err
 	}
 	defer gz.Close()
-	tr := tar.NewReader(gz)
+	tr := tar.NewReader(&boundedStream{r: gz, n: maxStreamBytes()})
 
 	var total int64
 	entries := 0
