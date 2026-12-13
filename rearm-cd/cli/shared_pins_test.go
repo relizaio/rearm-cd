@@ -147,6 +147,85 @@ func TestTheOwnEntryHoldsItsReleaseWhenTheAgentRunsElsewhere(t *testing.T) {
 	snExpect(t, d, []string{"rearm-cd---rearm-cd " + own + " 1.2.4"}, []string{"rearm-cd---shop rearm-cd SHARED_RELEASE"})
 }
 
+// A refused name with capitals or a blank is keyed, claimed and reported by its
+// derived name, which is the name of the directory to keep.
+func TestARefusedSharedNameIsKeyedByItsDerivedName(t *testing.T) {
+	const mirror = "registry.example.org/mirror/shop"
+	refused := func(name string, rule Rule) RefusedEntry {
+		return RefusedEntry{Key: name, Namespace: "ns-a", Rules: []Rule{rule}, derived: name}
+	}
+	for _, c := range []struct {
+		name    string
+		entries [][]string
+		rule    Rule
+		want    []string
+	}{
+		{"one name on two charts",
+			[][]string{snEntry("ns-a---My Shop", snAddrA, "1.2.3"), snEntry("ns-a---MY SHOP", snAddrB, "1.2.3")},
+			RuleSharedName, []string{"ns-a---my-shop", "ns-a---my-shop"}},
+		{"two names on one release",
+			[][]string{snEntry("ns-a---My Shop", snAddrA, "1.2.3"), snEntry("ns-a---Web App", mirror, "1.2.3")},
+			RuleSharedRelease, []string{"ns-a---my-shop", "ns-a---web-app"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			withAgentState(t)
+			observeLog(t)
+			DrainDeployFailures()
+			d := snExport(t, c.entries...)
+			want := []RefusedEntry{refused(c.want[0], c.rule), refused(c.want[1], c.rule)}
+			if len(d.Deployments) != 0 || !reflect.DeepEqual(d.Refused, want) {
+				t.Errorf("accepted %q, refused %+v, want %+v", snAccepted(d), d.Refused, want)
+			}
+			if got := namesOf(d.Seen); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("seen %q, want %q", got, c.want)
+			}
+			ReportRefusedEntries(d.Refused)
+			events := []DeployFailure{}
+			for _, name := range c.want {
+				events = append(events, DeployFailure{DeploymentName: name, Namespace: "ns-a", Phase: "UNKNOWN",
+					FailureClass: "UNKNOWN", Message: refusalMessage([]Rule{c.rule})})
+			}
+			if got := DrainDeployFailures(); !reflect.DeepEqual(got, events) {
+				t.Errorf("events %+v, want %+v", got, events)
+			}
+		})
+	}
+}
+
+// One name on two charts is refused with Argo CD too, where no name shares a
+// release and the agent's own entry is still kept.
+func TestASharedNameIsRefusedWithArgoCd(t *testing.T) {
+	withAgentState(t)
+	WithArgo(t)
+	web := snEntry("ns-a---web", snAddrA, "1.2.3")
+	own := snEntry("rearm-cd---ReARM CD", "registry.relizahub.com/library/rearm-cd", "1.2.4")
+	kept := snExport(t, web, own).Deployments
+	d := snExport(t,
+		snEntry("ns-a---shop", snAddrA, "1.2.3"),
+		web,
+		snEntry("ns-a---shop", snAddrB, "1.2.3"),
+		own,
+		snEntry("rearm-cd---rearm-cd", "registry.example.org/mirror/other", "1.0.0"))
+	if len(kept) != 2 || !reflect.DeepEqual(d.Deployments, kept) {
+		t.Errorf("accepted %+v, want %+v", d.Deployments, kept)
+	}
+	shop := RefusedEntry{Key: "ns-a---shop", Namespace: "ns-a", Rules: []Rule{RuleSharedName}, derived: "ns-a---shop"}
+	onOwnName := RefusedEntry{Key: "rearm-cd---rearm-cd", Namespace: "rearm-cd", Rules: []Rule{RuleSharedName}, derived: "rearm-cd---rearm-cd"}
+	if want := []RefusedEntry{shop, shop, onOwnName}; !reflect.DeepEqual(d.Refused, want) {
+		t.Errorf("refused %+v, want %+v", d.Refused, want)
+	}
+	if got, want := namesOf(d.Seen), []string{"ns-a---shop", "ns-a---shop", "rearm-cd---rearm-cd"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("seen %q, want %q", got, want)
+	}
+	watch := []string{}
+	for _, ns := range d.Watch {
+		watch = append(watch, ns.String())
+	}
+	if want := []string{"ns-a", "ns-a", "rearm-cd"}; !reflect.DeepEqual(watch, want) {
+		t.Errorf("watch %q, want %q", watch, want)
+	}
+}
+
 // An entry to uninstall has no chart, so two of them share no release.
 func TestEntriesToUninstallTakeNoPartInTheSharedRelease(t *testing.T) {
 	withAgentState(t)

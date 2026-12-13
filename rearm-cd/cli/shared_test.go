@@ -242,6 +242,8 @@ func TestTheAgentsOwnReleasesAreNeverRefusedByTheSharedRules(t *testing.T) {
 		}
 	})
 	t.Run("the chart of the watcher in the agent's namespace", func(t *testing.T) {
+		// Argo CD, set below, ends with this sub test.
+		withAgentState(t)
 		d := snDecode(t, snEntry("rearm-cd---shop", "registry.example.org/mirror/rearm-watcher", "1.0.0"))
 		if len(d.Deployments) != 0 || len(d.Refused) != 1 || !reflect.DeepEqual(d.Refused[0].Rules, []Rule{RuleSharedRelease}) {
 			t.Fatalf("in the agent's namespace: %+v", d)
