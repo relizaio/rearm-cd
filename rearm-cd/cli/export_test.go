@@ -58,6 +58,7 @@ type PassRecorder struct {
 func RecordPass(t *testing.T, answer func(program string, args []string) (string, bool)) *PassRecorder {
 	t.Helper()
 	DrainDeployFailures()
+	sealingCertificateJustChecked(t)
 	p := &PassRecorder{}
 	p.r = record(t, func(c command, _ int) (runResult, error) {
 		for _, a := range c.args {
