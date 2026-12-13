@@ -304,7 +304,7 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 	// when it is the host of this entry's address: nothing is written, applied,
 	// logged in with or pulled before this.
 	if hostErr := cli.CheckCredentialHost(rd.ArtUri, compAuth); hostErr != nil {
-		cli.ReportCredentialHostRefusal(rd.Name, rd.Namespace)
+		cli.ReportCredentialHostRefusal(rd.Name, rd.Namespace, cli.RuleOfRefusal(hostErr))
 		// A refusal is no error of the pass: the deployment keeps running and
 		// the cleanup of other deployments goes on.
 		return false, nil

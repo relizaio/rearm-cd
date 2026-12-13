@@ -156,9 +156,11 @@ The agent also checks what it reads back from its own volume: the names of the d
 
 When ReARM answers a chart's registry credentials (the types `CREDS` and `ECR`) and names the registry host they belong to, the agent compares that host with the host of the chart address of the entry as whole texts, host and port, in lower case. A scheme and the path are not part of it. The default port is neither added nor removed: `registry.example.com` and `registry.example.com:443` differ, so register the chart address with the host spelled as ReARM names it.
 
-A different or malformed host refuses the chart with the rule `CREDENTIAL_HOST`: no Secret is written, no login or pull is made and no AWS key is used. The running deployment is left as it runs and is not cleaned up; the refusal is not an error of the pass and shows on the instance's page. It clears by itself after the chart address is corrected. The agent logs one line `chart refused` with the name, the namespace and the rule.
+A named host is of the form when it is a host name in lower case, with a port when there is one, and nothing else: no scheme, no path, no blank. The empty text is not of the form. A different or malformed host, or an empty one, refuses the chart with the rule `CREDENTIAL_HOST`: no Secret is written, no login or pull is made and no AWS key is used. The running deployment is left as it runs and is not cleaned up; the refusal is not an error of the pass and shows on the instance's page. It clears by itself after the chart address is corrected. The agent logs one line `chart refused` with the name, the namespace and the rule.
 
-When ReARM or the ReARM CLI in the image names no host, the agent behaves as before and counts these answers in the field `credentialsWithoutNamedHost` of the line `export checked`. An answer without credentials (type `NOCREDS`) is not compared.
+When ReARM answers registry credentials for a chart and names no registry host for them, the agent refuses the chart with the rule `CREDENTIAL_NO_HOST`: no credentials are sent anywhere, and the chart keeps running without upgrades until the deliverable that ReARM finds for the chart's digest has an identifier that starts with its registry host, as in `registry.example.com/charts/name`.
+
+Only an answer without the key `registryHost`, which is what an older ReARM or an older ReARM CLI in the agent's image gives, is used as before. The agent counts these answers in the field `credentialsWithoutNamedHost` of the line `export checked`. While that count is not 0, the host rule is not in force for those charts; upgrade ReARM and use an agent image with a current ReARM CLI. An answer without credentials (type `NOCREDS`) is not compared.
 
 ## What the agent does with a value it refuses
 

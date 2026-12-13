@@ -16,6 +16,8 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN 
 package cli
 
 import (
+	"encoding/json"
+	"errors"
 	"regexp"
 	"sync"
 )
@@ -33,6 +35,62 @@ const maxNamedHost = 260
 // namedHostRe is the form of a named host: lower case, no scheme, no path,
 // the port when the address names one.
 var namedHostRe = regexp.MustCompile(`^` + labelExpr + `(\.` + labelExpr + `)*(:[0-9]{1,5})?$`)
+
+// hostKey says what the key registryHost of the answer was.
+type hostKey int
+
+const (
+	// hostAbsent: the key was not there. An older hub, or an older CLI in the
+	// image, was never asked for a host. It is the zero value on purpose.
+	hostAbsent hostKey = iota
+	// hostNull: the key was there and null. The hub knows the field and names
+	// no host.
+	hostNull
+	// hostText: the key held a text, the empty text included.
+	hostText
+	// hostOther: the key held a JSON value that is neither a text nor null.
+	hostOther
+)
+
+// NamedHost is the key registryHost of the hub's answer, read so that absent,
+// null, a text and any other JSON value stay apart. A pointer to a text cannot
+// do it: it is nil for an absent key and for a null.
+type NamedHost struct {
+	key  hostKey
+	text string
+}
+
+// NamedHostText is a key that holds this text.
+func NamedHostText(text string) NamedHost { return NamedHost{key: hostText, text: text} }
+
+// NamedHostNull is a key that is present and null.
+func NamedHostNull() NamedHost { return NamedHost{key: hostNull} }
+
+// UnmarshalJSON is called only when the key is present, null included.
+func (h *NamedHost) UnmarshalJSON(data []byte) error {
+	var value any
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	switch v := value.(type) {
+	case nil:
+		*h = NamedHost{key: hostNull}
+	case string:
+		*h = NamedHost{key: hostText, text: v}
+	default:
+		*h = NamedHost{key: hostOther}
+	}
+	return nil
+}
+
+// IsAbsent says the key was not in the answer.
+func (h NamedHost) IsAbsent() bool { return h.key == hostAbsent }
+
+// IsNull says the key was in the answer and null.
+func (h NamedHost) IsNull() bool { return h.key == hostNull }
+
+// Text is the text under the key, and whether the key held a text.
+func (h NamedHost) Text() (string, bool) { return h.text, h.key == hostText }
 
 // typeHoldsCredentials says whether an answer of this type carries credentials.
 func typeHoldsCredentials(t string) bool { return t == "CREDS" || t == "ECR" }
@@ -57,25 +115,32 @@ func countWithoutNamedHost() int {
 }
 
 // CheckCredentialHost compares the host the hub names for the credentials of
-// a deliverable with the host of the entry's chart address. It returns nil
-// when the credentials may be used: the host is the same text, or the hub
-// names none (an older hub or CLI: counted for the summary line of the pass),
-// or the answer holds no credentials. A named host that is not of the stated
-// form (a blank in it, a scheme, a path) or that differs is refused with rule
-// CREDENTIAL_HOST. A default port is not added or removed:
-// registry.example.com and registry.example.com:443 differ.
+// a deliverable with the host of the entry's chart address. The order is:
+//  1. a type other than CREDS and ECR: nil, whatever the key holds;
+//  2. the key absent (an older hub or CLI): counted for the summary line of
+//     the pass, nil, as before this check;
+//  3. the key null (the hub names no host): refused, CREDENTIAL_NO_HOST;
+//  4. a text of the stated form, equal to the host of the address: nil;
+//  5. anything else (another text, a malformed text, the empty text, another
+//     JSON value): refused, CREDENTIAL_HOST.
+//
+// A default port is not added or removed: registry.example.com and
+// registry.example.com:443 differ.
 func CheckCredentialHost(address ChartAddress, auth ComponentAuth) error {
 	if !typeHoldsCredentials(auth.Type) {
 		return nil
 	}
-	if auth.RegistryHost == nil || *auth.RegistryHost == "" {
+	if auth.RegistryHost.IsAbsent() {
 		namedHostMu.Lock()
 		withoutNamedHost++
 		namedHostMu.Unlock()
 		return nil
 	}
-	named := *auth.RegistryHost
-	if len(named) > maxNamedHost || !namedHostRe.MatchString(named) || named != address.Host() {
+	if auth.RegistryHost.IsNull() {
+		return refused(RuleCredentialNoHost)
+	}
+	named, isText := auth.RegistryHost.Text()
+	if !isText || len(named) > maxNamedHost || !namedHostRe.MatchString(named) || named != address.Host() {
 		return refused(RuleCredentialHost)
 	}
 	return nil
@@ -83,8 +148,17 @@ func CheckCredentialHost(address ChartAddress, auth ComponentAuth) error {
 
 // ReportCredentialHostRefusal writes the line of a refused chart and buffers
 // its report for ReARM: a fixed sentence in the phase SECRETS, with the key
-// and the namespace only.
-func ReportCredentialHostRefusal(name DeploymentName, namespace Namespace) {
-	RecordRefusal(name.String(), namespace.String(), PhaseSecrets, []Rule{RuleCredentialHost})
-	sugar.Warnw("chart refused", "key", name.String(), "namespace", namespace.String(), "rule", string(RuleCredentialHost))
+// and the namespace only. The rule is the one the check returned.
+func ReportCredentialHostRefusal(name DeploymentName, namespace Namespace, rule Rule) {
+	RecordRefusal(name.String(), namespace.String(), PhaseSecrets, []Rule{rule})
+	sugar.Warnw("chart refused", "key", name.String(), "namespace", namespace.String(), "rule", string(rule))
+}
+
+// RuleOfRefusal is the rule a refusal of CheckCredentialHost names.
+func RuleOfRefusal(err error) Rule {
+	var ruleErr *RuleError
+	if errors.As(err, &ruleErr) {
+		return ruleErr.Rule
+	}
+	return RuleCredentialHost
 }

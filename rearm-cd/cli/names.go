@@ -35,27 +35,28 @@ import (
 type Rule string
 
 const (
-	RuleGroup          Rule = "GROUP"
-	RuleNamespace      Rule = "NAMESPACE"
-	RuleProduct        Rule = "PRODUCT"
-	RuleName           Rule = "NAME"
-	RuleChartAddress   Rule = "CHART_ADDRESS"
-	RuleChartPart      Rule = "CHART_PART"
-	RuleVersion        Rule = "VERSION"
-	RuleDigest         Rule = "DIGEST"
-	RuleValuesFile     Rule = "VALUES_FILE"
-	RuleAppVersion     Rule = "APP_VERSION"
-	RuleDirectoryName  Rule = "DIRECTORY_NAME"
-	RuleRecord         Rule = "RECORD"
-	RuleLastVersion    Rule = "LAST_VERSION"
-	RuleChartArchive   Rule = "CHART_ARCHIVE"
-	RuleCredentialHost Rule = "CREDENTIAL_HOST"
+	RuleGroup            Rule = "GROUP"
+	RuleNamespace        Rule = "NAMESPACE"
+	RuleProduct          Rule = "PRODUCT"
+	RuleName             Rule = "NAME"
+	RuleChartAddress     Rule = "CHART_ADDRESS"
+	RuleChartPart        Rule = "CHART_PART"
+	RuleVersion          Rule = "VERSION"
+	RuleDigest           Rule = "DIGEST"
+	RuleValuesFile       Rule = "VALUES_FILE"
+	RuleAppVersion       Rule = "APP_VERSION"
+	RuleDirectoryName    Rule = "DIRECTORY_NAME"
+	RuleRecord           Rule = "RECORD"
+	RuleLastVersion      Rule = "LAST_VERSION"
+	RuleChartArchive     Rule = "CHART_ARCHIVE"
+	RuleCredentialHost   Rule = "CREDENTIAL_HOST"
+	RuleCredentialNoHost Rule = "CREDENTIAL_NO_HOST"
 )
 
 // ruleOrder is the fixed order in which broken rules are reported.
 var ruleOrder = []Rule{
 	RuleGroup, RuleNamespace, RuleProduct, RuleName, RuleChartAddress, RuleChartPart, RuleVersion,
-	RuleDigest, RuleValuesFile, RuleAppVersion, RuleDirectoryName, RuleRecord, RuleLastVersion, RuleChartArchive, RuleCredentialHost,
+	RuleDigest, RuleValuesFile, RuleAppVersion, RuleDirectoryName, RuleRecord, RuleLastVersion, RuleChartArchive, RuleCredentialHost, RuleCredentialNoHost,
 }
 
 // sortRules puts rule names into the fixed order and drops repeats.

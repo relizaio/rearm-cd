@@ -585,9 +585,11 @@ type ComponentAuth struct {
 	Password string `json:"password"`
 	Type     string `json:"type"`
 	// RegistryHost is the host the hub names for these credentials: the host,
-	// with its port when there is one, of the deliverable it resolved. Null
-	// or absent: an older hub or CLI names none.
-	RegistryHost *string `json:"registryHost"`
+	// with its port when there is one, of the deliverable it resolved. The key
+	// has three cases that stay apart (cli/credhost.go): absent (an older hub
+	// or CLI was never asked), null (the hub knows the field and names no
+	// host) and a text.
+	RegistryHost NamedHost `json:"registryHost"`
 	Url          string
 }
 

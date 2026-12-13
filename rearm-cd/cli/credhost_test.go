@@ -17,11 +17,10 @@ package cli
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 )
-
-func hostPtr(s string) *string { return &s }
 
 func TestTheHostOfTheEntryAndTheNamedHostAreComparedAsWholeTexts(t *testing.T) {
 	for _, c := range []struct {
@@ -58,7 +57,7 @@ func TestTheHostOfTheEntryAndTheNamedHostAreComparedAsWholeTexts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", c.address, err)
 		}
-		err = CheckCredentialHost(addr, ComponentAuth{Type: "CREDS", RegistryHost: hostPtr(c.named)})
+		err = CheckCredentialHost(addr, ComponentAuth{Type: "CREDS", RegistryHost: NamedHostText(c.named)})
 		if c.equal && err != nil {
 			t.Errorf("%s and %s: %v", c.address, c.named, err)
 		}
@@ -69,32 +68,34 @@ func TestTheHostOfTheEntryAndTheNamedHostAreComparedAsWholeTexts(t *testing.T) {
 	}
 }
 
-func TestOnlyAnAnswerWithCredentialsIsComparedAndOnlyAMissingNameIsCounted(t *testing.T) {
+func TestOnlyAnAnswerWithCredentialsIsComparedAndOnlyAMissingKeyIsCounted(t *testing.T) {
 	addr, _ := parseChartAddress("registry.example.com/charts/shop", false)
 	ResetNamedHostCount()
 	for _, c := range []struct {
 		auth    ComponentAuth
 		refused bool
 	}{
-		{ComponentAuth{Type: "NOCREDS", RegistryHost: hostPtr("other.example.net")}, false},
+		{ComponentAuth{Type: "NOCREDS", RegistryHost: NamedHostText("other.example.net")}, false},
 		{ComponentAuth{Type: "NOCREDS"}, false},
 		// A type that is neither CREDS nor ECR carries no credentials: it is
 		// not compared and not counted.
 		{ComponentAuth{}, false},
-		{ComponentAuth{Type: "OTHER", RegistryHost: hostPtr("other.example.net")}, false},
+		{ComponentAuth{Type: "OTHER", RegistryHost: NamedHostText("other.example.net")}, false},
 		{ComponentAuth{Type: "CREDS"}, false},
-		{ComponentAuth{Type: "ECR", RegistryHost: hostPtr("")}, false},
-		{ComponentAuth{Type: "CREDS", RegistryHost: hostPtr("other.example.net")}, true},
-		{ComponentAuth{Type: "ECR", RegistryHost: hostPtr("registry.example.com")}, false},
-		{ComponentAuth{Type: "ECR", RegistryHost: hostPtr(" ")}, true},
-		{ComponentAuth{Type: "CREDS", RegistryHost: hostPtr("registry.example.com\n")}, true},
+		{ComponentAuth{Type: "ECR", RegistryHost: NamedHostText("")}, true},
+		{ComponentAuth{Type: "ECR", RegistryHost: NamedHostNull()}, true},
+		{ComponentAuth{Type: "NOCREDS", RegistryHost: NamedHostNull()}, false},
+		{ComponentAuth{Type: "CREDS", RegistryHost: NamedHostText("other.example.net")}, true},
+		{ComponentAuth{Type: "ECR", RegistryHost: NamedHostText("registry.example.com")}, false},
+		{ComponentAuth{Type: "ECR", RegistryHost: NamedHostText(" ")}, true},
+		{ComponentAuth{Type: "CREDS", RegistryHost: NamedHostText("registry.example.com\n")}, true},
 	} {
 		if err := CheckCredentialHost(addr, c.auth); (err != nil) != c.refused {
 			t.Errorf("%+v: %v", c.auth, err)
 		}
 	}
-	if got := countWithoutNamedHost(); got != 2 {
-		t.Errorf("counted %d, want 2 (CREDS without a host, ECR with an empty one)", got)
+	if got := countWithoutNamedHost(); got != 1 {
+		t.Errorf("counted %d, want 1 (CREDS without the key; a null and an empty text are refused, not counted)", got)
 	}
 	ResetNamedHostCount()
 	if got := countWithoutNamedHost(); got != 0 {
@@ -124,7 +125,7 @@ func TestANamedHostOfAtMostTwoHundredAndSixtyCharactersIsAccepted(t *testing.T) 
 		if err != nil {
 			t.Fatalf("%d: %v", length, err)
 		}
-		err = CheckCredentialHost(addr, ComponentAuth{Type: "CREDS", RegistryHost: hostPtr(host)})
+		err = CheckCredentialHost(addr, ComponentAuth{Type: "CREDS", RegistryHost: NamedHostText(host)})
 		if (err != nil) != refused {
 			t.Errorf("a host of %d characters: %v", length, err)
 		}
@@ -137,7 +138,7 @@ func TestANamedHostOfAtMostTwoHundredAndSixtyCharactersIsAccepted(t *testing.T) 
 func TestAMalformedNamedHostIsRefusedByItsFormAlone(t *testing.T) {
 	for _, host := range []string{"registry example.com", "registry.example.com extra"} {
 		addr := ChartAddress{text: host + "/charts/shop"}
-		err := CheckCredentialHost(addr, ComponentAuth{Type: "CREDS", RegistryHost: hostPtr(host)})
+		err := CheckCredentialHost(addr, ComponentAuth{Type: "CREDS", RegistryHost: NamedHostText(host)})
 		var re *RuleError
 		if !(errors.As(err, &re) && re.Rule == RuleCredentialHost) {
 			t.Errorf("%q: %v", host, err)
@@ -145,10 +146,124 @@ func TestAMalformedNamedHostIsRefusedByItsFormAlone(t *testing.T) {
 	}
 }
 
-// The rule of the host stands last in the order of the reported rules.
+// The rules of the host stand last in the order of the reported rules, the
+// rule of the null name after the rule of the other host.
 func TestTheRuleOfTheHostIsKeptByTheOrderOfRules(t *testing.T) {
-	got := sortRules([]Rule{RuleCredentialHost, RuleChartArchive})
-	if len(got) != 2 || got[0] != RuleChartArchive || got[1] != RuleCredentialHost {
+	got := sortRules([]Rule{RuleCredentialNoHost, RuleCredentialHost, RuleChartArchive})
+	if len(got) != 3 || got[0] != RuleChartArchive || got[1] != RuleCredentialHost || got[2] != RuleCredentialNoHost {
 		t.Errorf("%v", got)
+	}
+}
+
+// The second sentence is held as the first: its literal text, at most 400
+// characters, no colon and no equals sign (the CLI masks both).
+func TestTheRefusalOfANullHostHasOneFixedSentenceWithNoColonAndNoEquals(t *testing.T) {
+	const want = "refused by rearm-cd before any download, rule CREDENTIAL_NO_HOST." +
+		" ReARM answers registry credentials for the digest of this chart and names no registry host for them." +
+		" No credentials were sent anywhere. The deployment is left as it runs." +
+		" The deliverable that ReARM finds for this digest needs an identifier that starts with its registry host, as in registry.example.com/charts/name."
+	m := refusalMessage([]Rule{RuleCredentialNoHost})
+	if m != want {
+		t.Errorf("the sentence: %q", m)
+	}
+	if len(m) > 400 || strings.ContainsAny(m, ":=") {
+		t.Errorf("%d characters, or a colon or an equals sign: %q", len(m), m)
+	}
+	if m == refusalMessage([]Rule{RuleCredentialHost}) {
+		t.Error("the two rules share a sentence")
+	}
+}
+
+// The order of the check: the type first, then the key absent, then null, then
+// the text. A null is refused with the rule of its own, and neither a null nor
+// an empty text is counted as "not named".
+func TestACheckRefusesANullHostWithItsOwnRuleAndNeverCountsIt(t *testing.T) {
+	addr, _ := parseChartAddress("registry.example.com/charts/shop", false)
+	for _, c := range []struct {
+		name  string
+		auth  ComponentAuth
+		rule  Rule
+		count int
+	}{
+		{"creds null", ComponentAuth{Type: "CREDS", RegistryHost: NamedHostNull()}, RuleCredentialNoHost, 0},
+		{"ecr null", ComponentAuth{Type: "ECR", RegistryHost: NamedHostNull()}, RuleCredentialNoHost, 0},
+		{"creds empty text", ComponentAuth{Type: "CREDS", RegistryHost: NamedHostText("")}, RuleCredentialHost, 0},
+		{"creds other value", ComponentAuth{Type: "CREDS", RegistryHost: NamedHost{key: hostOther}}, RuleCredentialHost, 0},
+		{"creds absent", ComponentAuth{Type: "CREDS"}, "", 1},
+		{"nocreds null", ComponentAuth{Type: "NOCREDS", RegistryHost: NamedHostNull()}, "", 0},
+		{"no type null", ComponentAuth{RegistryHost: NamedHostNull()}, "", 0},
+		{"no type empty text", ComponentAuth{RegistryHost: NamedHostText("")}, "", 0},
+	} {
+		ResetNamedHostCount()
+		err := CheckCredentialHost(addr, c.auth)
+		var re *RuleError
+		switch {
+		case c.rule == "" && err != nil:
+			t.Errorf("%s: refused: %v", c.name, err)
+		case c.rule != "" && !(errors.As(err, &re) && re.Rule == c.rule):
+			t.Errorf("%s: %v, want rule %s", c.name, err, c.rule)
+		}
+		if c.rule != "" && RuleOfRefusal(err) != c.rule {
+			t.Errorf("%s: RuleOfRefusal %s", c.name, RuleOfRefusal(err))
+		}
+		if got := countWithoutNamedHost(); got != c.count {
+			t.Errorf("%s: counted %d, want %d", c.name, got, c.count)
+		}
+	}
+}
+
+// The link of the answer: the CLI's literal output is read so that a key that
+// is absent, null, a text and the empty text give four different results, and
+// none is an error. A value that is no text and not null no longer fails the
+// decode either.
+func TestTheDecodeOfTheAnswerTellsAnAbsentHostFromANullOne(t *testing.T) {
+	const head = `{"deliverableDownloadSecrets":{"login":"l","password":"p","type":"CREDS"`
+	for _, c := range []struct {
+		name, answer string
+		absent, null bool
+		text         string
+		isText       bool
+	}{
+		{"absent", head + `}}`, true, false, "", false},
+		{"null", head + `,"registryHost":null}}`, false, true, "", false},
+		{"text", head + `,"registryHost":"registry.example.com"}}`, false, false, "registry.example.com", true},
+		{"empty text", head + `,"registryHost":""}}`, false, false, "", true},
+		{"number", head + `,"registryHost":5000}}`, false, false, "", false},
+		{"object", head + `,"registryHost":{"a":1}}}`, false, false, "", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			withAgentState(t)
+			record(t, func(command, int) (runResult, error) { return runResult{Stdout: c.answer}, nil })
+			auth, err := GetComponentAuthByDeliverableDigest(goldenDigest, goldenNs)
+			if err != nil || auth.Login != "l" || auth.Password != "p" || auth.Type != "CREDS" {
+				t.Fatalf("%v %+v", err, auth)
+			}
+			text, isText := auth.RegistryHost.Text()
+			if auth.RegistryHost.IsAbsent() != c.absent || auth.RegistryHost.IsNull() != c.null || text != c.text || isText != c.isText {
+				t.Errorf("absent %v null %v text %q isText %v", auth.RegistryHost.IsAbsent(), auth.RegistryHost.IsNull(), text, isText)
+			}
+		})
+	}
+}
+
+// The README says what the two rules do and what the count means. It is not in
+// the build context of the image, where the test is skipped.
+func TestTheReadmeNamesTheTwoRulesOfTheHostAndTheOnlyCountedCase(t *testing.T) {
+	data, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Skip("no README in this build context")
+	}
+	text := string(data)
+	for _, want := range []string{
+		"`CREDENTIAL_HOST`", "`CREDENTIAL_NO_HOST`", "credentialsWithoutNamedHost",
+		"Only an answer without the key `registryHost`",
+		"The empty text is not of the form.",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the README lacks %q", want)
+		}
+	}
+	if strings.Contains(text, "names no host, the agent behaves as before") {
+		t.Error("the README still says a null name goes on as before")
 	}
 }

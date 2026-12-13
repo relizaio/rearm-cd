@@ -289,6 +289,12 @@ const credentialHostMessage = "refused by rearm-cd before any download, rule CRE
 	" No credentials were sent anywhere. The deployment is left as it runs." +
 	" Correct the chart address of the release."
 
+// credentialNoHostMessage is the fixed sentence of rule CREDENTIAL_NO_HOST.
+const credentialNoHostMessage = "refused by rearm-cd before any download, rule CREDENTIAL_NO_HOST." +
+	" ReARM answers registry credentials for the digest of this chart and names no registry host for them." +
+	" No credentials were sent anywhere. The deployment is left as it runs." +
+	" The deliverable that ReARM finds for this digest needs an identifier that starts with its registry host, as in registry.example.com/charts/name."
+
 // refusalMessage is the fixed sentence of a refusal. It holds no colon and no
 // equals sign, which the CLI would mask. The rules of the integration type
 // have sentences of their own.
@@ -301,6 +307,9 @@ func refusalMessage(rules []Rule) string {
 	}
 	if len(rules) == 1 && rules[0] == RuleCredentialHost {
 		return credentialHostMessage
+	}
+	if len(rules) == 1 && rules[0] == RuleCredentialNoHost {
+		return credentialNoHostMessage
 	}
 	word := "rule"
 	if len(rules) > 1 {
