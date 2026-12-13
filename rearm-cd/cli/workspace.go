@@ -323,6 +323,24 @@ func (d *deploymentDir) removeAll(name string) error {
 	return nil
 }
 
+// removeInDeployment removes one file of a deployment directory (a link is
+// removed, not followed; a directory that is not empty is an error, as for
+// os.Remove). A name that is not there is not an error.
+func removeInDeployment(groupPath, name string) error {
+	if err := checkName(name); err != nil {
+		return err
+	}
+	d, err := openDeployment(groupPath)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	if err := d.root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // clearOutput prepares the path of a file a program is going to write: if
 // anything is there that is not a regular file, it is removed (a link is
 // removed, not followed).

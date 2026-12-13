@@ -69,7 +69,7 @@ func TestEveryFunctionAnswersADeploymentDirectoryThatIsNotUsableWithoutAPanicAnd
 			return e.Error()
 		}
 		try("download", func() string {
-			return err(downloadHelmChart(group, rd, &ComponentAuth{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd)))
+			return err(downloadHelmChart(group, rd, &RegistryCredentials{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd)))
 		})
 		try("clearOutputs", func() string { return err(clearOutputs(group, "x")) })
 		try("previousDiff", func() string { return err(ResolvePreviousDiffFile(group)) })

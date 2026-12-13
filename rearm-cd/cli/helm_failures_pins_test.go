@@ -227,7 +227,7 @@ func TestADownloadThatCannotStartOrRestartItsDirectoryFailsBeforeTheNextPull(t *
 				locked(t, destination+"/left")
 				return false
 			}))
-			err := downloadHelmChart(dir, rd, &ComponentAuth{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
+			err := downloadHelmChart(dir, rd, &RegistryCredentials{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
 			if err == nil || !strings.Contains(err.Error(), "permission denied") {
 				t.Errorf("the error is %v", err)
 			}
@@ -259,7 +259,7 @@ func TestADownloadThatCannotStoreItsArchiveKeepsTheChartDirectoryAndUnpacksNothi
 		os.WriteFile(destination+"/c.tgz", chartArchiveOf(t, dlChart), 0600)
 		return true
 	}))
-	err := downloadHelmChart(dir, rd, &ComponentAuth{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
+	err := downloadHelmChart(dir, rd, &RegistryCredentials{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
 	if err == nil || !strings.Contains(err.Error(), "permission denied") {
 		t.Errorf("the error is %v", err)
 	}
@@ -281,7 +281,7 @@ func TestADownloadThatCannotRemoveTheOldChartFailsWithThatErrorAndUnpacksNothing
 		os.WriteFile(destination+"/c.tgz", chartArchiveOf(t, dlChart), 0600)
 		return true
 	}))
-	err := downloadHelmChart(dir, rd, &ComponentAuth{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
+	err := downloadHelmChart(dir, rd, &RegistryCredentials{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
 	if err == nil || !strings.Contains(err.Error(), "permission denied") {
 		t.Errorf("the error is %v", err)
 	}
@@ -314,7 +314,7 @@ func TestTheDownloadGoesWhereTheCleanedPathSaysAndTheChartIsTheOneOfTheAddress(t
 		}))
 		info := GetHelmRepoInfoFromDeployment(rd)
 		info.ChartName = "Another.Name"
-		if err := downloadHelmChart(given, rd, &ComponentAuth{Type: "NOCREDS"}, info); err != nil {
+		if err := downloadHelmChart(given, rd, &RegistryCredentials{Type: "NOCREDS"}, info); err != nil {
 			t.Fatalf("%q: %v", given, err)
 		}
 		if want := strings.TrimSuffix(dir, "/") + "/.pull/pad/out"; destination != want {
@@ -631,7 +631,7 @@ func TestADownloadThatCannotListTheDirectoryAfterTheRenameFailsAndTheStoredArchi
 		return true
 	}))
 	t.Cleanup(func() { os.Chmod(dir, 0700) })
-	err := downloadHelmChart(dir, rd, &ComponentAuth{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
+	err := downloadHelmChart(dir, rd, &RegistryCredentials{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
 	os.Chmod(dir, 0700)
 	if err == nil || !errors.Is(err, os.ErrPermission) || !strings.HasPrefix(err.Error(), "openat ") {
 		t.Errorf("the error is %v", err)

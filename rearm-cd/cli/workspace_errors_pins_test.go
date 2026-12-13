@@ -27,8 +27,8 @@ import (
 	"testing"
 )
 
-// shown writes the temporary directory of a test as $T in a text.
-func shown(dir, text string) string { return strings.ReplaceAll(text, dir, "$T") }
+// withoutDir writes the temporary directory of a test as $T in a text.
+func withoutDir(dir, text string) string { return strings.ReplaceAll(text, dir, "$T") }
 
 func TestAnythingThatIsNotARealDirectoryIsRefusedByEnsureAndOpenWithTheGivenPathInTheText(t *testing.T) {
 	for _, suffix := range []string{"", "/"} {
@@ -74,7 +74,7 @@ func TestTheDigestOfAFileThatCannotBeReadIsEmptyAndTheErrorIsTheOneOfTheOperatin
 			}
 			text := ""
 			if err != nil {
-				text = strings.ReplaceAll(shown(strings.TrimSuffix(dir, "/ns-a---shop/"), err.Error()), "ns-a---shop", "ns---x")
+				text = strings.ReplaceAll(withoutDir(strings.TrimSuffix(dir, "/ns-a---shop/"), err.Error()), "ns-a---shop", "ns---x")
 			}
 			if err == nil || text != c.text {
 				t.Errorf("the error is %q, want %q", text, c.text)
@@ -111,7 +111,7 @@ func TestTheNamesOfADirectoryThatCannotBeListedAreNoneAndTheErrorIsTheOneOfTheOp
 			}
 			text := ""
 			if err != nil {
-				text = strings.ReplaceAll(shown(strings.TrimSuffix(dir, "/ns-a---shop/"), err.Error()), "ns-a---shop", "ns---x")
+				text = strings.ReplaceAll(withoutDir(strings.TrimSuffix(dir, "/ns-a---shop/"), err.Error()), "ns-a---shop", "ns---x")
 			}
 			if err == nil || text != c.text {
 				t.Errorf("the error is %q, want %q", text, c.text)

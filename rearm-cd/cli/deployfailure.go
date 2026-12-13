@@ -21,10 +21,11 @@ import (
 //     best-effort: buffer overflow drops oldest, a failed report is logged and
 //     forgotten, and nothing propagates an error back into the reconcile.
 //     A reporting outage must not become a deployment outage.
-//  2. Argument lists are never used as failure detail. Several helm
-//     invocations carry --password in their argument list, so only the
-//     subprocess's own stderr/stdout is ever captured. The CLI redacts again
-//     before transmit; this is the first of the two barriers, not the only one.
+//  2. Argument lists are never used as failure detail: only the
+//     subprocess's own stderr/stdout is ever captured, and it passes the
+//     output rule (shown: every secret the agent knows, the credential shapes
+//     and a bound) before it is cut and buffered. The CLI redacts again before
+//     transmit; this is the first of the two barriers, not the only one.
 
 // Phase names must match the DeploymentPhase enum accepted by ReARM.
 const (
@@ -87,15 +88,15 @@ func (e *PhaseError) Error() string {
 func (e *PhaseError) Unwrap() error { return e.Err }
 
 // NewPhaseError wraps err with the phase and the subprocess output. Pass only
-// captured stdout/stderr -- never the argument list, which may contain
-// credentials.
+// captured stdout/stderr -- never the argument list. The output rule is
+// applied before the cut, so a secret is never cut in half and kept as a half.
 func NewPhaseError(phase string, err error, stdout string, stderr string) error {
 	if err == nil {
 		return nil
 	}
-	detail := strings.TrimSpace(stderr)
+	detail := strings.TrimSpace(shown(stderr))
 	if detail == "" {
-		detail = strings.TrimSpace(stdout)
+		detail = strings.TrimSpace(shown(stdout))
 	}
 	if len(detail) > maxDetailBytes {
 		detail = detail[:maxDetailBytes]

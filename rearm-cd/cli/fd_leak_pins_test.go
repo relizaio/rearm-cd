@@ -118,11 +118,11 @@ func TestEveryFunctionOfTheHelperClosesTheDirectoriesAndFilesItOpens(t *testing.
 			os.WriteFile(destination+"/c.tgz", chartArchiveOf(t, dlChart), 0600)
 			return true
 		}))
-		DownloadHelmChart(group, rd, &ComponentAuth{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
+		DownloadHelmChart(group, rd, &RegistryCredentials{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
 	})
 	noLeak(t, "the download that fails", func(int) {
 		record(t, pullTo(t, func(n int, destination string) bool { return false }))
-		DownloadHelmChart(group, rd, &ComponentAuth{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
+		DownloadHelmChart(group, rd, &RegistryCredentials{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
 	})
 	noLeak(t, "the removal of the chart files", func(int) { removeChartFiles(group, "nochart") })
 	noLeak(t, "the removal of the chart files of a part that is no name", func(int) { removeChartFiles(group, "..") })

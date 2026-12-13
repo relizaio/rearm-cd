@@ -25,7 +25,6 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -74,9 +73,6 @@ func TestEveryFieldStaysInTheManifestWhenItsTextIsEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("the ECR key pair", doc, sealed...)
-	check("the plain secret", plainSecretOf(empty, ComponentAuth{}, "", none), []string{"apiVersion"}, []string{"kind"}, []string{"type"},
-		[]string{"metadata", "name"}, []string{"metadata", "namespace"}, []string{"metadata", "labels"}, []string{"data"}, []string{"data", "type"},
-		[]string{"data", "url"}, []string{"data", "name"}, []string{"data", "username"}, []string{"data", "password"}, []string{"data", "enableOCI"})
 	check("the Application", argoApplicationOf(empty, "", none, ""), []string{"apiVersion"}, []string{"kind"}, []string{"metadata", "name"},
 		[]string{"metadata", "namespace"}, []string{"metadata", "finalizers"}, []string{"metadata", "labels"}, []string{"spec", "syncPolicy", "automated"},
 		[]string{"spec", "destination", "namespace"}, []string{"spec", "destination", "server"}, []string{"spec", "project"}, []string{"spec", "source", "chart"},
@@ -117,24 +113,6 @@ func TestEachSealedTextIsNullOrTheTextOnItsOwn(t *testing.T) {
 			if len(obj) != 2 || obj["username"] != c.user || obj["password"] != c.pw {
 				t.Errorf("%s with %+v: encryptedData is %v, want username %v and password %v", what, c.auth, enc, c.user, c.pw)
 			}
-		}
-	}
-}
-
-// The data of the plain Secret are the standard base64 with its padding, of
-// the text as it is: no trimming, no URL alphabet, an empty text stays "".
-func TestThePlainSecretHoldsTheStandardBase64OfEachTextAsItIs(t *testing.T) {
-	rd := goldenDeployment()
-	for _, c := range []struct{ login, password, wantLogin, wantPassword string }{
-		{"~~~", "???", "fn5+", "Pz8/"},
-		{"a", "tok\n ", "YQ==", "dG9rCiA="},
-		{"caf\xc3\xa9", "~~~?>", "Y2Fmw6k=", "fn5+Pz4="},
-		{"", "", "", ""},
-		{"u\n\n", "tok\n", "dQoK", "dG9rCg=="},
-	} {
-		doc := plainSecretOf(rd, ComponentAuth{Login: c.login, Password: c.password}, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd))
-		if doc.Data["username"] != c.wantLogin || doc.Data["password"] != c.wantPassword {
-			t.Errorf("login %q and password %q: %q and %q, want %q and %q", c.login, c.password, doc.Data["username"], doc.Data["password"], c.wantLogin, c.wantPassword)
 		}
 	}
 }
@@ -269,7 +247,6 @@ func TestAWriterThatFailsNamesTheFileAndKeepsTheCause(t *testing.T) {
 	for what, write := range map[string]func(path string) error{
 		"the repository secret": func(p string) error { return WriteRepositorySecret(p, rd, sealedAuth, goldenAgentNs, helmInfo) },
 		"the ECR key pair":      func(p string) error { return WriteEcrSecret(p, rd, sealedAuth, goldenAgentNs) },
-		"the plain secret":      func(p string) error { return WritePlainSecret(p, rd, sealedAuth, goldenAgentNs, helmInfo) },
 		"the Application":       func(p string) error { return writeArgoApplication(p, rd, "argocd", dir) },
 	} {
 		blocked := dir + "blocked"
@@ -355,18 +332,6 @@ func TestTheApplicationLivesInTheSecretsNamespaceAndAFailureIsOneErrorLine(t *te
 	}
 	if got := field(manifestFile(t, dir+ArgoApplicationManifest), "metadata", "namespace"); got != goldenAgentNs {
 		t.Errorf("metadata.namespace is %v, want the secrets namespace %s", got, goldenAgentNs)
-	}
-}
-
-// The plain Secret of a classic repository names the repository URL and
-// enableOCI false, each as base64.
-func TestThePlainSecretOfAClassicRepositoryHoldsItsUrlAndFalse(t *testing.T) {
-	classic := uncheckedDeployment(goldenName, goldenNs, goldenProduct, "https://charts.example.com/stable/shop", goldenVersion, goldenValues, goldenAppVer)
-	doc := plainSecretOf(classic, ComponentAuth{Login: "AWS", Password: "tok"}, goldenAgentNs, GetHelmRepoInfoFromDeployment(classic))
-	want := map[string]string{"type": "aGVsbQ==", "name": "bnMtYS0tLXNob3A=", "url": "aHR0cHM6Ly9jaGFydHMuZXhhbXBsZS5jb20vc3RhYmxl",
-		"username": "QVdT", "password": "dG9r", "enableOCI": "ZmFsc2U="}
-	if !reflect.DeepEqual(doc.Data, want) {
-		t.Errorf("data %v, want %v", doc.Data, want)
 	}
 }
 

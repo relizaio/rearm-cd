@@ -162,30 +162,6 @@ const ecrSecretBytes = `{
 }
 `
 
-const plainSecretBytes = `{
-  "apiVersion": "v1",
-  "kind": "Secret",
-  "metadata": {
-    "name": "ns-a---shop",
-    "namespace": "rearm-cd",
-    "labels": {
-      "argocd.argoproj.io/secret-type": "repository",
-      "reliza.io/name": "ns-a---shop",
-      "reliza.io/type": "cdresource"
-    }
-  },
-  "type": "Opaque",
-  "data": {
-    "enableOCI": "dHJ1ZQ==",
-    "name": "bnMtYS0tLXNob3A=",
-    "password": "fn5+Pz4=",
-    "type": "aGVsbQ==",
-    "url": "cmVnaXN0cnkuZXhhbXBsZS5jb20vY2hhcnRz",
-    "username": "QVdT"
-  }
-}
-`
-
 const argoApplicationBytes = `{
   "apiVersion": "argoproj.io/v1alpha1",
   "kind": "Application",
@@ -246,9 +222,6 @@ func TestEveryManifestIsWrittenAsTheseBytes(t *testing.T) {
 		{"the ECR key pair", ecrSecretBytes, func(p string) error {
 			return WriteEcrSecret(p, rd, ComponentAuth{Login: "u<1>", Password: "&p"}, goldenAgentNs)
 		}},
-		{"the plain secret", plainSecretBytes, func(p string) error {
-			return WritePlainSecret(p, rd, ComponentAuth{Login: "AWS", Password: "~~~?>"}, goldenAgentNs, registry)
-		}},
 		{"the Application", argoApplicationBytes, func(p string) error {
 			return writeArgoApplication(p, rd, "argocd", dir)
 		}},
@@ -268,9 +241,6 @@ func TestEveryManifestEndsWithOneLineFeed(t *testing.T) {
 			return WriteRepositorySecret(p, rd, sealedAuth, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd))
 		},
 		"ecr": func(p string) error { return WriteEcrSecret(p, rd, sealedAuth, goldenAgentNs) },
-		"plain": func(p string) error {
-			return WritePlainSecret(p, rd, sealedAuth, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd))
-		},
 	} {
 		got := writtenBytes(t, write)
 		if !strings.HasSuffix(got, "}\n") || strings.HasSuffix(got, "\n\n") || strings.Contains(got, "\\u003c") || strings.Contains(got, "\\u00") {

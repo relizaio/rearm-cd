@@ -18,14 +18,14 @@ package cli_test
 // Mutation pin of TPF-358, round 2 (found by the mutant coder while looking
 // for fixtures of one shape): the token of the ECR path. AWS answers a token
 // that is base64 text of mixed case with plus signs, slashes and equals signs;
-// the plain Secret of the deployment and the registry login carry it as it
-// is, not edited on its way from the answer to the file.
+// the plain Secret of the deployment carries it as it is (on the input of the
+// apply, as no file holds it), and the registry login takes it by its input as
+// read back, with the blanks trimmed at both ends as every credential is.
 
 import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
@@ -78,16 +78,23 @@ func checkEcrToken(t *testing.T, token string) {
 		return w.answer(program, args)
 	})
 	controller.RunPass()
-	manifest, err := os.ReadFile("workspace/" + group + "/reposecret.yaml")
-	if err != nil || !strings.Contains(string(manifest), "\"password\": \""+r2Base64(token)+"\",\n") || !strings.Contains(string(manifest), "\"username\": \""+r2Base64("AWS")+"\"\n") {
-		t.Errorf("the plain Secret does not hold the token as it is: %q %v", manifest, err)
+	var repoInput, loginInput string
+	loggedIn := false
+	for _, c := range p.Full() {
+		if c.Program == cli.KubectlApp && len(c.Args) == 2 && c.Args[1] == "--filename=-" && c.InputLabel == "repository Secret" {
+			repoInput = c.SecretInput
+		}
+		if c.Program == cli.HelmApp && len(c.Args) > 1 && c.Args[0] == "registry" && c.Args[1] == "login" {
+			loggedIn, loginInput = true, c.SecretInput
+		}
 	}
-	login := cli.CmdOf(cli.HelmApp, "registry", "login", "--username=AWS", "--password="+token, "--", "registry.example.com")
-	found := false
-	for _, c := range p.Commands() {
-		found = found || c.Program == login.Program && strings.Join(c.Args, " ") == strings.Join(login.Args, " ")
+	if !strings.Contains(repoInput, `"password":"`+r2Base64(token)+`"`) || !strings.Contains(repoInput, `"username":"`+r2Base64("AWS")+`"`) {
+		t.Errorf("the plain Secret does not hold the token as it is: %q", repoInput)
 	}
-	if !found {
-		t.Errorf("no registry login with the token as it is: %v", p.Commands())
+	if exists(t, "workspace/"+group+"/reposecret.yaml") {
+		t.Error("the repository secret was written to a file")
+	}
+	if !loggedIn || loginInput != strings.Trim(token, " \t\r\n") {
+		t.Errorf("no registry login with the token on its input, read back trimmed of blanks as every registry credential is (logged in %v)", loggedIn)
 	}
 }

@@ -90,7 +90,7 @@ func TestADownloadOfAChartWhoseNameIsNotTheProductIsStoredAndUnpackedUnderTheCha
 				os.Chmod(destination+"/"+dlChart+"-2.0.1.tgz", 0644)
 				return true
 			}))
-			if err := DownloadHelmChart(dir, rd, &ComponentAuth{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd)); err != nil {
+			if err := DownloadHelmChart(dir, rd, &RegistryCredentials{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd)); err != nil {
 				t.Fatal(err)
 			}
 			if seen != dir+".pull/pad/out" {
@@ -164,7 +164,7 @@ func TestTheFirstTransportIsTheOneTheAddressSaysAndTheOtherIsTheRetry(t *testing
 				os.WriteFile(destination+"/c.tgz", chartArchiveOf(t, dlChart), 0600)
 				return true
 			}))
-			if err := DownloadHelmChart(dir, rd, &ComponentAuth{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd)); err != nil {
+			if err := DownloadHelmChart(dir, rd, &RegistryCredentials{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd)); err != nil {
 				t.Fatal(err)
 			}
 			if first := r.lists()[0]; first.Args[0] != firstArgs {
@@ -212,7 +212,7 @@ func TestADownloadThatFailsOnBothTransportsReturnsTheFirstErrorAndChangesNothing
 		}
 		return runResult{}, nil
 	})
-	err := DownloadHelmChart(dir, rd, &ComponentAuth{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
+	err := DownloadHelmChart(dir, rd, &RegistryCredentials{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
 	if err == nil {
 		t.Fatal("no error")
 	}
@@ -260,7 +260,7 @@ func TestAPullThatLeavesSomethingElseIsRefusedAndTheDirectoryIsAsItWas(t *testin
 		os.WriteFile(destination+"/b.tgz", chartArchiveOf(t, dlChart), 0600)
 		return true
 	}))
-	err := DownloadHelmChart(dir, rd, &ComponentAuth{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
+	err := DownloadHelmChart(dir, rd, &RegistryCredentials{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
 	if err == nil || err.Error() != fixedRefusal {
 		t.Errorf("the error is %v, want %q", err, fixedRefusal)
 	}
@@ -286,7 +286,7 @@ func TestAnArchiveThatPassesTheCheckAndIsRefusedLeavesNoChartDirectory(t *testin
 		os.WriteFile(destination+"/c.tgz", bad, 0600)
 		return true
 	}))
-	err := DownloadHelmChart(dir, rd, &ComponentAuth{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
+	err := DownloadHelmChart(dir, rd, &RegistryCredentials{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
 	if err == nil || err.Error() != fixedRefusal {
 		t.Errorf("the error is %v, want %q", err, fixedRefusal)
 	}
@@ -305,7 +305,7 @@ func TestADownloadIntoADirectoryThatIsNotARealDirectoryRunsNothing(t *testing.T)
 	os.Symlink(outside, base+"/ns-a---web-shop")
 	rd := downloadRd("registry.example.com/charts/" + dlChart)
 	r := record(t, nil)
-	err := DownloadHelmChart(base+"/ns-a---web-shop/", rd, &ComponentAuth{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
+	err := DownloadHelmChart(base+"/ns-a---web-shop/", rd, &RegistryCredentials{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
 	if err == nil || !strings.Contains(err.Error(), "is not a real directory") {
 		t.Errorf("the error is %v", err)
 	}
@@ -313,7 +313,7 @@ func TestADownloadIntoADirectoryThatIsNotARealDirectoryRunsNothing(t *testing.T)
 	if got := dirTreeOf(t, outside); len(got) != 0 {
 		t.Errorf("something was made through the link: %q", got)
 	}
-	err = DownloadHelmChart(base+"/missing/", rd, &ComponentAuth{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
+	err = DownloadHelmChart(base+"/missing/", rd, &RegistryCredentials{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
 	if err == nil || !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the error is %v", err)
 	}
@@ -344,7 +344,7 @@ func TestAChartDirectoryThatCannotBeRemovedIsWalkedAgainAfterTheFailedDownload(t
 		os.WriteFile(destination+"/c.tgz", chartArchiveOf(t, dlChart), 0600)
 		return true
 	}))
-	err := DownloadHelmChart(dir, rd, &ComponentAuth{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
+	err := DownloadHelmChart(dir, rd, &RegistryCredentials{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))
 	if err == nil {
 		t.Fatal("the download passed over a directory that cannot be removed")
 	}

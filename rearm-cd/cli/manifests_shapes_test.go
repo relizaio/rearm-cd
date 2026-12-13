@@ -131,15 +131,6 @@ func TestAnAddressWithCapitalsReachesEveryUrlAndTheChartAsItIs(t *testing.T) {
 		if got := shapeField(ecr, "spec/template/data/url"); got != row.address {
 			t.Errorf("%s: the url of the ECR secret is %v", row.address, got)
 		}
-		plain := shapeDecode(t, func(p string) error {
-			return WritePlainSecret(p, rd, ComponentAuth{Login: "AWS", Password: "T"}, goldenAgentNs, hi)
-		})
-		if got := shapeText(t, plain, "url"); got != row.url {
-			t.Errorf("%s: the url of the plain secret is %q, want %s", row.address, got, row.url)
-		}
-		if got := shapeText(t, plain, "enableOCI"); got != row.oci {
-			t.Errorf("%s: enableOCI of the plain secret is %q, want %s", row.address, got, row.oci)
-		}
 		app := shapeApplication(t, rd, "a: 1\n")
 		if got := shapeField(app, "spec/source/chart"); got != row.chart {
 			t.Errorf("%s: the chart is %v, want %s", row.address, got, row.chart)
@@ -183,41 +174,6 @@ func TestSealedTextsOfTheHubReachBothSealedSecretsAsTheyAre(t *testing.T) {
 					t.Errorf("the %s does not hold the line %.60q", kind, line)
 				}
 			}
-		}
-	}
-}
-
-func TestTheTokenAndTheLoginOfThePlainSecretAreEncodedAsTheyAre(t *testing.T) {
-	long := strings.Repeat("AbCd+/Zz09", 150) + "=="
-	for _, auth := range []ComponentAuth{
-		{Login: "AWS", Password: "eyJwYXlsb2FkIjoiK/8rIn0=AbC+/Zz"},
-		{Login: "Aws", Password: "AbCdEf+/=="},
-		{Login: "AWS", Password: long},
-		{Login: "AWS", Password: "Zz"},
-		{Login: "aWs", Password: "X"},
-		{Login: "AWS", Password: "=Zz="},
-	} {
-		rd := shapeDeployment("Registry.Example.com:5000/Charts/Team/Shop-UI", "V1.2.3")
-		hi := GetHelmRepoInfoFromDeployment(rd)
-		data := writtenBytes(t, func(p string) error { return WritePlainSecret(p, rd, auth, goldenAgentNs, hi) })
-		m := map[string]any{}
-		if err := json.Unmarshal([]byte(data), &m); err != nil {
-			t.Fatal(err)
-		}
-		if got := shapeText(t, m, "password"); got != auth.Password {
-			t.Errorf("the token %.40q is %.40q in the plain secret", auth.Password, got)
-		}
-		if got := shapeText(t, m, "username"); got != auth.Login {
-			t.Errorf("the login %q is %q in the plain secret", auth.Login, got)
-		}
-		for key, want := range map[string]string{"name": goldenName, "type": "helm", "url": "Registry.Example.com:5000/Charts/Team", "enableOCI": "true"} {
-			if got := shapeText(t, m, key); got != want {
-				t.Errorf("data.%s of the plain secret is %q, want %q", key, got, want)
-			}
-		}
-		want := "\"password\": \"" + base64.StdEncoding.EncodeToString([]byte(auth.Password)) + "\",\n"
-		if !strings.Contains(data, want) {
-			t.Errorf("the plain secret does not hold the line %.60q", want)
 		}
 	}
 }
@@ -323,13 +279,6 @@ func TestAHostileTextStaysOneStringInEveryFieldOfEveryManifest(t *testing.T) {
 		want("ECR secret", ecr, "password", h+"2", "spec", "encryptedData", "password")
 		want("ECR secret", ecr, "url", h+"/Team/Shop", "spec", "template", "data", "url")
 		want("ECR secret", ecr, "template label", "ecr-"+name, "spec", "template", "metadata", "labels", "reliza.io/name")
-		plain := shapeDecode(t, func(p string) error { return WritePlainSecret(p, rd, auth, agentNs, hi) })
-		check("plain secret", plain, false)
-		for key, w := range map[string]string{"name": name, "username": h, "password": h + "2", "url": h + "/Team"} {
-			if got := shapeText(t, plain, key); got != w {
-				t.Errorf("the text %q: data.%s of the plain secret is %q, want %q", h, key, got, w)
-			}
-		}
 		dir := t.TempDir() + "/"
 		if err := os.WriteFile(dir+InstallValues, []byte("k: ["+h+"]\n"), 0600); err != nil {
 			t.Fatal(err)

@@ -20,6 +20,11 @@ package cli
 // a version or an address is always one argument and is never read as shell
 // text. This is the only file of the module that may import os/exec; the test
 // in noshell_test.go fails the build otherwise.
+//
+// A secret never stands on an argument list: it reaches a program by its
+// standard input (secretInput) or by one variable of that one process
+// (secretEnv), and a stdout that is a secret is declared (secretOutput). The
+// environment of each program is decided by environmentFor.
 
 import (
 	"bytes"
@@ -84,19 +89,34 @@ const kubectlPreferencesOff = "KUBECTL_KUBERC=false"
 var workDir = "/app"
 
 type command struct {
-	program  program
-	args     []string // the complete argument list
-	stdin    []byte   // nil: no input
-	failure  failureLog
-	timeout  time.Duration // 0: the agent's time limit
-	buildErr error         // set by the builder when it refused a value
+	program       program
+	args          []string     // the complete argument list
+	hiddenArgs    map[int]bool // indexes of args that display() shows as flag=[REDACTED]
+	stdin         []byte       // nil: no input
+	secretIn      Secret       // the input, when secretInLabel is set
+	secretInLabel word         // what display() names in place of the secret input
+	secretEnvs    []secretVariable
+	secretOut     bool // stdout is a secret
+	failure       failureLog
+	timeout       time.Duration // 0: the agent's time limit
+	buildErr      error         // set by the builder when it refused a value
+}
+
+// secretVariable is one variable that holds a secret, for one process.
+type secretVariable struct {
+	name  word
+	value Secret
 }
 
 type runResult struct {
 	Stdout, Stderr string
 	ExitCode       int // the program's exit status; -1 when it did not start or was killed
 	TimedOut       bool
+	Secret         Secret // the program's stdout when the command was built with secretOutput(); Stdout is then empty
 }
+
+// notShown stands in the failure line for a stdout that is a secret.
+const notShown = "<not shown>"
 
 // execCommand starts a built command. A variable so tests can record commands
 // instead of starting them.
@@ -127,7 +147,10 @@ var commandTimeout = func() time.Duration {
 
 // run starts the command and waits for it. The error is nil only when the
 // program started and ended with status 0. A failure is logged with the
-// program's output, never with its arguments, unless the command is quiet.
+// program's output after the output rule (shown), never with its arguments,
+// unless the command is quiet. The result's Stderr is already shown(); its
+// Stdout is the program's output unchanged, as callers read it as data, and
+// empty when the command declared its stdout a secret.
 func run(c command) (runResult, error) {
 	if c.buildErr != nil {
 		sugar.Error(c.buildErr.Error())
@@ -139,8 +162,16 @@ func run(c command) (runResult, error) {
 		return runResult{ExitCode: -1}, err
 	}
 	res, err := execCommand(c)
+	stdout := notShown
+	if c.secretOut {
+		res.Secret = NewSecret(res.Stdout)
+		res.Stdout = ""
+	} else if err != nil {
+		stdout = shown(res.Stdout)
+	}
+	res.Stderr = shown(res.Stderr)
 	if err != nil && c.failure != quietFailure {
-		sugar.Error("stdout: ", res.Stdout, "stderr: ", res.Stderr, "error: ", err.Error())
+		sugar.Error("stdout: ", stdout, "stderr: ", res.Stderr, "error: ", shown(err.Error()))
 	}
 	return res, err
 }
@@ -200,8 +231,10 @@ func startProgram(c command) (runResult, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, string(c.program), c.args...)
 	cmd.Dir = workDir
-	cmd.Env = append(os.Environ(), kubectlPreferencesOff)
-	if c.stdin != nil {
+	cmd.Env = c.environment()
+	if c.secretInLabel != "" {
+		cmd.Stdin = secretReader(c.secretIn)
+	} else if c.stdin != nil {
 		cmd.Stdin = bytes.NewReader(c.stdin)
 	}
 	cmd.Stdout = &stdout
@@ -236,14 +269,93 @@ func startProgram(c command) (runResult, error) {
 // display renders a command for a log line: the program, then each argument,
 // one blank apart. An argument that is empty or holds a blank, a quote, a
 // control character or a byte outside ASCII is quoted, so the borders of the
-// arguments can be seen and a value cannot start a second log line.
+// arguments can be seen and a value cannot start a second log line. A hidden
+// argument is its flag and =[REDACTED]; a secret input and each secret
+// variable are named, never shown; and the line goes through the value rule.
 func (c command) display() string {
-	parts := make([]string, 0, len(c.args)+1)
+	parts := make([]string, 0, len(c.args)+2+len(c.secretEnvs))
 	parts = append(parts, string(c.program))
-	for _, a := range c.args {
+	for i, a := range c.args {
+		if c.hiddenArgs[i] {
+			flag, _, _ := strings.Cut(a, "=")
+			parts = append(parts, flag+"="+secretMask)
+			continue
+		}
 		parts = append(parts, displayArg(a))
 	}
-	return strings.Join(parts, " ")
+	if c.secretInLabel != "" {
+		parts = append(parts, "<input not shown: "+string(c.secretInLabel)+">")
+	}
+	for _, v := range c.secretEnvs {
+		parts = append(parts, "<variable "+string(v.name)+" not shown>")
+	}
+	return maskValues(strings.Join(parts, " "))
+}
+
+// environment is the environment of the command's process: what
+// environmentFor gives its program, then its secret variables, then the
+// kubectl preferences switch, last.
+func (c command) environment() []string {
+	env := environmentFor(c.program)
+	for _, v := range c.secretEnvs {
+		env = append(env, secretEnvEntry(v.name, v.value))
+	}
+	return append(env, kubectlPreferencesOff)
+}
+
+// nameMatch says how a rule of the environment matches a variable's name.
+type nameMatch int
+
+const (
+	matchPrefix nameMatch = iota
+	matchWhole
+)
+
+// noProgram is the program of a rule whose variables no program gets.
+const noProgram program = ""
+
+// environmentRule gives the variables it matches to one program only, or to
+// none.
+type environmentRule struct {
+	name    string
+	match   nameMatch
+	givenTo program
+}
+
+// withheldVariables are the families of names that hold the agent's own
+// secrets. Every other variable is given to every program, as before: tools
+// read proxies, certificate paths, HOME and their own settings, which an
+// installation may have set on purpose.
+var withheldVariables = []environmentRule{
+	{name: "REARM_", match: matchPrefix, givenTo: RearmCliApp},
+	{name: "AWS_", match: matchPrefix, givenTo: noProgram},
+	{name: "ENCRYPTION_PASSWORD", match: matchWhole, givenTo: noProgram},
+}
+
+// environmentFor is the agent's environment without the variables
+// withheldVariables keeps from program p.
+func environmentFor(p program) []string {
+	var env []string
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if variableGivenTo(name, p) {
+			env = append(env, entry)
+		}
+	}
+	return env
+}
+
+func variableGivenTo(name string, p program) bool {
+	for _, r := range withheldVariables {
+		matched := name == r.name
+		if r.match == matchPrefix {
+			matched = strings.HasPrefix(name, r.name)
+		}
+		if matched {
+			return r.givenTo != noProgram && r.givenTo == p
+		}
+	}
+	return true
 }
 
 func displayArg(a string) string {
@@ -309,15 +421,20 @@ func takesValuesAfterDash(p program, leading []word) bool {
 // then, if values was called, one "--" and the values in the order given.
 // The first refusal is kept; a refused command never starts.
 type commandBuilder struct {
-	program   program
-	leading   []word
-	args      []string
-	vals      []string
-	hasValues bool
-	stdin     []byte
-	failure   failureLog
-	timeout   time.Duration
-	err       error
+	program       program
+	leading       []word
+	args          []string
+	hiddenArgs    map[int]bool
+	vals          []string
+	hasValues     bool
+	stdin         []byte
+	secretIn      Secret
+	secretInLabel word
+	secretEnvs    []secretVariable
+	secretOut     bool
+	failure       failureLog
+	timeout       time.Duration
+	err           error
 }
 
 // newCommand starts a command of program p; words are its sub-command words.
@@ -379,6 +496,49 @@ func (b *commandBuilder) plain(v ...string) *commandBuilder {
 	return b
 }
 
+// hidden is opt for a value that display() does not show: the argument is
+// flag=value, and a log line shows flag=[REDACTED]. An empty value is refused.
+func (b *commandBuilder) hidden(flag word, value string) *commandBuilder {
+	if value == "" {
+		return b.refuse(fmt.Errorf("command refused: empty value for %s of %s", flag, b.program))
+	}
+	if b.hiddenArgs == nil {
+		b.hiddenArgs = map[int]bool{}
+	}
+	b.hiddenArgs[len(b.args)] = true
+	b.args = append(b.args, string(flag)+"="+value)
+	return b
+}
+
+// secretInput gives the program a secret on its standard input, its bytes
+// and nothing added. label is what a log line shows in its place. An empty
+// secret is refused.
+func (b *commandBuilder) secretInput(s Secret, label word) *commandBuilder {
+	if s.IsEmpty() {
+		return b.refuse(fmt.Errorf("command refused: empty secret for the input %s of %s", label, b.program))
+	}
+	b.secretIn = s
+	b.secretInLabel = label
+	return b
+}
+
+// secretEnv gives this one process a variable that holds a secret. The
+// agent's own environment is not changed. An empty secret is refused.
+func (b *commandBuilder) secretEnv(name word, s Secret) *commandBuilder {
+	if s.IsEmpty() {
+		return b.refuse(fmt.Errorf("command refused: empty secret for the variable %s of %s", name, b.program))
+	}
+	b.secretEnvs = append(b.secretEnvs, secretVariable{name: name, value: s})
+	return b
+}
+
+// secretOutput declares the program's stdout a secret: the result holds it
+// as a Secret, its Stdout is empty, and it is never logged.
+func (b *commandBuilder) secretOutput() *commandBuilder {
+	b.secretOut = true
+	return b
+}
+
 // input gives the program data on its standard input.
 func (b *commandBuilder) input(data []byte) *commandBuilder {
 	if data == nil {
@@ -415,18 +575,34 @@ func (b *commandBuilder) build() command {
 		}
 		b.refuse(fmt.Errorf("command refused: %s %s is not on the list of sub-commands that take values after \"--\"", b.program, first))
 	}
+	if b.stdin != nil && b.secretInLabel != "" {
+		b.refuse(fmt.Errorf("command refused: %s has an input and a secret input", b.program))
+	}
 	args := make([]string, 0, len(b.args)+len(b.vals)+1)
 	args = append(args, b.args...)
 	if b.hasValues {
 		args = append(args, "--")
 		args = append(args, b.vals...)
 	}
+	for _, a := range args {
+		if strings.Contains(a, secretMask) {
+			// The mask as an argument is always a mistake: a secret printed
+			// into a text instead of handed on.
+			b.refuse(fmt.Errorf("command refused: an argument of %s holds the text %s", b.program, secretMask))
+			break
+		}
+	}
 	return command{
-		program:  b.program,
-		args:     args,
-		stdin:    b.stdin,
-		failure:  b.failure,
-		timeout:  b.timeout,
-		buildErr: b.err,
+		program:       b.program,
+		args:          args,
+		hiddenArgs:    b.hiddenArgs,
+		stdin:         b.stdin,
+		secretIn:      b.secretIn,
+		secretInLabel: b.secretInLabel,
+		secretEnvs:    b.secretEnvs,
+		secretOut:     b.secretOut,
+		failure:       b.failure,
+		timeout:       b.timeout,
+		buildErr:      b.err,
 	}
 }

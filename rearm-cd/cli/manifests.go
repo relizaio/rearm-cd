@@ -23,7 +23,6 @@ package cli
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -75,15 +74,6 @@ type sealedSecretTemplate struct {
 
 type templateMeta struct {
 	Labels map[string]string `json:"labels"`
-}
-
-// plainSecretManifest is the plain repository Secret of the ECR path.
-type plainSecretManifest struct {
-	APIVersion string            `json:"apiVersion"`
-	Kind       string            `json:"kind"`
-	Metadata   manifestMeta      `json:"metadata"`
-	Type       string            `json:"type"`
-	Data       map[string]string `json:"data"`
 }
 
 // argoApplicationManifest is the Argo CD Application of a deployment.
@@ -193,33 +183,6 @@ func ecrSecretOf(rd *RearmDeployment, compAuth ComponentAuth, namespace string) 
 	}, nil
 }
 
-func plainSecretOf(rd *RearmDeployment, compAuth ComponentAuth, namespace string, helmInfo HelmRepoInfo) plainSecretManifest {
-	name := rd.Name.String()
-	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
-	return plainSecretManifest{
-		APIVersion: "v1",
-		Kind:       "Secret",
-		Metadata: manifestMeta{
-			Name:      name,
-			Namespace: namespace,
-			Labels: map[string]string{
-				"argocd.argoproj.io/secret-type": "repository",
-				"reliza.io/type":                 "cdresource",
-				"reliza.io/name":                 name,
-			},
-		},
-		Type: "Opaque",
-		Data: map[string]string{
-			"type":      b64("helm"),
-			"url":       b64(repositoryUrl(helmInfo)),
-			"name":      b64(name),
-			"username":  b64(compAuth.Login),
-			"password":  b64(compAuth.Password),
-			"enableOCI": b64(strconv.FormatBool(helmInfo.UseOci)),
-		},
-	}
-}
-
 // argoValuesText is the values text of the Application as the earlier
 // template's literal block gave it: blanks and line breaks trimmed at both
 // ends, every line ending a line feed, and one line feed at the end. An empty
@@ -318,12 +281,6 @@ func WriteEcrSecret(path string, rd *RearmDeployment, compAuth ComponentAuth, na
 		return err
 	}
 	return writeManifest(path, doc)
-}
-
-// WritePlainSecret writes the plain repository Secret of the ECR path, with
-// the login and the registry token read back from the cluster, to path.
-func WritePlainSecret(path string, rd *RearmDeployment, compAuth ComponentAuth, namespace string, helmInfo HelmRepoInfo) error {
-	return writeManifest(path, plainSecretOf(rd, compAuth, namespace, helmInfo))
 }
 
 // writeArgoApplication writes the Application of a deployment to path, with

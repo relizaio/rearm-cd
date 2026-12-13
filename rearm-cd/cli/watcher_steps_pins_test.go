@@ -7,6 +7,8 @@ package cli
 // chart, the version and the key as a real deployment writes them.
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -60,9 +62,7 @@ func TestAnEmptyAddressEndsTheAgentAfterTheSecretStepAndBeforeAnyFile(t *testing
 		if !endsTheAgent(t, "ns-a") {
 			t.Fatalf("an empty address (unset %v) did not end the agent", unset)
 		}
-		if len(r.cmds) != 2 || r.cmds[0].Args[0] != "create" || r.cmds[1].Args[0] != "apply" {
-			t.Fatalf("commands %v: want the Secret's create and apply only", r.lists())
-		}
+		assertCommands(t, r, cmdOf(KubectlApp, "apply", "--filename=-"))
 		if _, err := os.Lstat("workspace/watcher"); !os.IsNotExist(err) {
 			t.Fatalf("something was made under workspace/watcher: %v", err)
 		}
@@ -212,22 +212,20 @@ func TestEveryWatcherStepIsInTheNamespaceOfTheAgentNotOfTheSecrets(t *testing.T)
 	inWatcherWorkspace(t)
 	RearmCdNamespace, SecretsNamespace = "agents-1", "argocd"
 	withClusterNamespaces(t, []string{"ns-a"}, nil)
-	t.Setenv("REARM_APIKEYID", "id-1")
-	t.Setenv("REARM_APIKEY", "key-1")
+	withHubKeyOf(t, "id-1", "key-1")
 	r := record(t, func(c command, _ int) (runResult, error) {
 		if isWatcherDeploymentRead(c) {
 			return watcherDeploymentAnswer("ns-b"), nil
 		}
-		return runResult{Stdout: "kind: Secret\n"}, nil
+		return runResult{}, nil
 	})
 	InstallWatcher(namespaceSet("ns-a"))
 	assertCommands(t, r,
 		cmdOf(KubectlApp, "get", "deployment", "rearm-watcher-deployment", "--namespace=agents-1", "--output=json"),
-		cmdOf(KubectlApp, "create", "secret", "generic", "rearm-watcher", "--namespace=agents-1",
-			"--from-literal=rearm-api-id=id-1", "--from-literal=rearm-api-key=key-1", "--dry-run=client", "--output=yaml"),
 		cmdOf(KubectlApp, "apply", "--filename=-"),
 		cmdOf(HelmApp, "upgrade", "--install", "--namespace=agents-1", "--values=workspace/watcher/values.json",
 			"--version=0.1.25", "--", "rearm-watcher", goldenWatcherChart))
+	assertWatcherSecretInput(t, r.cmds[1].SecretInput, "agents-1", "id-1", "key-1")
 
 	withWatcherSwitch(t, false)
 	r = record(t, nil)
@@ -269,7 +267,7 @@ func TestEveryWatcherStepIsInTheNamespaceOfTheAgentNotOfTheSecrets(t *testing.T)
 }
 
 // The chart, the version and the key as a real deployment writes them reach
-// the install command, the record and the Secret's command as they are; a
+// the install command, the record and the Secret's manifest as they are; a
 // pass with the same version and list that follows starts nothing.
 func TestTheChartTheVersionAndTheKeyOfRealShapesReachTheCommandsAsTheyAre(t *testing.T) {
 	passWith := func(version, chart string, force bool) {
@@ -308,34 +306,40 @@ func TestTheChartTheVersionAndTheKeyOfRealShapesReachTheCommandsAsTheyAre(t *tes
 
 	for _, key := range []string{"AbC+/Zz=", "eyJwYXlsb2FkIjoiK/8rIn0=AbC+/Zz", "Id-ABC_def.123", "k=v", "a b\tc", " k ", "k\n", strings.Repeat("Ab+/", 40) + "==", "\xffk"} {
 		inWatcherWorkspace(t)
-		t.Setenv("REARM_APIKEYID", key)
-		t.Setenv("REARM_APIKEY", key)
-		r := record(t, func(c command, _ int) (runResult, error) { return runResult{Stdout: "kind: Secret\n"}, nil })
+		withHubKeyOf(t, key, key)
+		r := record(t, nil)
 		applyWatcherSecret()
-		assertCommands(t, r,
-			cmdOf(KubectlApp, "create", "secret", "generic", "rearm-watcher", "--namespace=rearm-cd",
-				"--from-literal=rearm-api-id="+key, "--from-literal=rearm-api-key="+key, "--dry-run=client", "--output=yaml"),
-			cmdOf(KubectlApp, "apply", "--filename=-"))
+		assertCommands(t, r, cmdOf(KubectlApp, "apply", "--filename=-"))
+		assertWatcherSecretInput(t, r.cmds[0].SecretInput, "rearm-cd", key, key)
 	}
 }
 
-// Under dry run the Secret step is one line: the two commands, in order,
-// joined by a bar with a blank on each side; nothing starts.
-func TestTheDryRunLineOfTheSecretStepJoinsTheTwoCommandsWithABar(t *testing.T) {
-	inWatcherWorkspace(t)
-	DryRun = true
-	r := record(t, nil)
-	logs := observeLog(t)
-	applyWatcherSecret()
-	assertCommands(t, r)
-	if logs.Len() != 1 || logs.All()[0].Level != zapcore.InfoLevel {
-		t.Fatalf("lines %v", logs.All())
+// withHubKeyOf puts the hub key in the environment and reads it as the start
+// of the agent does.
+func withHubKeyOf(t *testing.T, id, key string) {
+	t.Helper()
+	withHubKey(t)
+	t.Cleanup(clearSecretSetsForTest)
+	t.Setenv("REARM_APIKEYID", id)
+	t.Setenv("REARM_APIKEY", key)
+	readHubKey()
+}
+
+// assertWatcherSecretInput compares the whole manifest given to kubectl for
+// the watcher's Secret.
+func assertWatcherSecretInput(t *testing.T, input, namespace, id, key string) {
+	t.Helper()
+	var got map[string]any
+	if err := json.Unmarshal([]byte(input), &got); err != nil {
+		t.Fatalf("the Secret %q: %v", input, err)
 	}
-	parts := strings.Split(logs.All()[0].Message, " | ")
-	if len(parts) != 2 || parts[1] != "tools/kubectl apply --filename=-" ||
-		!strings.HasPrefix(parts[0], "DRY_RUN: would execute: tools/kubectl create secret generic rearm-watcher --namespace=rearm-cd ") ||
-		!strings.HasSuffix(parts[0], " --dry-run=client --output=yaml") {
-		t.Fatalf("line %q", logs.All()[0].Message)
+	want := map[string]any{"apiVersion": "v1", "kind": "Secret",
+		"metadata": map[string]any{"name": "rearm-watcher", "namespace": namespace},
+		"data": map[string]any{
+			"rearm-api-id":  base64.StdEncoding.EncodeToString([]byte(id)),
+			"rearm-api-key": base64.StdEncoding.EncodeToString([]byte(key))}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the Secret\n got: %v\nwant: %v", got, want)
 	}
 }
 
