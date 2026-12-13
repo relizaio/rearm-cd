@@ -331,6 +331,8 @@ openssl enc -d -aes-256-cbc -a -pbkdf2 -iter 600000 -pass env:BACKUP_PASSWORD \
 mkdir restored && tar -xzf workspace.tar.gz -C restored
 ```
 
+Give the password with `-pass env:<NAME>`, from a variable that holds exactly the configured value: ReARM CD gives it to `openssl` the same way, through the environment of that one process, and never trims it. A line break at the end of the configured value is part of the password, and `-pass file:` or `-pass stdin` would drop it (they read the first line only, and at most 1023 bytes), so the archive would not open. An archive made by a version that still started a shell, with a `$`, a backquote, a backslash or a double quote in the password, opens with what the shell made of the password at that time; the simplest cure is a password without these characters and a new backup. Each backup is staged in a directory of its own (mode 0700) that is removed when the backup ends.
+
 Do this on a machine of your own, not in the ReARM CD pod. The archive holds
 one directory per deployment, named `<namespace>---<product>` in lower case.
 The files `install-values.yaml`, `argo-app.yaml` and `rearm-custom-values.yaml`

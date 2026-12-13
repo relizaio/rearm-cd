@@ -74,15 +74,11 @@ type stagedExemption struct {
 	places   int
 }
 
-// stagedExemptions are what the guard and the marker table excuse in the
-// backup until its own change, which removes every entry with the code it
-// excuses.
-var stagedExemptions = []stagedExemption{
-	{rule: "K3b", file: "cli/backup.go", function: "initBackupConfig", what: "reads ENCRYPTION_PASSWORD", places: 1},
-	{rule: "K3b", file: "cli/backup.go", function: "initBackupConfig", what: "reads AWS_SECRET_ACCESS_KEY", places: 1},
-	{rule: "K5", file: "cli/backup.go", function: "runBackup", what: "a text that begins with pass:", places: 1},
-	{rule: markerTableRule, file: "cli/backup.go", function: "runBackup", what: "a statement that builds a command and has no row", places: 2},
-}
+// stagedExemptions are what the guard and the marker table excuse. It is
+// empty: the backup's own change deleted the four entries with the code they
+// excused, and a later task that wants an exemption has to change this list
+// and TestNoExemptionIsLeft, which a reviewer sees.
+var stagedExemptions = []stagedExemption{}
 
 // applyExemptions drops the findings an entry of the list excuses, and
 // reports each entry of the given rules that matched another number of
@@ -368,6 +364,12 @@ func TestTheCredentialTypesHoldSecrets(t *testing.T) {
 	if !ok || field.Type != reflect.TypeOf(Secret{}) {
 		t.Fatalf("the password has the type %v", field.Type)
 	}
+	for _, name := range []string{"EncryptionPassword", "AwsSecretAccessKey"} {
+		f, ok := reflect.TypeOf(BackupConfig{}).FieldByName(name)
+		if !ok || f.Type != reflect.TypeOf(Secret{}) {
+			t.Fatalf("%s has the type %v", name, f.Type)
+		}
+	}
 	provider := AWSCredentials("MARKER-05", NewSecret("MARKER-06"))
 	var _ aws.CredentialsProvider = provider
 	creds, err := provider.Retrieve(t.Context())
@@ -376,17 +378,16 @@ func TestTheCredentialTypesHoldSecrets(t *testing.T) {
 	}
 }
 
-func TestTheStagedExemptionsExcuseOnlyWhatTheyName(t *testing.T) {
-	want := []stagedExemption{
-		{rule: "K3b", file: "cli/backup.go", function: "initBackupConfig", what: "reads ENCRYPTION_PASSWORD", places: 1},
-		{rule: "K3b", file: "cli/backup.go", function: "initBackupConfig", what: "reads AWS_SECRET_ACCESS_KEY", places: 1},
-		{rule: "K5", file: "cli/backup.go", function: "runBackup", what: "a text that begins with pass:", places: 1},
-		{rule: markerTableRule, file: "cli/backup.go", function: "runBackup", what: "a statement that builds a command and has no row", places: 2},
+// TestNoExemptionIsLeft: the list of staged exemptions is empty.
+func TestNoExemptionIsLeft(t *testing.T) {
+	if len(stagedExemptions) != 0 {
+		t.Fatalf("the list is not empty: %v", stagedExemptions)
 	}
-	if !reflect.DeepEqual(stagedExemptions, want) {
-		t.Fatalf("the list changed: %v", stagedExemptions)
-	}
+}
 
+// The rules hold for the backup, with no exemption: what the staged entries
+// excused is reported where it is planted, in the functions they named.
+func TestTheGuardReportsWhatTheBackupOnceWasExcusedFor(t *testing.T) {
 	backup := string(moduleSources(t)["cli/backup.go"])
 	edit := func(t *testing.T, old, new string) map[string][]byte {
 		t.Helper()
@@ -395,29 +396,33 @@ func TestTheStagedExemptionsExcuseOnlyWhatTheyName(t *testing.T) {
 		}
 		return plantedIn(t, "cli/backup.go", strings.Replace(backup, old, new, 1))
 	}
-	const passText = `plain("pass:" + backupConfig.EncryptionPassword)`
-	const cleanupStart = "func cleanup(files ...string) {"
+	const cleanFunction = "func initBackupConfig() {"
 	cases := []struct {
 		name    string
 		sources map[string][]byte
 		want    []string
 	}{
-		{"pass: in another function", edit(t, cleanupStart, cleanupStart+"\n\t_ = \"pass:x\""), []string{"K5 cli/backup.go"}},
-		{"a second pass: in runBackup", edit(t, passText, passText+`.plain("pass:" + backupConfig.EncryptionPassword)`), []string{"exemption cli/backup.go"}},
-		{"runBackup without pass:", edit(t, passText, `plain(backupConfig.EncryptionPassword)`), []string{"exemption cli/backup.go"}},
+		{"pass: in runBackup", edit(t, "func runBackup() {", "func runBackup() {\n\t_ = \"pass:x\""), []string{"K5 cli/backup.go"}},
 		{"the password read in runBackup", edit(t, "func runBackup() {", "func runBackup() {\n\t_ = os.Getenv(\"ENCRYPTION_PASSWORD\")"), []string{"K3b cli/backup.go"}},
+		{"the password read in initBackupConfig", edit(t, cleanFunction, cleanFunction+"\n\t_ = os.Getenv(\"ENCRYPTION_PASSWORD\")"), []string{"K3b cli/backup.go"}},
+		{"the secret key read in initBackupConfig", edit(t, cleanFunction, cleanFunction+"\n\t_ = os.Getenv(\"AWS_SECRET_ACCESS_KEY\")"), []string{"K3b cli/backup.go"}},
 	}
 	for _, c := range cases {
 		if got := guardRulesAt(secretGuardViolations(t, c.sources, stagedExemptions)); !reflect.DeepEqual(got, c.want) {
 			t.Fatalf("%s\n got: %v\nwant: %v", c.name, got, c.want)
 		}
 	}
-
-	third := edit(t, "func runBackup() {", "func runBackup() {\n\trun(newCommand(TarApp, \"--version\").build())")
-	if got := guardRulesAt(markerTableViolations(t, third, stagedExemptions)); !reflect.DeepEqual(got, []string{"exemption cli/backup.go"}) {
-		t.Fatalf("a third statement in runBackup: %v", got)
+	if got := guardRulesAt(secretGuardViolations(t, moduleSources(t), stagedExemptions)); len(got) != 0 {
+		t.Fatalf("the module has violations: %v", got)
 	}
 
+	third := edit(t, "func runBackup() {", "func runBackup() {\n\trun(newCommand(TarApp, \"--version\").build())")
+	if got := guardRulesAt(markerTableViolations(t, third, stagedExemptions)); !reflect.DeepEqual(got, []string{"marker table cli/backup.go"}) {
+		t.Fatalf("a third statement in runBackup: %v", got)
+	}
+}
+
+func TestTheStagedExemptionsExcuseOnlyWhatTheyName(t *testing.T) {
 	helmEntry := []stagedExemption{{rule: "K3b", file: "cli/helm.go", function: "f", what: "reads REARM_APIKEY", places: 1}}
 	planted := plantedIn(t, "cli/helm.go", `package cli
 import "os"
