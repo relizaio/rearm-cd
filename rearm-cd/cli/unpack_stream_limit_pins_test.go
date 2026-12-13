@@ -85,8 +85,8 @@ func TestTheBoundedStreamPassesUpToItsLimitAndFailsBeyondIt(t *testing.T) {
 	}
 
 	failure := errors.New("the stream below failed")
-	_, err := io.ReadAll(&boundedStream{r: iotest.ErrReader(failure), n: 100})
-	if !errors.Is(err, failure) {
-		t.Errorf("the error of the stream below: %v", err)
+	k, err := (&boundedStream{r: iotest.ErrReader(failure), n: 100}).Read(make([]byte, 4))
+	if k != 0 || !errors.Is(err, failure) {
+		t.Errorf("the error of the stream below: %d bytes, %v", k, err)
 	}
 }
