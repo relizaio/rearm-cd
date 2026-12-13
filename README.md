@@ -326,8 +326,9 @@ it to start again.
 ```bash
 aws s3 cp s3://<bucket>/<archive>.tar.gz.enc .   # or any other S3 client
 # Fill the variable with every byte of the configured ENCRYPTION_PASSWORD, a line break at its end included.
-# Typed, then end the input with Ctrl-D (twice on a line that has text); the value is not shown:
-IFS= read -r -s -d '' BACKUP_PASSWORD; export BACKUP_PASSWORD
+# Typed, then end the input with Ctrl-D (twice on a line that has text; Enter would add a line break to the password); the value is not shown:
+stty -echo; BACKUP_PASSWORD=$(cat; printf x); stty echo
+BACKUP_PASSWORD=${BACKUP_PASSWORD%x}; export BACKUP_PASSWORD
 # Or taken from the Secret that holds ENCRYPTION_PASSWORD (the trailing x keeps a final line break; it is cut off again):
 #   BACKUP_PASSWORD=$(kubectl get secret <secret> -n <namespace> -o jsonpath='{.data.ENCRYPTION_PASSWORD}' | base64 -d; printf x)
 #   BACKUP_PASSWORD=${BACKUP_PASSWORD%x}; export BACKUP_PASSWORD
@@ -336,7 +337,7 @@ openssl enc -d -aes-256-cbc -a -pbkdf2 -iter 600000 -pass env:BACKUP_PASSWORD \
 mkdir restored && tar -xzf workspace.tar.gz -C restored
 ```
 
-Give the password with `-pass env:<NAME>`, from a variable that holds exactly the configured value (the commands above keep every byte; a plain `read -r` or `$(...)` stops at or drops a final line break, and the archive then does not open): ReARM CD gives it to `openssl` the same way, through the environment of that one process, and never trims it. A line break at the end of the configured value is part of the password, and `-pass file:` or `-pass stdin` would drop it (they read the first line only, and at most 1023 bytes), so the archive would not open. An archive made by a version that still started a shell, with a `$`, a backquote, a backslash or a double quote in the password, opens with what the shell made of the password at that time; the simplest cure is a password without these characters and a new backup. Each backup is staged in a directory of its own (mode 0700) that is removed when the backup ends.
+Give the password with `-pass env:<NAME>`, from a variable that holds exactly the configured value (the commands above keep every byte; a plain `read -r` or a bare `$(...)` stops at or drops a final line break, and the archive then does not open; `read -d ''` keeps it but cannot be ended with Ctrl-D at a terminal): ReARM CD gives it to `openssl` the same way, through the environment of that one process, and never trims it. A line break at the end of the configured value is part of the password, and `-pass file:` or `-pass stdin` would drop it (they read the first line only, and at most 1023 bytes), so the archive would not open. An archive made by a version that still started a shell, with a `$`, a backquote, a backslash or a double quote in the password, opens with what the shell made of the password at that time; the simplest cure is a password without these characters and a new backup. Each backup is staged in a directory of its own (mode 0700) that is removed when the backup ends.
 
 Do this on a machine of your own, not in the ReARM CD pod. The archive holds
 one directory per deployment, named `<namespace>---<product>` in lower case.
