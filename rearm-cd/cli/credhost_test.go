@@ -38,6 +38,21 @@ func TestTheHostOfTheEntryAndTheNamedHostAreComparedAsWholeTexts(t *testing.T) {
 		{"registry.example.com/charts/shop", "example.com", false},
 		{"registry.example.com/charts/shop", "registry.example.com.evil.example", false},
 		{"registry.example.com:65535/charts/shop", "registry.example.com:65535", true},
+		// A sub domain of the address host is another host, as its parent is.
+		{"registry.example.com/charts/shop", "evil.registry.example.com", false},
+		// An http address: its default port is neither added nor removed.
+		{"http://registry.example.com/charts/shop", "registry.example.com", true},
+		{"http://registry.example.com/charts/shop", "registry.example.com:80", false},
+		{"http://registry.example.com:80/charts/shop", "registry.example.com:80", true},
+		{"http://registry.example.com:80/charts/shop", "registry.example.com", false},
+		// Ports other than 443 are part of the text too.
+		{"registry.example.com:80/charts/shop", "registry.example.com", false},
+		{"registry.example.com:5000/charts/shop", "registry.example.com", false},
+		{"registry.example.com/charts/shop", "registry.example.com:5000", false},
+		{"registry.example.com:8080/charts/shop", "registry.example.com", false},
+		// A host of one label, such as a registry service inside a cluster.
+		{"localhost:5000/charts/shop", "localhost:5000", true},
+		{"registry/charts/shop", "registry", true},
 	} {
 		addr, err := parseChartAddress(c.address, false)
 		if err != nil {
