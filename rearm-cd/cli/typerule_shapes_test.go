@@ -22,6 +22,7 @@ package cli
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	cdx "github.com/CycloneDX/cyclonedx-go"
@@ -144,7 +145,7 @@ func TestTheAgentsOwnChartWithoutAVersionTakesNoType(t *testing.T) {
 		for _, word := range words {
 			comps = append(comps, trStub(group, word))
 		}
-		t.Run(words[0], func(t *testing.T) { shDecode(t, want, comps...) })
+		t.Run(strings.Join(words, " and "), func(t *testing.T) { shDecode(t, want, comps...) })
 	}
 }
 
