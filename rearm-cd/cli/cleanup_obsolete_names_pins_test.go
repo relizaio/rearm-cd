@@ -30,10 +30,14 @@ import (
 
 // removalsOf are the commands that remove one deployment, in their order.
 func removalsOf(ns, name, release string) []cli.Rec {
-	found := []cli.Rec{cli.CmdOf(cli.HelmApp, "uninstall", "--namespace="+ns, "--", release)}
-	for _, d := range [][2]string{{"sealedsecret", name}, {"sealedsecret", "ecr-" + name}, {"secret", name}} {
-		found = append(found, cli.CmdOf(cli.KubectlApp, "delete", d[0], "--selector=reliza.io/type=cdresource",
-			"--selector=reliza.io/name="+d[1], "--namespace=rearm-cd"))
+	found := []cli.Rec{cli.CmdOf(cli.HelmApp, "uninstall", "--namespace="+ns, "--ignore-not-found", "--", release)}
+	kinds := [][2]string{{"sealedsecret", name}, {"sealedsecret", "ecr-" + name}, {"secret", name}}
+	if len(name) > 59 {
+		// ecr-<name> cannot be a label value: no such object was made.
+		kinds = [][2]string{{"sealedsecret", name}, {"secret", name}}
+	}
+	for _, d := range kinds {
+		found = append(found, cli.CmdOf(cli.KubectlApp, "delete", d[0], "--selector=reliza.io/type=cdresource,reliza.io/name="+d[1], "--namespace=rearm-cd"))
 	}
 	return found
 }

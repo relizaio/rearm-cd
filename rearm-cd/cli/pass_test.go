@@ -195,7 +195,7 @@ func cleanupWorld(t *testing.T) {
 	cli.WriteRecord(t, "ns-a---gone", "ns-a", "gone", "registry.example.com/charts/gone")
 }
 
-var uninstallGone = cli.CmdOf(cli.HelmApp, "uninstall", "--namespace=ns-a", "--", "gone")
+var uninstallGone = cli.CmdOf(cli.HelmApp, "uninstall", "--namespace=ns-a", "--ignore-not-found", "--", "gone")
 
 func TestARefusedEntryIsKeptWhileTheCleanupRuns(t *testing.T) {
 	cleanupWorld(t)
