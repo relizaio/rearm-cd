@@ -326,8 +326,8 @@ it to start again.
 ```bash
 aws s3 cp s3://<bucket>/<archive>.tar.gz.enc .   # or any other S3 client
 # Fill the variable with every byte of the configured ENCRYPTION_PASSWORD, a line break at its end included.
-# Typed, then end the input with Ctrl-D (twice on a line that has text; Enter would add a line break to the password); the value is not shown:
-stty -echo; BACKUP_PASSWORD=$(cat; printf x); stty echo
+# Typed, then end the input with Ctrl-D (twice on a line that has text; Enter would add a line break to the password); the value is not shown, and Ctrl-C breaks off with the echo back on (then start again):
+BACKUP_PASSWORD=$(trap 'stty echo; exit 1' INT; stty -echo; cat; stty echo; printf x)
 BACKUP_PASSWORD=${BACKUP_PASSWORD%x}; export BACKUP_PASSWORD
 # Or taken from the Secret that holds ENCRYPTION_PASSWORD (the trailing x keeps a final line break; it is cut off again):
 #   BACKUP_PASSWORD=$(kubectl get secret <secret> -n <namespace> -o jsonpath='{.data.ENCRYPTION_PASSWORD}' | base64 -d; printf x)

@@ -36,7 +36,7 @@ func TestTheReadmesRestoreCommandKeepsEveryByteOfThePassword(t *testing.T) {
 			t.Errorf("the README fills BACKUP_PASSWORD with a read that drops a final line break: %q", line)
 		}
 	}
-	if !strings.Contains(readme, "BACKUP_PASSWORD=$(cat; printf x)") ||
+	if !strings.Contains(readme, "cat; stty echo; printf x)") ||
 		!strings.Contains(readme, "BACKUP_PASSWORD=${BACKUP_PASSWORD%x}") {
 		t.Error("the README has no way to fill BACKUP_PASSWORD that keeps every byte of the password")
 	}
@@ -54,7 +54,30 @@ func TestTheReadmesTypedRestoreWayCanBeEndedAtATerminal(t *testing.T) {
 			t.Errorf("the README's typed way is a read -d '' that Ctrl-D cannot end at a terminal: %q", line)
 		}
 	}
-	if !strings.Contains(readme, "stty -echo; BACKUP_PASSWORD=$(cat; printf x); stty echo") {
+	if !strings.Contains(readme, "stty -echo; cat; stty echo; printf x)") {
 		t.Error("the README's typed way is not `cat` with the echo off")
+	}
+}
+
+// TestTheReadmesTypedRestoreWayGivesTheEchoBackWhenBrokenOff pins review item F-4 of TPF-364:
+// a line that switches the echo off must restore it when the operator breaks off with Ctrl-C,
+// otherwise the terminal stays blind (the old `stty -echo; ...; stty echo` was dropped by the
+// shell on Ctrl-C before its last command ran).
+func TestTheReadmesTypedRestoreWayGivesTheEchoBackWhenBrokenOff(t *testing.T) {
+	readme := readmeOrSkip(t)
+	found := false
+	for _, line := range strings.Split(readme, "\n") {
+		if !strings.Contains(line, "stty -echo") || strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		found = true
+		trap := strings.Index(line, "trap 'stty echo")
+		off := strings.Index(line, "stty -echo")
+		if trap < 0 || !strings.Contains(line[trap:], "INT") || trap > off {
+			t.Errorf("the README switches the echo off without restoring it on Ctrl-C first: %q", line)
+		}
+	}
+	if !found {
+		t.Error("the README has no typed restore way that switches the echo off")
 	}
 }
