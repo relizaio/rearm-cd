@@ -103,7 +103,7 @@ func TestAnExportWithoutComponentsIsAnExportOfNothing(t *testing.T) {
 	}
 }
 
-func TestARefusedEcrNameIsReportedAndHoldsTheCleanupBack(t *testing.T) {
+func TestARefusedEcrNameIsReportedAndDoesNotHoldTheCleanupBack(t *testing.T) {
 	cleanupWorld(t)
 	group := "ns-a---" + strings.Repeat("p", 53)
 	e := entry(group, chartAddress)
@@ -126,11 +126,12 @@ func TestARefusedEcrNameIsReportedAndHoldsTheCleanupBack(t *testing.T) {
 	if len(events) != 1 || events[0] != want {
 		t.Errorf("events %+v", events)
 	}
-	if got := naming(p.Commands(), "uninstall"); len(got) != 0 {
-		t.Errorf("the cleanup ran: %v", got)
+	// A refusal protects its own directory and holds nothing else back.
+	if !holds(p.Commands(), uninstallGone) {
+		t.Errorf("the cleanup did not run: %v", p.Commands())
 	}
-	if !exists(t, "workspace/ns-a---gone") {
-		t.Error("ns-a---gone was removed")
+	if exists(t, "workspace/ns-a---gone") {
+		t.Error("ns-a---gone was not removed")
 	}
 	if got := naming(p.Commands(), "--filename=workspace/"); len(got) != 0 {
 		t.Errorf("applied: %v", got)
