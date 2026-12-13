@@ -75,7 +75,6 @@ func TestAManifestThatCannotBeWrittenFailsTheDeploymentWithOneEvent(t *testing.T
 		{name: "with credentials", file: "reposecret.yaml", e: creds, phase: "SECRETS",
 			delsecrets: `{"deliverableDownloadSecrets":{"login":"u","password":"p","type":"CREDS"}}`},
 		{name: "the ECR key pair", file: "ecrreposecret.yaml", e: creds, phase: "SECRETS", delsecrets: refusedEcr},
-		{name: "the plain secret of the ECR path", file: "reposecret.yaml", e: creds, phase: "SECRETS", delsecrets: refusedEcr, ecr: true},
 		{name: "the Argo CD application", file: "argo-app.yaml", e: entry(group, chartAddress), phase: "HELM_INSTALL", argo: true},
 	}
 	for _, row := range rows {

@@ -24,14 +24,21 @@ import (
 )
 
 // helperModeEnv selects what the helper process does; unset, the test binary
-// runs the tests.
-const helperModeEnv = "REARM_CD_RUN_HELPER"
+// runs the tests. The helper's variables are outside the families the runner
+// withholds (REARM_, AWS_), so every program the runner starts gets them.
+const helperModeEnv = "CD_RUN_HELPER"
 
 func TestMain(m *testing.M) {
 	if mode := os.Getenv(helperModeEnv); mode != "" {
 		os.Exit(helperMain(mode))
 	}
 	os.Exit(m.Run())
+}
+
+// helperEnvReport is what the helper prints in the mode env.
+type helperEnvReport struct {
+	Env   []string `json:"env"`
+	Stdin string   `json:"stdin"`
 }
 
 type helperReport struct {
@@ -48,7 +55,7 @@ func helperMain(mode string) int {
 		out, _ := json.Marshal(helperReport{
 			Args:          os.Args[1:],
 			Dir:           dir,
-			Marker:        os.Getenv("REARM_CD_RUN_MARKER"),
+			Marker:        os.Getenv("CD_RUN_MARKER"),
 			KubectlKuberc: os.Getenv("KUBECTL_KUBERC"),
 		})
 		os.Stdout.Write(out)
@@ -56,8 +63,20 @@ func helperMain(mode string) int {
 	case "outerr":
 		os.Stdout.WriteString("out")
 		os.Stderr.WriteString("err")
-		code, _ := strconv.Atoi(os.Getenv("REARM_CD_RUN_EXIT"))
+		code, _ := strconv.Atoi(os.Getenv("CD_RUN_EXIT"))
 		return code
+	case "print":
+		// The text of CD_RUN_PRINT on both streams, then the status CD_RUN_EXIT.
+		os.Stdout.WriteString(os.Getenv("CD_RUN_PRINT"))
+		os.Stderr.WriteString(os.Getenv("CD_RUN_PRINT"))
+		code, _ := strconv.Atoi(os.Getenv("CD_RUN_EXIT"))
+		return code
+	case "env":
+		// The names and values of the environment, and what was read from stdin.
+		data, _ := io.ReadAll(os.Stdin)
+		out, _ := json.Marshal(helperEnvReport{Env: os.Environ(), Stdin: string(data)})
+		os.Stdout.Write(out)
+		return 0
 	case "stdin":
 		data, _ := io.ReadAll(os.Stdin)
 		os.Stdout.Write(data)
@@ -116,11 +135,18 @@ func withoutAgentLog(stderr string) string {
 	return strings.Join(kept, "")
 }
 
-// rec is one recorded command.
+// rec is one recorded command: its argument list, its input, its secret
+// input and the label it is shown by, the names of its secret variables, and
+// the environment the runner would give its process.
 type rec struct {
-	Program program
-	Args    []string
-	Stdin   []byte
+	Program     program
+	Args        []string
+	Stdin       []byte
+	SecretInput string
+	InputLabel  word
+	SecretEnvs  []string
+	Env         []string
+	SecretOut   bool
 }
 
 func (r rec) String() string {
@@ -141,7 +167,20 @@ func record(t *testing.T, answer func(c command, n int) (runResult, error)) *rec
 	origExec, origWait := execCommand, waitBeforeRetry
 	execCommand = func(c command) (runResult, error) {
 		n := len(r.cmds)
-		r.cmds = append(r.cmds, rec{Program: c.program, Args: append([]string(nil), c.args...), Stdin: c.stdin})
+		var secretEnvs []string
+		for _, v := range c.secretEnvs {
+			secretEnvs = append(secretEnvs, string(v.name))
+		}
+		r.cmds = append(r.cmds, rec{
+			Program:     c.program,
+			Args:        append([]string(nil), c.args...),
+			Stdin:       c.stdin,
+			SecretInput: c.secretIn.reveal(),
+			InputLabel:  c.secretInLabel,
+			SecretEnvs:  secretEnvs,
+			Env:         c.environment(),
+			SecretOut:   c.secretOut,
+		})
 		if r.answer == nil {
 			return runResult{}, nil
 		}

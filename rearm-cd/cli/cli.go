@@ -21,12 +21,11 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
-	"time"
 
 	cdx "github.com/CycloneDX/cyclonedx-go"
 	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 )
 
 const (
@@ -66,14 +65,9 @@ func parseEnableWatcher(text string) bool {
 }
 
 func init() {
-	config := zap.NewProductionConfig()
-	config.EncoderConfig.EncodeTime = zapcore.TimeEncoderOfLayout(time.RFC3339)
-	if strings.ToLower(os.Getenv("LOG_LEVEL")) == "debug" {
-		config.Level.SetLevel(zap.DebugLevel)
-	}
-	var logger, _ = config.Build()
-	defer logger.Sync()
-	sugar = logger.Sugar()
+	sugar = NewLogger()
+	defer sugar.Sync()
+	readHubKey()
 
 	if len(os.Getenv("MY_NAMESPACE")) > 0 {
 		RearmCdNamespace = os.Getenv("MY_NAMESPACE")
@@ -525,10 +519,11 @@ func GetComponentAuthByDeliverableDigest(delDigest, releaseNamespace string) (Co
 	}
 	var componentAuth map[string]ComponentAuth
 	if unmarshalErr := json.Unmarshal([]byte(authResp), &componentAuth); unmarshalErr != nil {
+		// The answer holds sealed credentials: its length is logged, never its text.
 		sugar.Errorw("Failed to unmarshal delsecrets response",
 			"deliverableDigest", delDigest,
 			"namespace", releaseNamespace,
-			"response", authResp,
+			"responseBytes", len(authResp),
 			"error", unmarshalErr)
 		return ComponentAuth{}, fmt.Errorf("unmarshal delsecrets for %s: %w", delDigest, unmarshalErr)
 	}
@@ -583,11 +578,94 @@ type RearmDeployment struct {
 	IntegrationType IntegrationType
 }
 
+// ComponentAuth is the hub's answer for a deliverable's credentials. Its
+// login and password are sealed texts, not secrets in the plain.
 type ComponentAuth struct {
 	Login    string `json:"login"`
 	Password string `json:"password"`
 	Type     string `json:"type"`
 	Url      string
+}
+
+// RegistryCredentials are the plain credentials of a chart registry, read
+// back from the repository Secret in the cluster. The login is an identifier;
+// the password is a Secret and reaches helm by its standard input only.
+type RegistryCredentials struct {
+	Login    string
+	Password Secret
+	Url      string
+	Type     string
+}
+
+// applySecretManifest applies a manifest held in memory: kubectl reads it from
+// its standard input, and a log line names it by label. It is the one
+// statement that applies a manifest from memory.
+func applySecretManifest(manifest Secret, label word) error {
+	_, err := runMutating(newCommand(KubectlApp, "apply", "--filename=-").secretInput(manifest, label).build())
+	return err
+}
+
+// EcrTokenFunc asks AWS for a registry token with the ECR key pair.
+type EcrTokenFunc func(keyID string, key Secret, registryURL string) Secret
+
+// ResolveEcrCredentials makes the repository Secret of a chart in ECR and
+// reads the credentials back: the sealed ecr-<name> Secret is applied from its
+// file and read back, AWS is asked for a token with that key pair, and the
+// plain repository Secret is given to kubectl by its standard input. The
+// steps and their order are as before; nothing holding the token is written to
+// the volume.
+func ResolveEcrCredentials(rd *RearmDeployment, sealed ComponentAuth, helmInfo HelmRepoInfo, token EcrTokenFunc) (RegistryCredentials, error) {
+	ecrName, err := rd.Name.EcrSecretName()
+	if err != nil {
+		return RegistryCredentials{}, err
+	}
+	groupPath := rd.Name.Dir()
+	ecrSecretPath := groupPath + EcrSecretManifest
+	if err := WriteEcrSecret(ecrSecretPath, rd, sealed, SecretsNamespace); err != nil {
+		return RegistryCredentials{}, err
+	}
+	KubectlApply(ecrSecretPath)
+	WaitUntilSecretCreated(ecrName, SecretsNamespace)
+	ecrAuth := ResolveHelmAuthSecret(ecrName)
+	// The key id is made by AWS: it is masked by value for this pass.
+	maskInLogs(ecrAuth.Login)
+	ecrToken := token(ecrAuth.Login, ecrAuth.Password, ecrAuth.Url)
+
+	// An earlier version wrote the token into this file: removed on every
+	// pass, under dry run too.
+	if err := os.Remove(groupPath + RepositorySecretManifest); err != nil && !os.IsNotExist(err) {
+		sugar.Error("Failed to remove the old repository Secret file: ", err)
+	}
+	url := helmInfo.RepoUri
+	if helmInfo.UseOci {
+		url = helmInfo.RepoHost
+	}
+	name := rd.Name.String()
+	manifest, err := plainSecretManifest(
+		secretMeta{
+			Name:      name,
+			Namespace: SecretsNamespace,
+			Type:      "Opaque",
+			Labels: map[string]string{
+				"argocd.argoproj.io/secret-type": "repository",
+				"reliza.io/type":                 "cdresource",
+				"reliza.io/name":                 name,
+			},
+		},
+		map[string]string{
+			"type":      "helm",
+			"url":       url,
+			"name":      name,
+			"username":  "AWS",
+			"enableOCI": strconv.FormatBool(helmInfo.UseOci),
+		},
+		map[string]Secret{"password": ecrToken})
+	if err != nil {
+		return RegistryCredentials{}, err
+	}
+	applySecretManifest(manifest, "repository Secret")
+	WaitUntilSecretCreated(name, SecretsNamespace)
+	return ResolveHelmAuthSecret(name), nil
 }
 
 type appConfig struct {

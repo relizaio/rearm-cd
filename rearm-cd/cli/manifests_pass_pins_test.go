@@ -53,15 +53,6 @@ var failedWriteRows = []struct {
 		"rearm devops exportinst",
 		"rearm devops delsecrets --deldigest=sha256:abc123 --namespace=rearm-cd --instanceuri=ns-a",
 	}},
-	{name: "the plain secret of the ECR path", file: "reposecret.yaml", phase: "SECRETS", credentials: true, delsecrets: refusedEcr, ecr: true, commands: []string{
-		"rearm devops exportinst",
-		"rearm devops delsecrets --deldigest=sha256:abc123 --namespace=rearm-cd --instanceuri=ns-a",
-		"kubectl apply --filename=workspace/ns-a---shop/ecrreposecret.yaml",
-		"kubectl get secret --namespace=rearm-cd -- ecr-ns-a---shop",
-		"kubectl get secret --output=jsonpath={.data.username} --namespace=rearm-cd -- ecr-ns-a---shop",
-		"kubectl get secret --output=jsonpath={.data.password} --namespace=rearm-cd -- ecr-ns-a---shop",
-		"kubectl get secret --output=jsonpath={.data.url} --namespace=rearm-cd -- ecr-ns-a---shop",
-	}},
 	{name: "the Argo CD application", file: "argo-app.yaml", phase: "HELM_INSTALL", argo: true, commands: []string{
 		"rearm devops exportinst",
 		"kubectl apply --filename=workspace/ns-a---shop/reposecret.yaml",
@@ -78,7 +69,6 @@ var failedWriteRows = []struct {
 var watcherCommands = []string{
 	"kubectl get namespaces --output=jsonpath={.items[*].metadata.name}",
 	"kubectl get deployment rearm-watcher-deployment --namespace=rearm-cd --output=json",
-	"kubectl create secret generic rearm-watcher --namespace=rearm-cd --from-literal=rearm-api-id= --from-literal=rearm-api-key= --dry-run=client --output=yaml",
 	"kubectl apply --filename=-",
 	"helm upgrade --install --namespace=rearm-cd --values=workspace/watcher/values.json --version=0.1.25 -- rearm-watcher oci://registry.relizahub.com/library/rearm-watcher",
 	"rearm devops instevent --eventsfile=EVENTS",
@@ -289,9 +279,6 @@ func TestEveryManifestIsOnDiskWhenItIsApplied(t *testing.T) {
 		}{
 			{"ecrreposecret.yaml", "SealedSecret", "ecr-" + group, map[string]any{"spec.encryptedData.username": "AWS", "spec.encryptedData.password": "x",
 				"metadata.namespace": "rearm-cd", "spec.template.data.url": chartAddress}},
-			{"reposecret.yaml", "Secret", group, map[string]any{"data.username": "QVdT", "data.password": "dG9rLWVu", "type": "Opaque",
-				"metadata.namespace": "rearm-cd", "data.url": "cmVnaXN0cnkuZXhhbXBsZS5jb20vY2hhcnRz", "data.enableOCI": "dHJ1ZQ==",
-				"data.name": "bnMtYS0tLXNob3A=", "data.type": "aGVsbQ=="}},
 		}},
 		{name: "the Argo CD application", e: entry(group, chartAddress), argo: true, want: []struct {
 			file, kind, name string

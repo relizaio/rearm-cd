@@ -213,35 +213,6 @@ func TestWithoutCredentialsTheSealedFieldsArePresentAndNull(t *testing.T) {
 	}
 }
 
-// T-3762: the plain Secret of the ECR path.
-func TestThePlainSecretHoldsTheBase64OfEachField(t *testing.T) {
-	withAgentState(t)
-	path := t.TempDir() + "/" + RepositorySecretManifest
-	rd := goldenDeployment()
-	auth := ComponentAuth{Login: "AWS", Password: "tok", Type: "ECR"}
-	if err := WritePlainSecret(path, rd, auth, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd)); err != nil {
-		t.Fatal(err)
-	}
-	assertManifest(t, path, `{
-  "apiVersion": "v1",
-  "kind": "Secret",
-  "metadata": {
-    "name": "ns-a---shop",
-    "namespace": "rearm-cd",
-    "labels": {"argocd.argoproj.io/secret-type": "repository", "reliza.io/type": "cdresource", "reliza.io/name": "ns-a---shop"}
-  },
-  "type": "Opaque",
-  "data": {
-    "type": "aGVsbQ==",
-    "name": "bnMtYS0tLXNob3A=",
-    "url": "cmVnaXN0cnkuZXhhbXBsZS5jb20vY2hhcnRz",
-    "username": "QVdT",
-    "password": "dG9r",
-    "enableOCI": "dHJ1ZQ=="
-  }
-}`)
-}
-
 // T-3763: the SealedSecret of the ECR key pair.
 func TestTheEcrSealedSecretIsNamedEcrAndHoldsTheWholeAddress(t *testing.T) {
 	withAgentState(t)
@@ -397,21 +368,6 @@ func TestEveryShapeStaysOneStringInItsField(t *testing.T) {
 			check("the ECR secret", m, s, keys...)
 		}
 
-		if err := WritePlainSecret(path, rd, auth, s, oci); err != nil {
-			t.Fatal(err)
-		}
-		m = manifestFile(t, path)
-		for _, keys := range [][]string{{"metadata", "name"}, {"metadata", "namespace"}, {"metadata", "labels", "reliza.io/name"}} {
-			check("the plain secret", m, s, keys...)
-		}
-		// The data of a Secret are base64 texts; they decode to the shape.
-		for _, k := range []string{"name", "url", "username", "password"} {
-			text, _ := field(m, "data", k).(string)
-			if got := decodeBase64Text(text); got != s {
-				t.Errorf("the plain secret with %q: data.%s decodes to %q", s, k, got)
-			}
-		}
-
 		writeValues(t, dir, s)
 		if err := writeArgoApplication(path, rd, s, dir); err != nil {
 			t.Fatal(err)
@@ -486,9 +442,6 @@ func TestAManifestThatCannotBeWrittenIsAnErrorAndNoPanic(t *testing.T) {
 	writers := map[string]func(dir string) error{
 		RepositorySecretManifest: func(dir string) error {
 			return WriteRepositorySecret(dir+RepositorySecretManifest, rd, sealedAuth, goldenAgentNs, helmInfo)
-		},
-		"the plain " + RepositorySecretManifest: func(dir string) error {
-			return WritePlainSecret(dir+RepositorySecretManifest, rd, ComponentAuth{Login: "AWS", Password: "tok"}, goldenAgentNs, helmInfo)
 		},
 		EcrSecretManifest: func(dir string) error {
 			return WriteEcrSecret(dir+EcrSecretManifest, rd, sealedAuth, goldenAgentNs)

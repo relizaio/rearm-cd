@@ -1,0 +1,81 @@
+package cli
+
+// Mutation pins of TPF-363, round 6: the statements of the ECR path that the
+// merge with the manifests encoder rewrote.
+
+import (
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// The sealed ecr-<name> Secret is written by the encoder, which gives an error
+// and no panic. The path ends there: the error comes back as it is, with no
+// credentials, nothing is applied or read from the cluster and AWS is not asked.
+func TestAnEcrSealedSecretThatCannotBeWrittenEndsThePathWithItsError(t *testing.T) {
+	withAgentState(t)
+	t.Chdir(t.TempDir())
+	t.Cleanup(clearSecretSetsForTest)
+	clearSecretSetsForTest()
+	rd := ecrDeployment()
+	blocked := goldenDir + "ecrreposecret.yaml"
+	if err := os.MkdirAll(blocked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := record(t, nil)
+	var calls []tokenCall
+	var creds RegistryCredentials
+	var err error
+	func() {
+		defer func() {
+			if p := recover(); p != nil {
+				t.Fatalf("the path panicked: %v", p)
+			}
+		}()
+		creds, err = ResolveEcrCredentials(rd, ComponentAuth{Login: "sealed-login", Password: "sealed-password", Type: "ECR"},
+			GetHelmRepoInfoFromDeployment(rd), markerToken(&calls))
+	}()
+	want := "write the manifest " + blocked + ": open " + blocked + ": is a directory"
+	if err == nil || err.Error() != want {
+		t.Fatalf("the error of the path is %v, want %s", err, want)
+	}
+	if !reflect.DeepEqual(creds, RegistryCredentials{}) {
+		t.Fatalf("a failed path gave credentials: %q %q %q", creds.Login, creds.Url, creds.Type)
+	}
+	if len(r.cmds) != 0 || len(calls) != 0 {
+		t.Fatalf("after the failed write: %d commands, %d token calls", len(r.cmds), len(calls))
+	}
+}
+
+// With DRY_RUN the two applies of the path are logged and not run, in their
+// order: the sealed Secret by its file, the repository Secret by its label, its
+// content not shown.
+func TestTheDryRunOfTheEcrPathLogsBothApplies(t *testing.T) {
+	withAgentState(t)
+	t.Chdir(t.TempDir())
+	t.Cleanup(clearSecretSetsForTest)
+	clearSecretSetsForTest()
+	DryRun = true
+	rd := ecrDeployment()
+	record(t, ecrAnswers("ecr-"+goldenName))
+	logs := observeLog(t)
+	var calls []tokenCall
+	if _, err := ResolveEcrCredentials(rd, ComponentAuth{Login: "sealed-login", Password: "sealed-password", Type: "ECR"},
+		GetHelmRepoInfoFromDeployment(rd), markerToken(&calls)); err != nil {
+		t.Fatal(err)
+	}
+	var dry []string
+	for _, e := range logs.All() {
+		if strings.HasPrefix(e.Message, "DRY_RUN: ") {
+			dry = append(dry, e.Message)
+		}
+	}
+	want := []string{
+		"DRY_RUN: would execute: " + string(KubectlApp) + " apply --filename=" + goldenDir + "ecrreposecret.yaml",
+		"DRY_RUN: would execute: " + string(KubectlApp) + " apply --filename=- <input not shown: repository Secret>",
+	}
+	if !reflect.DeepEqual(dry, want) {
+		t.Fatalf("the dry run lines\n got: %q\nwant: %q", dry, want)
+	}
+}

@@ -88,9 +88,8 @@ func TestAValuesFileThatCannotBeReplacedLeavesNothingAndIsTriedAgain(t *testing.
 			steps = append(steps, c)
 		}
 	}
-	if len(steps) != 2 || steps[0].Program != KubectlApp || steps[0].Args[0] != "create" ||
-		steps[1].Program != KubectlApp || steps[1].Args[0] != "apply" {
-		t.Fatalf("commands %v: want the Secret's create and apply, and no Helm", steps)
+	if want := []rec{cmdOf(KubectlApp, "apply", "--filename=-")}; !reflect.DeepEqual(steps, want) {
+		t.Fatalf("commands %v: want the apply of the Secret, and no Helm", steps)
 	}
 	if exists(watcherRecordPath) {
 		t.Fatal("a record was written for a pass that did not start Helm")

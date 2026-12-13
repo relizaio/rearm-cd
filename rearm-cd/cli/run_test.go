@@ -41,7 +41,7 @@ func TestRunHandsEveryArgumentToTheProgramUntouched(t *testing.T) {
 
 func TestRunKeepsStdoutStderrAndExitStatusApart(t *testing.T) {
 	p, _ := helperProgram(t, "outerr")
-	t.Setenv("REARM_CD_RUN_EXIT", "3")
+	t.Setenv("CD_RUN_EXIT", "3")
 	res, err := run(command{program: p, failure: quietFailure})
 	if err == nil {
 		t.Fatal("status 3 must be an error")
@@ -49,7 +49,7 @@ func TestRunKeepsStdoutStderrAndExitStatusApart(t *testing.T) {
 	if res.Stdout != "out" || withoutAgentLog(res.Stderr) != "err" || res.ExitCode != 3 || res.TimedOut {
 		t.Fatalf("unexpected result %+v", res)
 	}
-	t.Setenv("REARM_CD_RUN_EXIT", "0")
+	t.Setenv("CD_RUN_EXIT", "0")
 	res, err = run(command{program: p})
 	if err != nil || res.ExitCode != 0 {
 		t.Fatalf("status 0: err %v, result %+v", err, res)
@@ -112,7 +112,7 @@ func TestRunKillsTheProgramsChildrenAtTheTimeLimit(t *testing.T) {
 
 func TestRunGivesTheAgentsEnvironmentAndWorkingDirectoryWithKubectlPreferencesOff(t *testing.T) {
 	p, dir := helperProgram(t, "args")
-	t.Setenv("REARM_CD_RUN_MARKER", "env-marker")
+	t.Setenv("CD_RUN_MARKER", "env-marker")
 	check := func() {
 		t.Helper()
 		res, err := run(newCommand(p).build())
