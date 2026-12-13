@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"encoding/json"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -94,17 +96,30 @@ func withWatcherConfig(t *testing.T, image, version, chart string) {
 	t.Cleanup(func() { watcherImage, watcherHelmVersion, watcherHelmChart = origImage, origVersion, origChart })
 }
 
-func watcherUpgradeOf(list, uri, image, version, chart string, force bool) rec {
+// watcherUpgradeOf is the watcher's install: the settings are in the values
+// file, and no argument begins with --set.
+func watcherUpgradeOf(version, chart string, force bool) rec {
 	args := []string{"upgrade", "--install"}
 	if force {
 		args = append(args, "--server-side=true", "--force-conflicts")
 	}
-	args = append(args, "--namespace="+goldenAgentNs, "--set=namespace="+list, "--set=rearmUri="+uri)
-	if image != "" {
-		args = append(args, "--set=image.repository="+image)
-	}
-	args = append(args, "--version="+version, "--", "rearm-watcher", chart)
+	args = append(args, "--namespace="+goldenAgentNs, "--values=workspace/watcher/values.json",
+		"--version="+version, "--", "rearm-watcher", chart)
 	return cmdOf(HelmApp, args...)
+}
+
+// readWatcherValues decodes the values file the agent wrote.
+func readWatcherValues(t *testing.T) map[string]interface{} {
+	t.Helper()
+	data, err := os.ReadFile("workspace/watcher/values.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v map[string]interface{}
+	if err := json.Unmarshal(data, &v); err != nil {
+		t.Fatalf("the values file is no JSON: %v", err)
+	}
+	return v
 }
 
 func helmOnly(r *recorder) []rec {
@@ -117,8 +132,12 @@ func helmOnly(r *recorder) []rec {
 	return out
 }
 
+// T-3649 (adapted): the watcher's settings reach Helm in the values file;
+// the command carries the file, the version and, after the dash, the release
+// and the chart, each in one argument.
 func TestWatcherUpgradeCarriesEachSettingInOneArgument(t *testing.T) {
 	withAgentState(t)
+	t.Chdir(t.TempDir())
 	uri := "https://hub.example.com"
 	chart := "oci://registry.example.com/library/rearm-watcher"
 	t.Setenv("REARM_URI", uri)
@@ -136,26 +155,46 @@ func TestWatcherUpgradeCarriesEachSettingInOneArgument(t *testing.T) {
 		if got := helmOnly(r); !reflect.DeepEqual(got, want) {
 			t.Fatalf("\n got: %v\nwant: %v", got, want)
 		}
+		for _, c := range helmOnly(r) {
+			for _, a := range c.Args {
+				if strings.HasPrefix(a, "--set") {
+					t.Fatalf("an argument begins with --set: %q", c.Args)
+				}
+			}
+		}
 	}
-	installWatcherRoutine(`a\,b`)
-	check(t, watcherUpgradeOf(`a\,b`, uri, "", "0.1.25", chart, false))
+	values := func(t *testing.T, list, uri, image string) {
+		t.Helper()
+		want := map[string]interface{}{"namespace": list, "rearmUri": uri}
+		if image != "" {
+			want["image"] = map[string]interface{}{"repository": image}
+		}
+		if got := readWatcherValues(t); !reflect.DeepEqual(got, want) {
+			t.Fatalf("values file %v, want %v", got, want)
+		}
+	}
+	installWatcherRoutine("ns-a,ns-b")
+	check(t, watcherUpgradeOf("0.1.25", chart, false))
+	values(t, "ns-a,ns-b", uri, "")
 
 	r.reset()
 	installWatcherRoutine("")
-	check(t, watcherUpgradeOf("", uri, "", "0.1.25", chart, false))
+	check(t, watcherUpgradeOf("0.1.25", chart, false))
+	values(t, "", uri, "")
 
 	r.reset()
 	watcherImage = "registry.example.com/watcher"
 	ForceConflicts = true
 	installWatcherRoutine("a")
-	check(t, watcherUpgradeOf("a", uri, "registry.example.com/watcher", "0.1.25", chart, true))
+	check(t, watcherUpgradeOf("0.1.25", chart, true))
+	values(t, "a", uri, "registry.example.com/watcher")
 	ForceConflicts = false
 	watcherImage = ""
 
 	r.reset()
 	failures = 2
 	installWatcherRoutine("a")
-	w := watcherUpgradeOf("a", uri, "", "0.1.25", chart, false)
+	w := watcherUpgradeOf("0.1.25", chart, false)
 	check(t, w, w, w)
 
 	forShapes(t, func(t *testing.T, s string) {
@@ -163,7 +202,8 @@ func TestWatcherUpgradeCarriesEachSettingInOneArgument(t *testing.T) {
 		t.Setenv("REARM_URI", s)
 		withWatcherConfig(t, s, s, s)
 		installWatcherRoutine("a")
-		check(t, watcherUpgradeOf("a", s, s, s, s, false))
+		check(t, watcherUpgradeOf(s, s, false))
+		values(t, "a", s, s)
 	})
 }
 

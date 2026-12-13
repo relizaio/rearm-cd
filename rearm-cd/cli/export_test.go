@@ -48,8 +48,9 @@ func ObserveLog(t *testing.T) *observer.ObservedLogs { return observeLog(t) }
 
 // PassRecorder records the commands of a pass and the events it reports.
 type PassRecorder struct {
-	r      *recorder
-	events []DeployFailure
+	r       *recorder
+	events  []DeployFailure
+	watched []string
 }
 
 // RecordPass replaces the runner for one test. answer gives a command's
@@ -69,6 +70,9 @@ func RecordPass(t *testing.T, answer func(program string, args []string) (string
 				p.events = append(p.events, events...)
 			}
 		}
+		if c.program == HelmApp && len(c.args) > 2 && c.args[0] == "upgrade" && c.args[len(c.args)-2] == watcherReleaseName {
+			p.watched = append(p.watched, watcherValuesNamespace(t))
+		}
 		out, failed := answer(string(c.program), c.args)
 		if failed {
 			return failWith(out, "")
@@ -76,6 +80,25 @@ func RecordPass(t *testing.T, answer func(program string, args []string) (string
 		return runResult{Stdout: out}, nil
 	})
 	return p
+}
+
+// WatcherLists are the namespace lists of the watcher's installs, read from
+// the values file as each install found it.
+func (p *PassRecorder) WatcherLists() []string { return p.watched }
+
+// watcherValuesNamespace is the namespace list of the watcher's values file.
+func watcherValuesNamespace(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(watcherValuesFile)
+	if err != nil {
+		t.Errorf("the watcher's install found no values file: %v", err)
+		return ""
+	}
+	var v watcherValues
+	if err := json.Unmarshal(data, &v); err != nil {
+		t.Errorf("the watcher's values file is no JSON: %v", err)
+	}
+	return v.Namespace
 }
 
 // Events are the events the recorded passes reported to ReARM.
