@@ -344,6 +344,52 @@ func ReportTypeNotApplied(entries []RefusedEntry) {
 	}
 }
 
+// maxCleanupHeldEvents bounds the events of one held-back pass, so the failures
+// of the pass are not pushed out of the buffer.
+const maxCleanupHeldEvents = 50
+
+// cleanupHeldMessage is the fixed sentence of a removal that waits. It holds
+// no colon and no equals sign, which the CLI would mask, and no value.
+const cleanupHeldMessage = "held back by rearm-cd, the removal of this deployment waits." +
+	" Another deployment of this cluster failed in this pass, and rearm-cd removes nothing in a pass with a failure." +
+	" The removal runs in the first pass without a failed deployment, once the failing one is repaired on ReARM," +
+	" given the type NONE or taken off the plan."
+
+// EscapedName is a deployment name as the logs and the reports write it.
+func EscapedName(name DeploymentName) string {
+	return cutEscaped(escapeText(name.String()), maxReportNameBytes)
+}
+
+// RecordCleanupHeld buffers the report of a directory whose removal waits for
+// a pass without a failure. The name is the agent's own checked directory
+// name; the phase and the class are words ReARM already knows.
+func RecordCleanupHeld(name DeploymentName) {
+	f := DeployFailure{
+		DeploymentName: EscapedName(name),
+		Namespace:      asWrittenText(name.Namespace().String(), maxReportNameBytes),
+		Phase:          PhaseHelmUninstall,
+		FailureClass:   ClassUnknown,
+		Message:        firstLine(cleanupHeldMessage),
+	}
+	failureMu.Lock()
+	defer failureMu.Unlock()
+	bufferedFails = append(bufferedFails, f)
+	if len(bufferedFails) > maxBufferedFailures {
+		bufferedFails = bufferedFails[len(bufferedFails)-maxBufferedFailures:]
+	}
+}
+
+// ReportCleanupHeld buffers one event for each waiting directory, in the order
+// given (the caller passes them in the order of their names), at most
+// maxCleanupHeldEvents. It returns how many it buffered.
+func ReportCleanupHeld(names []DeploymentName) int {
+	n := min(len(names), maxCleanupHeldEvents)
+	for _, name := range names[:n] {
+		RecordCleanupHeld(name)
+	}
+	return n
+}
+
 // maxUnknownDirectoryNames is how many unknown directories the summary names.
 const maxUnknownDirectoryNames = 10
 
