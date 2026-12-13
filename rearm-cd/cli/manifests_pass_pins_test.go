@@ -70,7 +70,7 @@ var watcherCommands = []string{
 	"kubectl get namespaces --output=jsonpath={.items[*].metadata.name}",
 	"kubectl get deployment rearm-watcher-deployment --namespace=rearm-cd --output=json",
 	"kubectl apply --filename=-",
-	"helm upgrade --install --namespace=rearm-cd --set=namespace=ns-a --set=rearmUri=https://rearm.example.com --version=0.1.25 -- rearm-watcher oci://registry.relizahub.com/library/rearm-watcher",
+	"helm upgrade --install --namespace=rearm-cd --values=workspace/watcher/values.json --version=0.1.25 -- rearm-watcher oci://registry.relizahub.com/library/rearm-watcher",
 	"rearm devops instevent --eventsfile=EVENTS",
 }
 

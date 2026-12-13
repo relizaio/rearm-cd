@@ -231,6 +231,8 @@ var markerRows = []markerRow{
 		installWatcherRoutine("a")
 	}},
 	{"cli/watcher.go", "listClusterNamespaces", 1, func(t *testing.T, _ *markerRun) { listClusterNamespaces() }},
+	{"cli/watcher.go", "uninstallRecordedWatcher", 1, func(t *testing.T, _ *markerRun) { uninstallRecordedWatcher() }},
+	{"cli/watcher.go", "watcherDeploymentPresent", 1, func(t *testing.T, _ *markerRun) { watcherDeploymentPresent() }},
 	{"cli/helm.go", "readSecretField", 1, func(t *testing.T, _ *markerRun) { ResolveHelmAuthSecret(goldenName) }},
 	{"cli/helm.go", "readSecretPassword", 1, func(t *testing.T, _ *markerRun) { ResolveHelmAuthSecret(goldenName) }},
 	{"cli/helm.go", "KubectlApply", 1, func(t *testing.T, _ *markerRun) { KubectlApply(goldenDir + "reposecret.yaml") }},

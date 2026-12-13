@@ -139,6 +139,7 @@ func TestClassicRepositoryTakesThePasswordByItsInputOrStartsNothing(t *testing.T
 
 func TestWatcherSecretIsAppliedFromTheInputAndNamedInADryRun(t *testing.T) {
 	withAgentState(t)
+	t.Chdir(t.TempDir())
 	withHubKey(t)
 	t.Setenv("REARM_URI", "https://hub.example.com")
 	withWatcherConfig(t, "", "0.1.25", "oci://registry.example.com/library/rearm-watcher")
