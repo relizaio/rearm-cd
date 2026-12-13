@@ -90,8 +90,13 @@ func TestASkippedEntryIsNotChecked(t *testing.T) {
 	none.Group, none.Integration, none.Address = "ns-a---none", "NONE", "registry.example.com/charts/"
 	target.Group, target.Integration, target.Version = "ns-a---target", "TARGET", ""
 	d, err := DecodeExport(exportJSON(none, target))
-	if err != nil || len(d.Deployments) != 0 || len(d.Refused) != 0 || d.Skipped != 2 || d.Entries != 2 {
+	if err != nil || len(d.Deployments) != 0 || d.Skipped != 1 || d.Entries != 2 {
 		t.Fatalf("%+v %v", d, err)
+	}
+	// TARGET is no vote, so an entry of that type without a chart version is
+	// no longer skipped: it is refused by VERSION like any other entry.
+	if len(d.Refused) != 1 || d.Refused[0].Key != "ns-a---target" || !reflect.DeepEqual(d.Refused[0].Rules, []Rule{RuleVersion}) {
+		t.Fatalf("refused %+v", d.Refused)
 	}
 	if !reflect.DeepEqual(namesOf(d.Seen), []string{"ns-a---none", "ns-a---target"}) {
 		t.Fatalf("seen %q", namesOf(d.Seen))

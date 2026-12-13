@@ -189,14 +189,16 @@ func TestASkippedEntryIsCountedAndSeenOnlyWhenItsNameIsADirectory(t *testing.T) 
 	if !reflect.DeepEqual(namesOf(d.Seen), []string{"ns-a---named-one"}) {
 		t.Errorf("seen %q", namesOf(d.Seen))
 	}
-	if d.Deployments[0].Name.String() != "ns-a---target" || d.Deployments[0].IntegrationType != "TARGET" ||
-		d.Deployments[1].Name.String() != "ns-a---other" || d.Deployments[1].IntegrationType != "WEIRD" {
+	// A word that is no vote gives a managed deployment.
+	if d.Deployments[0].Name.String() != "ns-a---target" || d.Deployments[0].IntegrationType != TypeManaged ||
+		d.Deployments[1].Name.String() != "ns-a---other" || d.Deployments[1].IntegrationType != TypeManaged {
 		t.Errorf("deployments %+v", d.Deployments)
 	}
 	noVersion := goldenEntry()
 	noVersion.Group, noVersion.Integration, noVersion.Version = "ns-a---none-version", "TARGET", ""
 	d, err = DecodeExport(exportJSON(noVersion))
-	if err != nil || d.Skipped != 1 || len(d.Deployments) != 0 || !reflect.DeepEqual(namesOf(d.Seen), []string{"ns-a---none-version"}) {
+	if err != nil || d.Skipped != 0 || len(d.Deployments) != 0 || len(d.Refused) != 1 || !reflect.DeepEqual(d.Refused[0].Rules, []Rule{RuleVersion}) ||
+		!reflect.DeepEqual(namesOf(d.Seen), []string{"ns-a---none-version"}) {
 		t.Errorf("a TARGET without a version: %+v %v", d, err)
 	}
 }
@@ -227,7 +229,7 @@ func TestSettingsAreFoundByTheDerivedGroupAndTheFirstHashIsUsed(t *testing.T) {
 		t.Fatalf("%+v %v", d, err)
 	}
 	rd := d.Deployments[0]
-	if rd.Name.String() != "ns-a---shop" || rd.IntegrationType != "TARGET" || rd.ConfigFile.String() != "values-x.yaml" ||
+	if rd.Name.String() != "ns-a---shop" || rd.IntegrationType != TypeManaged || rd.ConfigFile.String() != "values-x.yaml" ||
 		rd.AppVersion.String() != "9.9.9" || rd.ArtHash.String() != "sha512:AB12" || rd.ArtHash.exportSpelling() != "SHA-512" {
 		t.Errorf("%+v", rd)
 	}
