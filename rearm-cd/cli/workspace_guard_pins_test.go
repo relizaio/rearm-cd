@@ -93,6 +93,9 @@ func strictFileCalls(sources map[string][]byte) ([]violation, error) {
 					continue
 				}
 			}
+			if v := variableName(decl); v != "" && elsewhereVariables[name+":"+v] {
+				continue
+			}
 			ast.Inspect(decl, func(n ast.Node) bool {
 				sel, ok := n.(*ast.SelectorExpr)
 				if !ok {
@@ -173,7 +176,7 @@ func TestTheStrictFileCallGuardFailsOnTheBypassesThePlainGuardDoesNotSee(t *test
 		}
 	}
 	// the places of the plain guard are left alone, the helper too
-	if found, _ := strictFileCalls(map[string][]byte{"cli/backup.go": []byte("package cli\nimport \"os\"\nfunc cleanup() { os.Remove(\"x\") }")}); len(found) != 0 {
+	if found, _ := strictFileCalls(map[string][]byte{"cli/backup.go": []byte("package cli\nimport \"os\"\nfunc runBackup() { os.Remove(\"x\") }")}); len(found) != 0 {
 		t.Errorf("an exempt function: %v", found)
 	}
 	if found, _ := strictFileCalls(map[string][]byte{"cli/workspace.go": []byte("package cli\nimport \"os\"\nfunc f() { os.Remove(\"x\") }")}); len(found) != 0 {
@@ -281,13 +284,12 @@ func TestTheCheckOfTheOtherPackagesFailsOnAPlantedCallInMainAndInANewPackage(t *
 }
 
 // The list of the places that may touch a file beside the helper is one list:
-// it is these ten, each is a function that exists in its file (a name of a
+// it is these nine and one variable, each function is one that exists in its file (a name of a
 // function that was removed would exempt a new one of the same name), and a new
 // entry is a deliberate change of this test.
-func TestTheListOfPlacesBesideTheHelperIsTheTenFunctionsThatExist(t *testing.T) {
+func TestTheListOfPlacesBesideTheHelperNamesFunctionsThatExist(t *testing.T) {
 	want := []string{
-		"cli/backup.go:cleanup",
-		"cli/backup.go:uploadToS3",
+		"cli/backup.go:runBackup",
 		"cli/cli.go:SetSealedCertificateOnTheHub",
 		"cli/deployfailure.go:ReportDeployFailures",
 		"cli/retired.go:RemoveRetiredFiles",

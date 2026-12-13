@@ -122,8 +122,9 @@ func fileReferences(sources map[string][]byte) (map[string][]string, error) {
 
 func TestTheModuleReachesFilesOnlyThroughTheHelperAndTheCountedPlaces(t *testing.T) {
 	want := map[string][]string{
-		"cli/backup.go:cleanup":                     {"os.Remove"},
-		"cli/backup.go:uploadToS3":                  {"os.Open"},
+		// The upload of the backup is a function held by a variable.
+		"cli/backup.go:":                            {"os.Open"},
+		"cli/backup.go:runBackup":                   {"os.MkdirTemp", "os.RemoveAll"},
 		"cli/cli.go:SetSealedCertificateOnTheHub":   {"os.Create", "os.ReadFile", "os.RemoveAll"},
 		"cli/deployfailure.go:ReportDeployFailures": {"os.CreateTemp", "os.Remove"},
 		"cli/retired.go:RemoveRetiredFiles":         {"os.ReadDir", "os.Remove"},

@@ -48,8 +48,7 @@ var helperFiles = map[string]bool{"cli/workspace.go": true, "cli/unpack.go": tru
 // Keyed by file and function.
 var elsewhere = map[string]bool{
 	"cli/deployfailure.go:ReportDeployFailures": true,
-	"cli/backup.go:uploadToS3":                  true,
-	"cli/backup.go:cleanup":                     true,
+	"cli/backup.go:runBackup":                   true,
 	"cli/cli.go:SetSealedCertificateOnTheHub":   true,
 	"cli/watcher.go:isWatcherConfigUpdated":     true,
 	"cli/watcher.go:recordWatcherConfig":        true,
@@ -59,6 +58,13 @@ var elsewhere = map[string]bool{
 	"cli/watcher.go:writeWatcherValues":       true,
 	"cli/watcher.go:removeWatcherOnce":        true,
 	"cli/watcher.go:uninstallRecordedWatcher": true,
+}
+
+// elsewhereVariables are the same for a package-level variable that holds a
+// function: the upload of the backup, which opens the file its run staged
+// (TPF-364).
+var elsewhereVariables = map[string]bool{
+	"cli/backup.go:putBackupObject": true,
 }
 
 // checkFileCalls reports every file call and every import of archive/tar in
@@ -93,6 +99,9 @@ func checkFileCalls(sources map[string][]byte) ([]violation, error) {
 		for _, decl := range f.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok {
+				if v := variableName(decl); v != "" && elsewhereVariables[name+":"+v] {
+					continue
+				}
 				// A call in a package-level variable is a file call at start-up.
 				ast.Inspect(decl, func(n ast.Node) bool {
 					if call, ok := n.(*ast.CallExpr); ok && isOsFileCall(call, osName) {
