@@ -283,6 +283,20 @@ const ownChartTypeMessage = "not applied by rearm-cd, rule OWN_CHART_TYPE." +
 	" rearm-cd neither holds nor uninstalls that release for a plan entry and keeps it at the version the deployment data gives." +
 	" Remove that plan entry on ReARM or give it another type. To uninstall rearm-cd, run helm uninstall on the cluster."
 
+// sharedNameMessage is the fixed sentence of rule SHARED_NAME.
+const sharedNameMessage = "refused by rearm-cd before any command, rule SHARED_NAME." +
+	" The deployment data holds more than one Helm chart or chart version for this namespace and product name." +
+	" Letter case and a blank against a dash do not make another name." +
+	" The deployment is left as it runs and rearm-cd does nothing for any entry of this name, neither an upgrade nor an uninstall," +
+	" until the plan on ReARM gives this name one chart."
+
+// sharedReleaseMessage is the fixed sentence of rule SHARED_RELEASE.
+const sharedReleaseMessage = "refused by rearm-cd before any command, rule SHARED_RELEASE." +
+	" Another entry of the deployment data, or rearm-cd itself, has a Helm chart of the same name in this namespace," +
+	" and without Argo CD the chart name is the Helm release name." +
+	" The deployment is left as it runs and rearm-cd does nothing for any entry that shares the release, neither an upgrade nor an uninstall," +
+	" until the plan on ReARM keeps one of them in this namespace."
+
 // refusalMessage is the fixed sentence of a refusal. It holds no colon and no
 // equals sign, which the CLI would mask. The rules of the integration type
 // have sentences of their own.
@@ -292,6 +306,12 @@ func refusalMessage(rules []Rule) string {
 	}
 	if len(rules) == 1 && rules[0] == RuleOwnChartType {
 		return ownChartTypeMessage
+	}
+	if len(rules) == 1 && rules[0] == RuleSharedName {
+		return sharedNameMessage
+	}
+	if len(rules) == 1 && rules[0] == RuleSharedRelease {
+		return sharedReleaseMessage
 	}
 	word := "rule"
 	if len(rules) > 1 {

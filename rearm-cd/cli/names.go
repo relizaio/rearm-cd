@@ -55,6 +55,7 @@ const (
 var ruleOrder = []Rule{
 	RuleGroup, RuleNamespace, RuleProduct, RuleName, RuleChartAddress, RuleChartPart, RuleVersion,
 	RuleDigest, RuleValuesFile, RuleAppVersion, RuleDirectoryName, RuleRecord, RuleLastVersion, RuleChartArchive,
+	RuleSharedName, RuleSharedRelease,
 }
 
 // sortRules puts rule names into the fixed order and drops repeats.
