@@ -32,6 +32,11 @@ func noLeak(t *testing.T, name string, f func(i int)) {
 	t.Run(name, func(t *testing.T) {
 		old := debug.SetGCPercent(-1)
 		defer debug.SetGCPercent(old)
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("%s panicked: %v", name, r)
+			}
+		}()
 		f(-1)
 		before := countOpenDescriptors(t)
 		for i := 0; i < 30; i++ {
