@@ -147,7 +147,7 @@ func TestTheStoreStepReplacesTheStoredArchiveAndRemovesEveryOtherArchive(t *test
 			if err := d.storeDownload("Shop-v1.tgz", "shop"); err != nil {
 				t.Fatal(err)
 			}
-			got := strings.Join(treeOf(t, dir), "|")
+			got := strings.Join(dirTreeOf(t, dir), "|")
 			wantTree := "shop.TGZ|shop.tgz|shop.tgz.bak|shop/|shop/templates/|shop/templates/old.tgz|tgz|values.yaml"
 			if got != wantTree {
 				t.Errorf("umask %o, mode %v: the tree is %q, want %q", mask, pulledMode, got, wantTree)
@@ -204,7 +204,7 @@ func TestTheStoreStepThatFailsAtTheRenameRemovesNothing(t *testing.T) {
 	if err := d.storeDownload("missing.tgz", "shop"); err == nil {
 		t.Fatal("stored a file that is not there")
 	}
-	if got := strings.Join(treeOf(t, dir), "|"); got != ".pull/|.pull/pad/|.pull/pad/out/|other.tgz|shop.tgz" {
+	if got := strings.Join(dirTreeOf(t, dir), "|"); got != ".pull/|.pull/pad/|.pull/pad/out/|other.tgz|shop.tgz" {
 		t.Errorf("the tree is %q", got)
 	}
 	if got := readFile(t, dir+"shop.tgz"); got != "old stored" {
@@ -242,7 +242,7 @@ func TestAWriteThatRunsOutOfSpaceKeepsTheOldFileAndLeavesNoTemporaryFile(t *test
 	if got := readFile(t, dir+"values.yaml"); got != "old" {
 		t.Errorf("the file holds %q", got)
 	}
-	if got := strings.Join(treeOf(t, dir), "|"); got != "values.yaml" {
+	if got := strings.Join(dirTreeOf(t, dir), "|"); got != "values.yaml" {
 		t.Errorf("the tree is %q", got)
 	}
 }

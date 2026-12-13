@@ -105,7 +105,7 @@ func TestADownloadOfAChartWhoseNameIsNotTheProductIsStoredAndUnpackedUnderTheCha
 			if len(pull.Args) < 3 || pull.Args[1] != "--version="+dlVersion && pull.Args[1] != "--version" {
 				t.Errorf("the pull is %v", pull)
 			}
-			got := strings.Join(treeOf(t, dir), "|")
+			got := strings.Join(dirTreeOf(t, dir), "|")
 			want := "My.Chart-2.tgz|My.Chart-2/|My.Chart-2/Chart.yaml|My.Chart-2/templates/|My.Chart-2/templates/a.yaml|last_version|" + RecordedDeloyedData + "|values.yaml"
 			if got != want {
 				t.Errorf("the tree is\n %q\nwant\n %q", got, want)
@@ -170,7 +170,7 @@ func TestTheFirstTransportIsTheOneTheAddressSaysAndTheOtherIsTheRetry(t *testing
 			if first := r.lists()[0]; first.Args[0] != firstArgs {
 				t.Errorf("the first command is %v, want one that begins with %q", first, firstArgs)
 			}
-			if got := strings.Join(treeOf(t, dir), "|"); !strings.Contains(got, dlChart+".tgz") || strings.Contains(got, "partial") || strings.Contains(got, ".pull") {
+			if got := strings.Join(dirTreeOf(t, dir), "|"); !strings.Contains(got, dlChart+".tgz") || strings.Contains(got, "partial") || strings.Contains(got, ".pull") {
 				t.Errorf("the tree is %q", got)
 			}
 			retries := logs.FilterMessage("Helm chart download failed, retrying with the other transport").All()
@@ -202,7 +202,7 @@ func TestADownloadThatFailsOnBothTransportsReturnsTheFirstErrorAndChangesNothing
 	os.WriteFile(dir+dlChart+"/Chart.yaml", []byte("old chart"), 0600)
 	os.WriteFile(dir+dlChart+".tgz", []byte("old stored"), 0600)
 	os.WriteFile(dir+"other.tgz", []byte("other"), 0600)
-	before := strings.Join(treeOf(t, dir), "|")
+	before := strings.Join(dirTreeOf(t, dir), "|")
 	logs := observeLog(t)
 	n := 0
 	record(t, func(c command, k int) (runResult, error) {
@@ -236,7 +236,7 @@ func TestADownloadThatFailsOnBothTransportsReturnsTheFirstErrorAndChangesNothing
 		fctx["repoUri"] != "oci://registry.example.com/charts" || fctx["error"] == nil {
 		t.Errorf("the final line holds %v", fctx)
 	}
-	if after := strings.Join(treeOf(t, dir), "|"); after != before {
+	if after := strings.Join(dirTreeOf(t, dir), "|"); after != before {
 		t.Errorf("the tree changed:\n %q\n %q", before, after)
 	}
 	if got := readFile(t, dir+dlChart+"/Chart.yaml"); got != "old chart" {
@@ -254,7 +254,7 @@ func TestAPullThatLeavesSomethingElseIsRefusedAndTheDirectoryIsAsItWas(t *testin
 	os.MkdirAll(dir+dlChart, 0700)
 	os.WriteFile(dir+dlChart+"/Chart.yaml", []byte("old chart"), 0600)
 	os.WriteFile(dir+dlChart+".tgz", []byte("old stored"), 0600)
-	before := strings.Join(treeOf(t, dir), "|")
+	before := strings.Join(dirTreeOf(t, dir), "|")
 	record(t, pullTo(t, func(n int, destination string) bool {
 		os.WriteFile(destination+"/a.tgz", chartArchiveOf(t, dlChart), 0600)
 		os.WriteFile(destination+"/b.tgz", chartArchiveOf(t, dlChart), 0600)
@@ -264,7 +264,7 @@ func TestAPullThatLeavesSomethingElseIsRefusedAndTheDirectoryIsAsItWas(t *testin
 	if err == nil || err.Error() != fixedRefusal {
 		t.Errorf("the error is %v, want %q", err, fixedRefusal)
 	}
-	if after := strings.Join(treeOf(t, dir), "|"); after != before {
+	if after := strings.Join(dirTreeOf(t, dir), "|"); after != before {
 		t.Errorf("the tree changed:\n %q\n %q", before, after)
 	}
 }
@@ -290,7 +290,7 @@ func TestAnArchiveThatPassesTheCheckAndIsRefusedLeavesNoChartDirectory(t *testin
 	if err == nil || err.Error() != fixedRefusal {
 		t.Errorf("the error is %v, want %q", err, fixedRefusal)
 	}
-	if got := strings.Join(treeOf(t, dir), "|"); got != dlChart+".tgz" {
+	if got := strings.Join(dirTreeOf(t, dir), "|"); got != dlChart+".tgz" {
 		t.Errorf("the tree is %q", got)
 	}
 	if lines := logs.FilterMessage("Failed to download helm chart").All(); len(lines) != 1 {
@@ -310,7 +310,7 @@ func TestADownloadIntoADirectoryThatIsNotARealDirectoryRunsNothing(t *testing.T)
 		t.Errorf("the error is %v", err)
 	}
 	assertCommands(t, r)
-	if got := treeOf(t, outside); len(got) != 0 {
+	if got := dirTreeOf(t, outside); len(got) != 0 {
 		t.Errorf("something was made through the link: %q", got)
 	}
 	err = DownloadHelmChart(base+"/missing/", rd, &ComponentAuth{Type: "NOCREDS"}, GetHelmRepoInfoFromDeployment(rd))

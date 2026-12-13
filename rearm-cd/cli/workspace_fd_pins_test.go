@@ -23,7 +23,7 @@ import (
 	"testing"
 )
 
-func openDescriptors(t *testing.T) int {
+func countOpenDescriptors(t *testing.T) int {
 	t.Helper()
 	entries, err := os.ReadDir("/proc/self/fd")
 	if err != nil {
@@ -92,7 +92,7 @@ func TestTheHelperClosesWhatItOpens(t *testing.T) {
 	os.MkdirAll("workspace", 0700)
 	os.Symlink(t.TempDir(), "workspace/link")
 	os.WriteFile("workspace/file", []byte("x"), 0600)
-	before := openDescriptors(t)
+	before := countOpenDescriptors(t)
 	for i := 0; i < 40; i++ {
 		if err := EnsureDeploymentDir("workspace/ns-a---shop"); err != nil {
 			t.Fatal(err)
@@ -115,7 +115,7 @@ func TestTheHelperClosesWhatItOpens(t *testing.T) {
 			t.Fatal("a link was made usable")
 		}
 	}
-	if after := openDescriptors(t); after > before+3 {
+	if after := countOpenDescriptors(t); after > before+3 {
 		t.Errorf("%d descriptors before, %d after", before, after)
 	}
 }

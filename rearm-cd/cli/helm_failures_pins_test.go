@@ -585,12 +585,12 @@ func TestAFileOrLinkPlantedAtTheTemporaryNameIsNeverWrittenThrough(t *testing.T)
 		t.Run(c.name, func(t *testing.T) {
 			dir, d := storedIn(t, nil)
 			c.plant(dir)
-			before := treeOf(t, dir)
+			before := dirTreeOf(t, dir)
 			err := d.writeFile("out", []byte("new content"), 0600)
 			if err == nil || err.Error() != "open "+dir+"out: file exists" || !errors.Is(err, os.ErrExist) {
 				t.Errorf("the error is %v", err)
 			}
-			if got := treeOf(t, dir); strings.Join(got, ",") != strings.Join(before, ",") {
+			if got := dirTreeOf(t, dir); strings.Join(got, ",") != strings.Join(before, ",") {
 				t.Errorf("the directory was %q and is now %q", before, got)
 			}
 			if exists(dir+"out") || exists(dir+"gone") {
@@ -611,7 +611,7 @@ func TestAFileOrLinkPlantedAtTheTemporaryNameIsNeverWrittenThrough(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	if got := treeOf(t, dir); strings.Join(got, ",") != "out" {
+	if got := dirTreeOf(t, dir); strings.Join(got, ",") != "out" {
 		t.Errorf("the directory holds %q", got)
 	}
 }

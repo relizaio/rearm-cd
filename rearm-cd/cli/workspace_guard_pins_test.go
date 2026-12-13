@@ -279,3 +279,52 @@ func TestTheCheckOfTheOtherPackagesFailsOnAPlantedCallInMainAndInANewPackage(t *
 		t.Error("the two packages were moved")
 	}
 }
+
+// The list of the places that may touch a file beside the helper is one list:
+// it is these ten, each is a function that exists in its file (a name of a
+// function that was removed would exempt a new one of the same name), and a new
+// entry is a deliberate change of this test.
+func TestTheListOfPlacesBesideTheHelperIsTheTenFunctionsThatExist(t *testing.T) {
+	want := []string{
+		"cli/backup.go:cleanup",
+		"cli/backup.go:uploadToS3",
+		"cli/cli.go:SetSealedCertificateOnTheHub",
+		"cli/deployfailure.go:ReportDeployFailures",
+		"cli/retired.go:RemoveRetiredFiles",
+		"cli/watcher.go:isWatcherConfigUpdated",
+		"cli/watcher.go:recordWatcherConfig",
+		"cli/watcher.go:removeWatcherOnce",
+		"cli/watcher.go:uninstallRecordedWatcher",
+		"cli/watcher.go:writeWatcherValues",
+	}
+	var got []string
+	for key := range elsewhere {
+		got = append(got, key)
+	}
+	sort.Strings(got)
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("the list is %v, want %v", got, want)
+	}
+	sources := moduleSources(t)
+	for _, key := range want {
+		file, fn, _ := strings.Cut(key, ":")
+		src, ok := sources[file]
+		if !ok {
+			t.Errorf("%s: no such file", key)
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), file, src, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, decl := range f.Decls {
+			if d, ok := decl.(*ast.FuncDecl); ok && d.Recv == nil && d.Name.Name == fn {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: no function of that name in the file", key)
+		}
+	}
+}

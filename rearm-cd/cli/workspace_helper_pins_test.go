@@ -146,7 +146,7 @@ func TestEnsureDeploymentDirRefusesAFileAndALinkAndMakesNothingThrough(t *testin
 	if err := EnsureDeploymentDir(base + "/ns-a---shop/"); err == nil {
 		t.Error("a link was accepted")
 	}
-	if got := treeOf(t, outside); len(got) != 0 {
+	if got := dirTreeOf(t, outside); len(got) != 0 {
 		t.Errorf("something was made through the link: %q", got)
 	}
 	// open without creating does not make the directory
@@ -228,10 +228,10 @@ func TestAWriteReplacesTheContentWholeAndLeavesNoTemporaryFile(t *testing.T) {
 	if info, _ := os.Lstat(dir + "shop/templates/a.yaml"); info.Mode() != 0640 {
 		t.Errorf("the mode is %v, want 0640 (the mode of the new write)", info.Mode())
 	}
-	if got := treeOf(t, dir); strings.Join(got, "|") != "shop/|shop/templates/|shop/templates/a.yaml" {
+	if got := dirTreeOf(t, dir); strings.Join(got, "|") != "shop/|shop/templates/|shop/templates/a.yaml" {
 		t.Errorf("the tree: %q", got)
 	}
-	for _, p := range treeOf(t, dir) {
+	for _, p := range dirTreeOf(t, dir) {
 		if strings.Contains(p, ".tmp-") {
 			t.Errorf("a temporary file is left: %s", p)
 		}
@@ -282,7 +282,7 @@ func TestAWriteFailsWithTheTextOfTheCallAndNothingIsLeft(t *testing.T) {
 			}
 		})
 	}
-	for _, p := range treeOf(t, dir) {
+	for _, p := range dirTreeOf(t, dir) {
 		if strings.Contains(p, ".tmp-") {
 			t.Errorf("a temporary file is left: %s", p)
 		}

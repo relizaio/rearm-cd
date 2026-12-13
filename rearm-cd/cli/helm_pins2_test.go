@@ -284,7 +284,7 @@ func TestEachProgramOutputPathIsClearedBeforeItsProgramAndAFailureHasItsOwnPhase
 	if err == nil || errors.As(err, &pe) || !strings.Contains(err.Error(), "is not a real directory") {
 		t.Errorf("the diff replace: %#v", err)
 	}
-	if got := treeOf(t, outside); len(got) != 0 {
+	if got := dirTreeOf(t, outside); len(got) != 0 {
 		t.Errorf("something was made through the link: %q", got)
 	}
 }

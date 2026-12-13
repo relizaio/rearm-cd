@@ -33,11 +33,11 @@ func noLeak(t *testing.T, name string, f func(i int)) {
 		old := debug.SetGCPercent(-1)
 		defer debug.SetGCPercent(old)
 		f(-1)
-		before := openDescriptors(t)
+		before := countOpenDescriptors(t)
 		for i := 0; i < 30; i++ {
 			f(i)
 		}
-		if after := openDescriptors(t); after > before+2 {
+		if after := countOpenDescriptors(t); after > before+2 {
 			t.Errorf("%d descriptors before 30 calls, %d after", before, after)
 		}
 	})

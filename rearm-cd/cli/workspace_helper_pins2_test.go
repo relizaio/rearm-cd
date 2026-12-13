@@ -186,7 +186,7 @@ func TestARemovalTakesALinkAndNotWhatItPointsToAndSucceedsForAMissingName(t *tes
 			t.Errorf("removeAll(%q): %v", name, err)
 		}
 	}
-	if got := treeOf(t, dir); len(got) != 0 {
+	if got := dirTreeOf(t, dir); len(got) != 0 {
 		t.Errorf("left: %q", got)
 	}
 	if got := readFile(t, outside+"/keep"); got != "k" {

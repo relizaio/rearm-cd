@@ -248,7 +248,7 @@ func TestADeploymentDirectoryIsRemovedWithAllInItAndALinkIsRemovedNotFollowed(t 
 	RemoveDeploymentDirectory("workspace/ns-a---shop/")
 	RemoveDeploymentDirectory("workspace/ns-b---shop/")
 	RemoveDeploymentDirectory("workspace/ns-c---none/")
-	if got := treeOf(t, "workspace"); strings.Join(got, "|") != "other" {
+	if got := dirTreeOf(t, "workspace"); strings.Join(got, "|") != "other" {
 		t.Errorf("the workspace holds %q", got)
 	}
 	if got := readFile(t, outside+"/keep"); got != "k" {
@@ -294,7 +294,7 @@ func TestTheDownloadDirectoryIsMadeEmptyAndPrivateAndAnOldOneIsReplaced(t *testi
 		if err := d.freshDownloadDir(); err != nil {
 			t.Fatal(err)
 		}
-		if got := strings.Join(treeOf(t, dir), "|"); got != ".pull/|.pull/pad/|.pull/pad/out/" {
+		if got := strings.Join(dirTreeOf(t, dir), "|"); got != ".pull/|.pull/pad/|.pull/pad/out/" {
 			t.Errorf("umask %o: the tree is %q", mask, got)
 		}
 		for _, p := range []string{".pull", ".pull/pad", ".pull/pad/out"} {

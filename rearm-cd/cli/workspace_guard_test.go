@@ -44,8 +44,8 @@ var helperFiles = map[string]bool{"cli/workspace.go": true, "cli/unpack.go": tru
 
 // elsewhere are the places that do not touch a deployment directory: the
 // report's temporary file, the backup, the certificate marker, the watcher's
-// version file and the retired files at the top of the workspace. Keyed by
-// file and function.
+// version and values files and the retired files at the top of the workspace.
+// Keyed by file and function.
 var elsewhere = map[string]bool{
 	"cli/deployfailure.go:ReportDeployFailures": true,
 	"cli/backup.go:uploadToS3":                  true,
@@ -54,6 +54,11 @@ var elsewhere = map[string]bool{
 	"cli/watcher.go:isWatcherConfigUpdated":     true,
 	"cli/watcher.go:recordWatcherConfig":        true,
 	"cli/retired.go:RemoveRetiredFiles":         true,
+	// The watcher's own files (its directory, values file and record), not a
+	// deployment directory; they came with TPF-362.
+	"cli/watcher.go:writeWatcherValues":       true,
+	"cli/watcher.go:removeWatcherOnce":        true,
+	"cli/watcher.go:uninstallRecordedWatcher": true,
 }
 
 // checkFileCalls reports every file call and every import of archive/tar in

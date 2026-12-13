@@ -76,8 +76,8 @@ func rawHeader(name string, flag byte, data string, mode int64) []byte {
 	return out
 }
 
-// treeOf lists what is below dir: a path for a file, a path with a slash for a directory.
-func treeOf(t *testing.T, dir string) []string {
+// dirTreeOf lists what is below dir: a path for a file, a path with a slash for a directory.
+func dirTreeOf(t *testing.T, dir string) []string {
 	t.Helper()
 	var found []string
 	err := filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
@@ -134,7 +134,7 @@ func TestEveryShapeOfEntryNameThatStaysInTheChartIsUnpacked(t *testing.T) {
 			if err := d.unpackChartArchive("shop"); err != nil {
 				t.Fatal(err)
 			}
-			got := treeOf(t, dir)
+			got := dirTreeOf(t, dir)
 			want := append([]string{"shop.tgz"}, c.want...)
 			sort.Strings(want)
 			if strings.Join(got, "|") != strings.Join(want, "|") {
@@ -173,7 +173,7 @@ func TestEveryShapeOfEntryNameThatLeavesTheChartRefusesTheArchive(t *testing.T) 
 			if err == nil || err.Error() != fixedRefusal {
 				t.Errorf("the error is %v, want %q", err, fixedRefusal)
 			}
-			if got := treeOf(t, dir); strings.Join(got, "|") != "shop.tgz" {
+			if got := dirTreeOf(t, dir); strings.Join(got, "|") != "shop.tgz" {
 				t.Errorf("below the directory: %q", got)
 			}
 			lines := logs.FilterMessage("A chart archive was refused").All()
@@ -208,7 +208,7 @@ func TestEveryKindOfEntryThatIsNotAFileOrADirectoryRefusesTheWholeArchive(t *tes
 			if err == nil || err.Error() != fixedRefusal {
 				t.Errorf("the error is %v, want %q", err, fixedRefusal)
 			}
-			if got := treeOf(t, dir); strings.Join(got, "|") != "shop.tgz" {
+			if got := dirTreeOf(t, dir); strings.Join(got, "|") != "shop.tgz" {
 				t.Errorf("below the directory: %q", got)
 			}
 			lines := logs.FilterMessage("A chart archive was refused").All()
@@ -245,7 +245,7 @@ func TestAnEntryWithTheOldZeroFlagIsAFileOrADirectory(t *testing.T) {
 	if err := d.unpackChartArchive("shop"); err != nil {
 		t.Fatal(err)
 	}
-	got := treeOf(t, dir)
+	got := dirTreeOf(t, dir)
 	want := "shop.tgz|shop/|shop/Chart.yaml|shop/old/|shop/old/f"
 	if strings.Join(got, "|") != want {
 		t.Errorf("below the directory: %q", got)
@@ -307,7 +307,7 @@ func TestAFileAndADirectoryOfTheSameNameRefuseTheArchive(t *testing.T) {
 			if err == nil || err.Error() != fixedRefusal {
 				t.Errorf("the error is %v, want %q", err, fixedRefusal)
 			}
-			if got := treeOf(t, dir); strings.Join(got, "|") != "shop.tgz" {
+			if got := dirTreeOf(t, dir); strings.Join(got, "|") != "shop.tgz" {
 				t.Errorf("below the directory: %q", got)
 			}
 		})
@@ -335,7 +335,7 @@ func TestADamagedArchiveRefusesAndRemovesWhatWasThere(t *testing.T) {
 			if err == nil || err.Error() != fixedRefusal {
 				t.Errorf("the error is %v, want %q", err, fixedRefusal)
 			}
-			if got := treeOf(t, dir); strings.Join(got, "|") != "shop.tgz" {
+			if got := dirTreeOf(t, dir); strings.Join(got, "|") != "shop.tgz" {
 				t.Errorf("below the directory: %q", got)
 			}
 			if lines := logs.FilterMessage("A chart archive was refused").All(); len(lines) != 1 {

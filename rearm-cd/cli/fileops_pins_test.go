@@ -39,7 +39,7 @@ func TestTheChartFilesAreRemovedWithTheChartDirectoryOnlyAndTheArchivesStay(t *t
 	os.MkdirAll(dir+"shop2", 0700)
 	logs := observeLog(t)
 	removeChartFiles(dir, "shop")
-	if got := strings.Join(treeOf(t, dir), "|"); got != "other.tgz|shop.tgz|shop2/|values.yaml" {
+	if got := strings.Join(dirTreeOf(t, dir), "|"); got != "other.tgz|shop.tgz|shop2/|values.yaml" {
 		t.Errorf("the tree is %q", got)
 	}
 	if len(logs.All()) != 0 {
@@ -80,7 +80,7 @@ func TestTheChartFilesOfAPartThatIsNoNameAreNotRemovedAndOneErrorLineSaysSo(t *t
 		if len(lines) != 1 || lines[0].Message != want {
 			t.Errorf("%q: the lines are %v, want %q", chart, lines, want)
 		}
-		if got := strings.Join(treeOf(t, dir), "|"); got != "keep/|keep/in/|top" {
+		if got := strings.Join(dirTreeOf(t, dir), "|"); got != "keep/|keep/in/|top" {
 			t.Errorf("%q: the tree is %q", chart, got)
 		}
 	}
@@ -186,7 +186,7 @@ func TestTheAppVersionLineIsReplacedInAChartFileOfUpTo4MiBAndTheModeStays(t *tes
 			if info, err := os.Lstat(dir + "shop/Chart.yaml"); err != nil || info.Mode() != mode {
 				t.Errorf("umask %o, mode %v: the chart file is %v (%v)", mask, mode, info, err)
 			}
-			if got := strings.Join(treeOf(t, dir), "|"); got != "shop/|shop/Chart.yaml" {
+			if got := strings.Join(dirTreeOf(t, dir), "|"); got != "shop/|shop/Chart.yaml" {
 				t.Errorf("the tree is %q", got)
 			}
 		}
