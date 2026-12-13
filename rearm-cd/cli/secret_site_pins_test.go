@@ -152,7 +152,7 @@ func TestTheEcrPathWorksInTheSecretsNamespaceAndTouchesOnlyTheOldFile(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(sealed), "  namespace: pin-secrets-ns\n") || strings.Contains(string(sealed), "rearm-cd") {
+	if !strings.Contains(string(sealed), `"namespace": "pin-secrets-ns"`) || strings.Contains(string(sealed), "rearm-cd") {
 		t.Fatalf("the sealed Secret is not in the namespace of the Secrets:\n%s", sealed)
 	}
 	if !strings.Contains(r.cmds[5].SecretInput, `"namespace":"pin-secrets-ns"`) {

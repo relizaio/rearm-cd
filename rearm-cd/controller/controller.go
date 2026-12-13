@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/relizaio/rearm-cd/cli"
-	"github.com/relizaio/rearm-cd/utils"
 	"go.uber.org/zap"
 )
 
@@ -262,17 +261,17 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 		var ecrErr error
 		helmDownloadPa, ecrErr = cli.ResolveEcrCredentials(rd, compAuth, helmInfo, getEcrToken)
 		if ecrErr != nil {
-			cli.RecordDeployFailure(name, namespace, cli.PhaseSecrets, ecrErr)
-			return false, ecrErr
+			return manifestFailed(name, namespace, ecrErr)
 		}
 	}
 
 	if compAuth.Type == "CREDS" {
 		sugar.Debug("CREDS auth type detected for deployment: ", name, ", namespace: ", namespace)
-		secretPath := groupPath + "reposecret.yaml"
+		secretPath := groupPath + cli.RepositorySecretManifest
 		sugar.Debug("Creating sealed secret at: ", secretPath)
-		secretFile := utils.CreateFile(secretPath)
-		cli.ProduceSecretYaml(secretFile, rd, compAuth, cli.SecretsNamespace, helmInfo)
+		if err := cli.WriteRepositorySecret(secretPath, rd, compAuth, cli.SecretsNamespace, helmInfo); err != nil {
+			return manifestFailed(name, namespace, err)
+		}
 		sugar.Debug("Applying sealed secret for: ", name)
 		cli.KubectlApply(secretPath)
 		sugar.Debug("Waiting for secret to be created: ", name, " in namespace: ", cli.SecretsNamespace)
@@ -283,9 +282,10 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 	}
 
 	if compAuth.Type == "NOCREDS" {
-		secretPath := groupPath + "reposecret.yaml"
-		secretFile := utils.CreateFile(secretPath)
-		cli.ProduceSecretYaml(secretFile, rd, compAuth, cli.SecretsNamespace, helmInfo)
+		secretPath := groupPath + cli.RepositorySecretManifest
+		if err := cli.WriteRepositorySecret(secretPath, rd, compAuth, cli.SecretsNamespace, helmInfo); err != nil {
+			return manifestFailed(name, namespace, err)
+		}
 		cli.KubectlApply(secretPath)
 		cli.WaitUntilSecretCreated(name, cli.SecretsNamespace)
 		helmDownloadPa.Url = rd.ArtUri.String()
@@ -359,4 +359,16 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 	}
 
 	return !isError && doInstall, err
+}
+
+// manifestFailed ends a deployment whose repository secret could not be
+// written: it is logged and reported in the phase SECRETS, and nothing is
+// applied.
+func manifestFailed(name, namespace string, err error) (bool, error) {
+	sugar.Errorw("Failed to write a manifest of the deployment",
+		"deploymentName", name,
+		"namespace", namespace,
+		"error", err)
+	cli.RecordDeployFailure(name, namespace, cli.PhaseSecrets, err)
+	return false, err
 }

@@ -20,6 +20,7 @@ package cli_test
 // the SDK is pointed at by its environment: nothing leaves the machine.
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -143,7 +144,12 @@ func TestTheEcrFlowOfANameAtTheLimitAppliesBothSecretsAsksAwsOnceAndDownloadsWit
 		t.Error("the repository secret was written to a file")
 	}
 	ecrManifest, err := os.ReadFile("workspace/" + group + "/ecrreposecret.yaml")
-	if err != nil || !strings.Contains(string(ecrManifest), "name: "+ecr+"\n") {
+	var sealed struct {
+		Metadata struct {
+			Name string `json:"name"`
+		} `json:"metadata"`
+	}
+	if err != nil || json.Unmarshal(ecrManifest, &sealed) != nil || sealed.Metadata.Name != ecr {
 		t.Errorf("the ECR secret: %q %v", ecrManifest, err)
 	}
 	// The rig pulls no archive, so the download is the one thing that fails.

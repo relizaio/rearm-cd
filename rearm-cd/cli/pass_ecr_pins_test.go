@@ -87,7 +87,7 @@ func TestAPassOverAnEcrDeploymentMakesTheTokenAndHandsItOnByTheInput(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"username: sealed-login\n", "password: sealed-password\n", "url: " + passEcrHost + "/charts/shop", "name: ecr-ns-a---shop\n", "namespace: " + agentNs + "\n"} {
+	for _, want := range []string{`"username": "sealed-login"`, `"password": "sealed-password"`, `"url": "` + passEcrHost + `/charts/shop"`, `"name": "ecr-ns-a---shop"`, `"namespace": "` + agentNs + `"`} {
 		if !strings.Contains(string(sealed), want) {
 			t.Fatalf("the sealed Secret lacks %q:\n%s", want, sealed)
 		}

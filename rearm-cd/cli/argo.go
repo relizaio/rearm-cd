@@ -16,24 +16,10 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN 
 package cli
 
 import (
-	"io"
 	"os"
-	"strings"
-	"text/template"
 	"time"
-
-	"github.com/relizaio/rearm-cd/utils"
 )
 
-type ArgoApplicationTemplateResolver struct {
-	Name                string
-	ArgoNamespace       string
-	ReleaseNamespace    string
-	HelmChartName       string
-	MegedValuesFromFile string
-	ChartUri            string
-	Version             string
-}
 type ArgoInfo struct {
 	IsArgoDetected bool
 	IsArgoEnabled  bool
@@ -80,84 +66,14 @@ func IsFirstArgoInstallDone(rd *RearmDeployment) bool {
 	return len(linesHolding(res.Stdout, rd.Name.String())) > 0
 }
 
-func indent(s string, n int) string {
-	s = strings.TrimSpace(s)
-	indentStr := strings.Repeat(" ", n)
-	lines := strings.Split(s, "\n")
-	for i, line := range lines {
-		lines[i] = indentStr + line
-	}
-	return strings.Join(lines, "\n")
-}
-
-func ProduceArgoApplicationYaml(w io.Writer, rd *RearmDeployment, namespace, groupPath string) error {
-	applicationTmpl :=
-		`apiVersion: argoproj.io/v1alpha1	
-kind: Application
-metadata:
-  name: {{.Name}}
-  namespace: {{.ArgoNamespace}}
-  finalizers:
-    - resources-finalizer.argocd.argoproj.io
-  labels:
-    reliza.io/type: cdresource
-    reliza.io/name: {{.Name}}
-spec:
-  syncPolicy:
-    automated: {}
-  destination:
-    namespace: {{.ReleaseNamespace}}
-    server: https://kubernetes.default.svc
-  project: default
-  source:
-    chart: {{.HelmChartName}}
-    helm:
-      values: |
-{{ indent .MegedValuesFromFile 8 }}
-    repoURL: {{.ChartUri}}
-    targetRevision: {{.Version}}`
-
-	helmRepoInfo := GetHelmRepoInfoFromDeployment(rd)
-
-	helmValues, err := os.ReadFile(groupPath + InstallValues)
-	if err != nil {
-		sugar.Error(err)
-	}
-
-	argoAppTmplRes := ArgoApplicationTemplateResolver{
-		Name:                rd.Name.String(),
-		ArgoNamespace:       namespace,
-		ReleaseNamespace:    rd.Namespace.String(),
-		HelmChartName:       helmRepoInfo.ChartName,
-		ChartUri:            helmRepoInfo.RepoHost,
-		Version:             rd.ArtVersion.String(),
-		MegedValuesFromFile: string(helmValues),
-	}
-	if !helmRepoInfo.UseOci {
-		argoAppTmplRes.ChartUri = helmRepoInfo.RepoUri
-	}
-	funcMap := template.FuncMap{
-		"indent": indent,
-	}
-	tmpl, err := template.New("applicationtmpl").Funcs(funcMap).Parse(applicationTmpl)
-	if err != nil {
-		panic(err)
-	}
-
-	err = tmpl.Execute(w, argoAppTmplRes)
-	if err != nil {
-		panic(err)
-	}
-	return err
-}
-
 func installArgoApplication(groupPath string, rd *RearmDeployment, argoNameSpace string) error {
 
-	applicationPath := groupPath + "argo-app.yaml"
-	applicationFile := utils.CreateFile(applicationPath)
-	err := ProduceArgoApplicationYaml(applicationFile, rd, SecretsNamespace, groupPath)
-
-	if err != nil {
+	applicationPath := groupPath + ArgoApplicationManifest
+	if err := writeArgoApplication(applicationPath, rd, SecretsNamespace, groupPath); err != nil {
+		sugar.Errorw("Failed to write the Argo CD application",
+			"deploymentName", rd.Name.String(),
+			"namespace", rd.Namespace.String(),
+			"error", err)
 		return err
 	}
 	CreateNamespaceIfMissing(rd.Namespace.String())

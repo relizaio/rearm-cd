@@ -168,14 +168,22 @@ func TestChartAppVersionIsSetLikeSedWithoutItsSurprises(t *testing.T) {
 		err := SetHelmChartAppVersion(dir, rd)
 		return readFile(t, chartFile), err
 	}
-	values := append(append([]string{"2.0.1"}, shapes...), "a/b", "a&b", `a\b`)
-	for _, v := range values {
+	// The line is the version as a double-quoted text: the
+	// shapes, a slash, an ampersand and a backslash, written out.
+	quoted := map[string]string{
+		"2.0.1": `"2.0.1"`, "a b": `"a b"`, "a'b": `"a'b"`, `a"b`: `"a\"b"`, "a;b": `"a;b"`, "$x": `"$x"`, "-x": `"-x"`,
+		"a/b": `"a/b"`, "a&b": `"a&b"`, `a\b`: `"a\\b"`,
+	}
+	if len(quoted) != len(shapes)+4 {
+		t.Fatalf("the table misses a shape: %d rows", len(quoted))
+	}
+	for v, line := range quoted {
 		got, err := set(t, "name: shop\nappVersion: 0.0.1\nversion: 1.0.0\n", v)
-		if err != nil || got != "name: shop\nappVersion: "+v+"\nversion: 1.0.0\n" {
+		if err != nil || got != "name: shop\nappVersion: "+line+"\nversion: 1.0.0\n" {
 			t.Fatalf("%q: %v %q", v, err, got)
 		}
 		got, err = set(t, "name: shop\r\nappVersion: 0.0.1\r\nversion: 1.0.0\r\n", v)
-		if err != nil || got != "name: shop\r\nappVersion: "+v+"\nversion: 1.0.0\r\n" {
+		if err != nil || got != "name: shop\r\nappVersion: "+line+"\nversion: 1.0.0\r\n" {
 			t.Fatalf("%q with carriage returns: %v %q", v, err, got)
 		}
 	}

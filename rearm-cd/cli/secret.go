@@ -463,7 +463,10 @@ func isBounded(text string) bool {
 }
 
 // shown is the output rule for what a program printed: the value rule, then
-// the shape rules, then the bound. Applied twice it gives what it gives once.
+// the shape rules, then the bound. Applied twice it gives the same text except
+// where the 8 KiB border cuts a patch block or separates a word from a shape
+// token, and where a registered text is part of the mask; the second
+// application only masks more.
 func shown(text string) string {
 	return boundOutput(maskShapes(maskValues(text)))
 }
