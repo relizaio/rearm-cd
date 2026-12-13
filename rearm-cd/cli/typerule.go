@@ -53,6 +53,12 @@ const (
 	ownChartPart      = "rearm-cd"
 )
 
+// IsOwnDirectory says whether a deployment directory is the agent's own. The
+// cleanup never takes it: the agent does not remove its own release.
+func IsOwnDirectory(name DeploymentName) bool {
+	return name.String() == ownDeploymentName
+}
+
 // The rules of the type rule. They name no value, as every rule does.
 const (
 	RuleTypeConflict Rule = "TYPE_CONFLICT"
