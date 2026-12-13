@@ -18,6 +18,7 @@ package controller
 import (
 	"errors"
 	"os"
+	"sort"
 	"time"
 
 	"github.com/relizaio/rearm-cd/cli"
@@ -93,7 +94,9 @@ func singleLoopRun() {
 			namespacesForWatcher[ns.String()] = true
 		}
 
-		isError := false
+		// The names of the deployments whose step returned an error, in the
+		// order of the pass. A later deployment never clears an earlier one.
+		var failed []cli.DeploymentName
 		didDeploy := false
 
 		for _, rd := range rlzDeployments {
@@ -109,6 +112,7 @@ func singleLoopRun() {
 			existingDeployments[rd.Name] = true
 			deployed, err := processSingleDeployment(&rd)
 			if err != nil {
+				failed = append(failed, rd.Name)
 				// Errors already logged in processSingleDeployment with full context
 				sugar.Infow("Skipping deployment due to error",
 					"product", rd.Product.String(),
@@ -116,7 +120,6 @@ func singleLoopRun() {
 					"namespace", rd.Namespace.String(),
 					"deploymentName", rd.Name.String())
 			}
-			isError = isError || err != nil
 			if deployed {
 				didDeploy = true
 			}
@@ -126,16 +129,28 @@ func singleLoopRun() {
 		cli.InstallWatcher(&namespacesForWatcher)
 
 		// The gate counts the entries that were not refused: accepted and
-		// skipped ones.
+		// skipped ones. The cleanup runs only in a pass in which no
+		// deployment failed; a refusal does not count as a failure.
 		notRefused := len(rlzDeployments) + decoded.Skipped
-		if !isError && notRefused > 0 {
-			deleteObsoleteDeployments(&existingDeployments)
-		} else if isError && notRefused > 0 {
-			// Worth saying out loud: a deployment error also suppresses cleanup
-			// of obsolete deployments, so a failing reconcile silently leaves
-			// stale workloads running. Previously this only showed up as
-			// absence of the cleanup log.
-			sugar.Warn("Skipping cleanup of obsolete deployments because a deployment failed this cycle")
+		obsolete := obsoleteDirectories(&existingDeployments)
+		switch {
+		case notRefused == 0:
+			// An export with no entry that passed removes nothing: an empty
+			// answer of the hub must not remove everything.
+			sugar.Warnw("Skipping cleanup of obsolete deployments because the export holds no entry that passed",
+				"obsoleteDirectories", len(obsolete))
+		case len(failed) > 0:
+			// A deployment error suppresses the cleanup of obsolete
+			// deployments; the waiting directories are told to the hub.
+			held := cli.ReportCleanupHeld(obsolete)
+			sugar.Warnw("Skipping cleanup of obsolete deployments because a deployment failed this cycle",
+				"failedCount", len(failed),
+				"failed", namesOf(failed),
+				"heldBackCount", len(obsolete),
+				"heldBack", namesOf(obsolete),
+				"heldBackReported", held)
+		default:
+			deleteObsoleteDeployments(obsolete)
 		}
 
 		if didDeploy {
@@ -188,12 +203,45 @@ func helmDataStreamToHub(existingDeployments *map[cli.DeploymentName]bool) {
 
 }
 
-func deleteObsoleteDeployments(existingDeployments *map[cli.DeploymentName]bool) {
-	for edKey, edVal := range *existingDeployments {
-		if !edVal {
-			cli.DeleteObsoleteDeployment(edKey)
+// maxNamesLogged is how many names the warn line of a held-back cleanup lists.
+const maxNamesLogged = 10
+
+// obsoleteDirectories are the directories no entry of the pass marked, in the
+// order of their names. The agent's own directory is never one of them: the
+// agent does not remove its own release, whatever the export lists.
+func obsoleteDirectories(existingDeployments *map[cli.DeploymentName]bool) []cli.DeploymentName {
+	var obsolete []cli.DeploymentName
+	for name, marked := range *existingDeployments {
+		if marked {
+			continue
 		}
+		if cli.IsOwnDirectory(name) {
+			sugar.Info("own directory kept")
+			continue
+		}
+		obsolete = append(obsolete, name)
 	}
+	sort.Slice(obsolete, func(i, j int) bool { return obsolete[i].String() < obsolete[j].String() })
+	return obsolete
+}
+
+func deleteObsoleteDeployments(obsolete []cli.DeploymentName) {
+	for _, name := range obsolete {
+		cli.DeleteObsoleteDeployment(name)
+	}
+}
+
+// namesOf lists at most maxNamesLogged names, escaped as the export summary
+// escapes names.
+func namesOf(names []cli.DeploymentName) []string {
+	var out []string
+	for i, n := range names {
+		if i == maxNamesLogged {
+			break
+		}
+		out = append(out, cli.EscapedName(n))
+	}
+	return out
 }
 
 // collectExistingDeployments lists the deployment directories of the
@@ -222,6 +270,11 @@ func collectExistingDeployments() (map[cli.DeploymentName]bool, []string) {
 	return existingDeployments, unknownDirectories
 }
 
+// processSingleDeployment returns a nil error only when the deployment was
+// installed, when nothing was due, or when it was refused by a rule before any
+// command of its own. Anything else returns an error, and an error holds the
+// cleanup of the pass back: an outcome that does not decide holds, which is the
+// safe side.
 func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 	if cli.SecretsNamespace == "" {
 		sugar.Info("SecretNS is null")
@@ -266,7 +319,8 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 		if _, ecrErr := rd.Name.EcrSecretName(); ecrErr != nil {
 			cli.RecordRefusal(name, namespace, cli.PhaseSecrets, []cli.Rule{cli.RuleName})
 			sugar.Warnw("deployment refused", "key", name, "namespace", namespace, "rules", string(cli.RuleName))
-			return false, ecrErr
+			// A refusal is no failure of the pass: it holds nothing back.
+			return false, nil
 		}
 		var ecrErr error
 		helmDownloadPa, ecrErr = cli.ResolveEcrCredentials(rd, compAuth, helmInfo, getEcrToken)
@@ -348,6 +402,7 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 
 	if !isError {
 		err = cli.ResolvePreviousDiffFile(groupPath)
+		cli.RecordDeployFailure(name, namespace, cli.PhaseValuesMerge, err)
 		isError = (err != nil)
 	}
 

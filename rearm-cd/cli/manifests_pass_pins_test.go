@@ -132,17 +132,16 @@ func TestAFailedManifestEndsTheDeploymentWithOneWholeEventAndNothingAppliedAfter
 			p, group := blockedPass(t, i, true)
 			want := []cli.DeployFailure{{DeploymentName: group, Namespace: "ns-a", Phase: row.phase, FailureClass: "UNKNOWN",
 				Message: "write the manifest workspace/" + group + "/" + row.file + ": open workspace/" + group + "/" + row.file + ": is a directory"}}
+			// The cleanup of the other deployment waits for a pass without a failure.
+			want = append(want, cli.DeployFailure{DeploymentName: "ns-a---old", Namespace: "ns-a", Phase: "HELM_UNINSTALL", FailureClass: "UNKNOWN",
+				Message: "held back by rearm-cd, the removal of this deployment waits. Another deployment of this cluster failed in this pass, and rearm-cd removes nothing in a pass with a failure. " +
+					"The removal runs in the first pass without a failed deployment, once the failing one is repaired on ReARM, given the type NONE or taken off the plan."})
 			if got := p.Events(); !reflect.DeepEqual(got, want) {
 				t.Errorf("events\n got %+v\nwant %+v", got, want)
 			}
 			wantCmds := append(append([]string(nil), row.commands...), watcherCommands...)
 			var got []string
 			for _, c := range commandTexts(p.Commands()) {
-				// The error of the Application is lost in processSingleDeployment (a shadowed
-				// err), so the cleanup of the other deployment runs after it: not pinned here.
-				if row.argo && strings.Contains(c, "ns-a---old") {
-					continue
-				}
 				got = append(got, c)
 			}
 			if !reflect.DeepEqual(got, wantCmds) {
@@ -151,7 +150,7 @@ func TestAFailedManifestEndsTheDeploymentWithOneWholeEventAndNothingAppliedAfter
 			if exists(t, "workspace/"+group+"/recorded-deployed-data.json") {
 				t.Error("the record of a deployment that failed was written")
 			}
-			if !row.argo && !exists(t, "workspace/ns-a---old/recorded-deployed-data.json") {
+			if !exists(t, "workspace/ns-a---old/recorded-deployed-data.json") {
 				t.Error("the record of the other deployment was removed")
 			}
 		})

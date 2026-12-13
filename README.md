@@ -168,6 +168,13 @@ The agent also checks what it reads back from its own volume: the names of the d
 - On every pass the agent logs one line `deployment refused` with the deployment's name, its namespace and the names of the rules it broke, and reports the same to ReARM, where it is listed on the instance's page.
 - On the first pass after a start, and whenever one of its numbers changes, the agent logs one line `export checked` with the counts `entries`, `accepted`, `skipped`, `refused` and `unknownDirectories`. After an upgrade of the agent, `refused 0` and `unknownDirectories 0` mean there is nothing to do.
 
+## When the agent removes a deployment
+
+- The agent removes a deployment only in a pass in which no deployment failed: a deployment that is taken off the plan, or whose entry has the type `UNINSTALL`, is uninstalled and its directory removed at the end of the first such pass. A refused entry is not a failure and holds nothing back. An export with no entry that passed removes nothing.
+- While a deployment fails, nothing is removed, and each waiting deployment is reported to ReARM on every pass with the message that begins "held back by rearm-cd", next to the failure that causes the wait. The agent also logs one warning with the names of the failed deployments and the waiting ones.
+- There are three ways out: repair the failing deployment on ReARM, give it the type `NONE` (a held deployment is not processed and does not fail), or take it off the plan.
+- The agent never removes its own release: the directory `rearm-cd---rearm-cd` is kept even when the export does not list the agent. To uninstall rearm-cd, run helm uninstall.
+
 ## What the agent no longer removes, and how to remove it
 
 Everything not listed here is removed by the agent as before. A deployment refused for its chart address, version, digest, values file setting or app version is still uninstalled when it is set to uninstall or taken off the plan.
