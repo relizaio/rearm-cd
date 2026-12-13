@@ -192,10 +192,12 @@ func TestTheRecordIsWrittenWithEveryFieldAsEarlierVersionsWroteIt(t *testing.T) 
 		}
 		return string(data)
 	}
-	if got, want := two("ns-a---shop", "x", "TARGET"), strings.Replace(goldenRecord, `"IntegrationType":""`, `"IntegrationType":"TARGET"`, 1); got != want {
+	// A word that is no vote gives a managed deployment, which records the
+	// empty text as before.
+	if got := two("ns-a---shop", "x", "TARGET"); got != goldenRecord {
 		t.Errorf("TARGET: %s", got)
 	}
-	if got, want := two("ns-a---shop", "x", "WEIRD value"), strings.Replace(goldenRecord, `"IntegrationType":""`, `"IntegrationType":"WEIRD value"`, 1); got != want {
+	if got := two("ns-a---shop", "x", "WEIRD value"); got != goldenRecord {
 		t.Errorf("another text: %s", got)
 	}
 	want := strings.Replace(goldenRecord, `"ArtHash":{"alg":"SHA-256","content":"abc123"}`, `"ArtHash":{"alg":"SHA-256","content":""}`, 1)

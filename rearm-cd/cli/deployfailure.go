@@ -270,9 +270,28 @@ func RecordRefusal(key string, namespace string, phase string, rules []Rule) {
 	}
 }
 
+// typeConflictMessage is the fixed sentence of rule TYPE_CONFLICT.
+const typeConflictMessage = "refused by rearm-cd before any command, rule TYPE_CONFLICT." +
+	" The deployment data names this namespace and product with the type NONE and also with the type UNINSTALL." +
+	" The deployment is left as it runs and rearm-cd does nothing for this entry, neither an upgrade nor an uninstall," +
+	" until the plan entries of all instances for this namespace and product on ReARM carry only one of the two types."
+
+// ownChartTypeMessage is the fixed sentence of rule OWN_CHART_TYPE.
+const ownChartTypeMessage = "not applied by rearm-cd, rule OWN_CHART_TYPE." +
+	" The deployment data sets the type NONE or UNINSTALL for the release rearm-cd in the namespace rearm-cd." +
+	" rearm-cd neither holds nor uninstalls that release for a plan entry and keeps it at the version the deployment data gives." +
+	" Remove that plan entry on ReARM or give it another type. To uninstall rearm-cd, run helm uninstall on the cluster."
+
 // refusalMessage is the fixed sentence of a refusal. It holds no colon and no
-// equals sign, which the CLI would mask.
+// equals sign, which the CLI would mask. The rules of the integration type
+// have sentences of their own.
 func refusalMessage(rules []Rule) string {
+	if len(rules) == 1 && rules[0] == RuleTypeConflict {
+		return typeConflictMessage
+	}
+	if len(rules) == 1 && rules[0] == RuleOwnChartType {
+		return ownChartTypeMessage
+	}
 	word := "rule"
 	if len(rules) > 1 {
 		word = "rules"
@@ -300,6 +319,18 @@ func ReportRefusedEntries(refusedEntries []RefusedEntry) {
 			"namespace", escapeText(r.Namespace),
 			"rules", ruleNames(r.Rules))
 		RecordRefusal(r.derived, r.Namespace, PhaseUnknown, r.Rules)
+	}
+}
+
+// ReportTypeNotApplied writes one log line and buffers one report for each
+// element: a type set for the agent's own entry, which is not applied.
+func ReportTypeNotApplied(entries []RefusedEntry) {
+	for _, e := range entries {
+		sugar.Warnw("integration type not applied",
+			"key", e.Key,
+			"namespace", escapeText(e.Namespace),
+			"rule", ruleNames(e.Rules))
+		RecordRefusal(e.derived, e.Namespace, PhaseUnknown, e.Rules)
 	}
 }
 

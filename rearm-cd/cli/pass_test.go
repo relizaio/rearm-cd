@@ -233,10 +233,9 @@ func TestTheCleanupGateCountsTheEntriesThatWereNotRefused(t *testing.T) {
 	})
 	t.Run("refused and skipped", func(t *testing.T) {
 		cleanupWorld(t)
-		// A target entry without a version is skipped: it is not checked. The
-		// integration type is read from an application with a version.
-		skipped := entry("ns-a---target", chartAddress)
-		skipped.Integration, skipped.Version, skipped.AppVersion = "TARGET", "", "9.9.9"
+		// A NONE entry is skipped: it is not checked.
+		skipped := entry("ns-a---held", chartAddress)
+		skipped.Integration = "NONE"
 		p := pass(t, world{export: cli.ExportJSON(refusedVersion("ns-a---shop"), skipped)})
 		if !holds(p.Commands(), uninstallGone) {
 			t.Fatalf("the cleanup did not run: %v", p.Commands())

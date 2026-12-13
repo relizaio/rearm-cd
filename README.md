@@ -171,6 +171,21 @@ Everything not listed here is removed by the agent as before. A deployment refus
 2. **Any other directory under `workspace/` whose name does not pass** (`DIRECTORY_NAME`): one restored from a backup or made by hand, or the old directory of a renamed product. It is left alone and counted under `unknownDirectories`, with up to ten names in the `export checked` line. Delete it by hand. If a record lies in it and its release should go, uninstall the release that the record names (the chart's name, in the record's namespace) first, unless a renamed product now owns the release.
 3. **A directory whose record the agent does not trust** (`RECORD`): the record's name is not the directory's, its namespace is not a valid name or not the one the directory's name begins with, its chart's name does not pass, or it cannot be read. The directory is kept and nothing is uninstalled; every pass logs one line `record refused` and reports it. Look at the record, then remove by hand: without Argo CD the Helm release named after the chart, in the namespace the directory's name begins with (the text before its first `---`); with Argo CD the Application named like the directory, in the secrets namespace; the SealedSecret and the Secret named like the directory and the SealedSecret `ecr-` plus that name, in the secrets namespace (all carry the label `reliza.io/name` with that name); then the directory. The report stops when the directory is gone.
 
+## Integration types
+
+A plan entry on ReARM can set the integration type of a deployment: `NONE` holds it and `UNINSTALL` uninstalls it. ReARM CD names a deployment by its namespace and product (in lower case, with a blank as a dash), and it decides the type of that name from every entry that names it, wherever those entries stand in the deployment data:
+
+| The entries for one namespace and product | What ReARM CD does |
+|---|---|
+| none with `NONE` or `UNINSTALL` | installs or upgrades the deployment |
+| `NONE` only (one or more) | holds it: leaves it as it runs, upgrades nothing |
+| `UNINSTALL` only (one or more) | uninstalls it |
+| both `NONE` and `UNINSTALL` | does neither: leaves the deployment as it runs, keeps its directory, and refuses the entry with the rule `TYPE_CONFLICT` |
+
+A refusal with `TYPE_CONFLICT` is reported like any other refusal (see above): one line `deployment refused` per pass and one row on the instance's page on ReARM. It ends when the plan entries of all instances for that namespace and product carry only one of the two types; nothing is to be done on the cluster. Any other type word (`TARGET`, for example) does not change what the agent does.
+
+The Helm release rearm-cd in the namespace rearm-cd, which is rearm-cd itself when it is installed as this README describes, is always managed: a NONE or UNINSTALL type set for it in the deployment data is not applied and is reported to ReARM with the rule OWN_CHART_TYPE. A rearm-cd installed under another namespace or release name is not covered: a plan entry that names its release is applied as for any other deployment. To uninstall rearm-cd, run helm uninstall.
+
 ## The watcher
 
 The watcher (image `rearm-watcher-app`, chart `rearm-watcher`) runs beside ReARM CD and reports to ReARM which images run in the namespaces it watches. On every pass, every 30 seconds plus 5 seconds per namespace, it lists the pods of each namespace and, when they changed since its last pass, sends that namespace's pod list with the rearm CLI under the sender id `<SENDER_ID><namespace>` (by default `default<namespace>`). A new pod sends every namespace once, because it starts with nothing to compare with.
