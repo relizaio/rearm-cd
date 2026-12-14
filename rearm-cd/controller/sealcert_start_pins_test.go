@@ -18,7 +18,8 @@ package controller
 // The start and the head of a pass run programs through package cli, whose
 // runner this package cannot replace, so these pins read controller.go: the
 // calls into cli, the conditions and the loops around them, in order. Log
-// lines and the pause are left out.
+// lines and the pause are left out. What the start does is run, through Loop
+// and the recording runner, in cli/sealcert_start_test.go.
 
 import (
 	"bytes"
