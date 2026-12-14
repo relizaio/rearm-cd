@@ -33,19 +33,19 @@ const pinRecordPath = "workspace/ns-a---shop/" + RecordedDeloyedData
 // the release uninstalled by helm.
 func pinHelmCommands(chart string) []rec {
 	return []rec{
-		cmdOf(HelmApp, "uninstall", "--namespace=ns-a", "--", chart),
-		cmdOf(KubectlApp, "delete", "sealedsecret", "--selector=reliza.io/type=cdresource", "--selector=reliza.io/name=ns-a---shop", "--namespace=rearm-cd"),
-		cmdOf(KubectlApp, "delete", "sealedsecret", "--selector=reliza.io/type=cdresource", "--selector=reliza.io/name=ecr-ns-a---shop", "--namespace=rearm-cd"),
-		cmdOf(KubectlApp, "delete", "secret", "--selector=reliza.io/type=cdresource", "--selector=reliza.io/name=ns-a---shop", "--namespace=rearm-cd"),
+		cmdOf(HelmApp, "uninstall", "--namespace=ns-a", "--ignore-not-found", "--", chart),
+		cmdOf(KubectlApp, "delete", "sealedsecret", "--selector=reliza.io/type=cdresource,reliza.io/name=ns-a---shop", "--namespace=rearm-cd"),
+		cmdOf(KubectlApp, "delete", "sealedsecret", "--selector=reliza.io/type=cdresource,reliza.io/name=ecr-ns-a---shop", "--namespace=rearm-cd"),
+		cmdOf(KubectlApp, "delete", "secret", "--selector=reliza.io/type=cdresource,reliza.io/name=ns-a---shop", "--namespace=rearm-cd"),
 	}
 }
 
 func pinArgoCommands() []rec {
 	return []rec{
-		cmdOf(KubectlApp, "delete", "application", "--selector=reliza.io/type=cdresource", "--selector=reliza.io/name=ns-a---shop", "--namespace=rearm-cd"),
-		cmdOf(KubectlApp, "delete", "sealedsecret", "--selector=reliza.io/type=cdresource", "--selector=reliza.io/name=ns-a---shop", "--namespace=rearm-cd"),
-		cmdOf(KubectlApp, "delete", "sealedsecret", "--selector=reliza.io/type=cdresource", "--selector=reliza.io/name=ecr-ns-a---shop", "--namespace=rearm-cd"),
-		cmdOf(KubectlApp, "delete", "secret", "--selector=reliza.io/type=cdresource", "--selector=reliza.io/name=ns-a---shop", "--namespace=rearm-cd"),
+		cmdOf(KubectlApp, "delete", "application", "--selector=reliza.io/type=cdresource,reliza.io/name=ns-a---shop", "--namespace=rearm-cd"),
+		cmdOf(KubectlApp, "delete", "sealedsecret", "--selector=reliza.io/type=cdresource,reliza.io/name=ns-a---shop", "--namespace=rearm-cd"),
+		cmdOf(KubectlApp, "delete", "sealedsecret", "--selector=reliza.io/type=cdresource,reliza.io/name=ecr-ns-a---shop", "--namespace=rearm-cd"),
+		cmdOf(KubectlApp, "delete", "secret", "--selector=reliza.io/type=cdresource,reliza.io/name=ns-a---shop", "--namespace=rearm-cd"),
 	}
 }
 
@@ -71,7 +71,7 @@ func pinCleanup(t *testing.T, argo bool, record string) ([]rec, []DeployFailure,
 	if err != nil {
 		t.Fatal(err)
 	}
-	DeleteObsoleteDeployment(name)
+	DeleteObsoleteDeployment(name, ReleaseOwners{})
 	var fields []zapcore.Field
 	lines := 0
 	for _, e := range logs.All() {

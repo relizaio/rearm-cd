@@ -148,7 +148,7 @@ func singleLoopRun() {
 				"heldBack", namesOf(obsolete),
 				"heldBackReported", held)
 		default:
-			deleteObsoleteDeployments(obsolete)
+			deleteObsoleteDeployments(obsolete, existingDeployments, rlzDeployments)
 		}
 
 		if didDeploy {
@@ -223,10 +223,34 @@ func obsoleteDirectories(existingDeployments *map[cli.DeploymentName]bool) []cli
 	return obsolete
 }
 
-func deleteObsoleteDeployments(obsolete []cli.DeploymentName) {
+// deleteObsoleteDeployments cleans up the obsolete directories in the order of
+// their names. Without Argo CD the owners of the pass's releases are made once,
+// and only when an obsolete directory has a record. A directory whose cleanup
+// failed is reported by the cleanup itself; the others go on.
+func deleteObsoleteDeployments(obsolete []cli.DeploymentName, existing map[cli.DeploymentName]bool, managed []cli.RearmDeployment) {
+	var owners cli.ReleaseOwners
 	for _, name := range obsolete {
-		cli.DeleteObsoleteDeployment(name)
+		if cli.HasRecord(name) {
+			owners = cli.OwnersOfPass(managed, markedNames(existing))
+			break
+		}
 	}
+	for _, name := range obsolete {
+		cli.DeleteObsoleteDeployment(name, owners)
+	}
+}
+
+// markedNames are the directories an entry of the pass marked, in the order of
+// their names.
+func markedNames(existing map[cli.DeploymentName]bool) []cli.DeploymentName {
+	var marked []cli.DeploymentName
+	for name, isMarked := range existing {
+		if isMarked {
+			marked = append(marked, name)
+		}
+	}
+	sort.Slice(marked, func(i, j int) bool { return marked[i].String() < marked[j].String() })
+	return marked
 }
 
 // namesOf lists at most maxNamesLogged names, escaped as the export summary
