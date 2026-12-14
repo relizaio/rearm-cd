@@ -43,7 +43,10 @@ func TestTheReadmeNamesPatchAndNotUpdateForTheKindsApplyWrites(t *testing.T) {
 		"a missing `patch` on Applications fails every deployment, of any credential type, with `HELM_INSTALL` and `RBAC_FORBIDDEN`",
 		"also sends `watch`",
 		"`pending-upgrade`",
-		"cluster-wide `list` on Secrets",
+		// The mutant coder's round 5: the start lists pods first, then Secrets,
+		// and the watcher's Deployment is read on every pass.
+		"cluster-wide `list` on pods and on Secrets",
+		"the Deployment `rearm-watcher-deployment` (`get` on Deployments in that namespace)",
 	} {
 		if !strings.Contains(bullet, want) {
 			t.Errorf("the bullet does not say %q: %s", want, bullet)

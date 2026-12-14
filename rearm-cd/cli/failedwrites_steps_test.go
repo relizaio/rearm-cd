@@ -128,11 +128,14 @@ func TestAGoodEntryAfterAFailedOneDoesNotLetTheCleanupRun(t *testing.T) {
 	const first, second = "ns-a---aaa", "ns-a---zzz"
 	inWorkspace(t)
 	cli.WriteRecord(t, "ns-a---gone", "ns-a", "gone", "registry.example.com/charts/gone")
-	installed(t, second, "shop", "1.2.3")
+	// The two entries have two chart names: in standalone mode the chart name
+	// is the Helm release name, and rule SHARED_RELEASE refuses two names in
+	// one namespace that share it.
+	installed(t, second, "pets", "1.2.3")
 	if err := os.WriteFile("workspace/"+second+"/install-values.yaml", []byte("a: 1\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	w := world{export: cli.ExportJSON(credsEntry(first, chartAddress), entry(second, chartAddress)),
+	w := world{export: cli.ExportJSON(credsEntry(first, chartAddress), entry(second, "registry.example.com/charts/pets")),
 		delsecrets: hubCredsAnswer, namespaces: "ns-a"}
 	p := cli.RecordPassErr(t, func(program string, args []string) (string, string, bool) {
 		if program == string(cli.KubectlApp) && strings.Join(args, " ") == "apply --filename=workspace/"+first+"/reposecret.yaml" {
