@@ -337,6 +337,21 @@ Every value the chart writes into a manifest is quoted, so it stays one text wha
 
 The chart's tests (`deploy/rearm-watcher-helm/tests/run.sh`) render the chart with `helm template` for each case and check the output; run them with `bash deploy/rearm-watcher-helm/tests/run.sh` (set `HELM` to choose the helm binary). They are not packaged with the chart.
 
+## The sealing certificate
+
+ReARM seals secrets for this cluster with the certificate of the cluster's Sealed Secrets controller. ReARM CD reads that certificate from the controller when it starts and every ten minutes, and sends it to ReARM.
+
+- ReARM stores the first certificate it is sent, and answers yes when it is sent the one it holds.
+- ReARM refuses a different certificate sent by ReARM CD. This is on purpose: the cluster's key alone cannot change the certificate that secrets are sealed for. ReARM CD then logs `sealing certificate not confirmed by the hub` once and keeps working.
+- This happens on every cluster after a while. By default the controller makes itself a new key every 30 days and keeps the old ones. ReARM goes on sealing for the certificate it holds, and the controller opens that as long as it keeps the older key. Nothing needs to be done.
+- To move ReARM to the controller's newest certificate, or after the controller's keys were lost or replaced (deployments with secrets then fail in the phase SECRETS): a user who may change the cluster in ReARM opens its page, edits the property `SEALED_SECRETS_CERT` and pastes what `kubeseal --fetch-cert` prints. ReARM checks that the text is a certificate. Within ten minutes ReARM CD logs `sealing certificate confirmed by the hub`.
+- Deleting the property works too: ReARM CD registers the controller's certificate at its next check. Until then ReARM cannot hand out secrets for the cluster, and it stores the first certificate that arrives with the cluster's key. Prefer the edit.
+- `workspace/sealedCert.pem` holds the last certificate ReARM confirmed to this agent.
+
+Under `DRY_RUN=true` the check reads the controller's certificate but sends nothing to ReARM and writes no `sealedCert.pem`; it logs one `DRY_RUN: would execute` line for the registration.
+
+An earlier version may have recorded a certificate that ReARM had refused. This version asks ReARM at every check, so you may see the line `sealing certificate not confirmed by the hub` once after the upgrade. It needs no action unless deployments with secrets fail.
+
 ## Workspace Backup to S3
 
 ReARM CD can periodically back up the workspace directory to an S3 bucket. Backups are encrypted with AES-256-CBC before upload.
@@ -429,7 +444,7 @@ every other case a restore must not bring back:
 | the unpacked chart and its `.tgz` | with a matching `last_version` the stored chart is used for the next install |
 | `objects.json` | it names the objects ReARM CD made by their ids. For an object that was made anew since, ReARM CD refuses the deployment until the file is removed |
 | `install-values.yaml`, `argo-app.yaml`, `rearm-custom-values.yaml`, `reposecret.yaml` | they are written again before use. An old copy only puts old secrets back on the volume |
-| `sealedCert.pem`, the directory `watcher/` | marks that the sealing certificate was sent and which watcher was installed. Without them ReARM CD sends and installs once more |
+| `sealedCert.pem`, the directory `watcher/` | hold the last sealing certificate ReARM confirmed and which watcher was installed. A restored copy of the certificate changes one log field until the next check; ReARM CD asks ReARM at every check in any case, and installs the watcher once more |
 
 That leaves nothing worth copying, which is why the empty workspace is the
 supported way.

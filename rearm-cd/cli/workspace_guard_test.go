@@ -49,10 +49,13 @@ var helperFiles = map[string]bool{"cli/workspace.go": true, "cli/unpack.go": tru
 var elsewhere = map[string]bool{
 	"cli/deployfailure.go:ReportDeployFailures": true,
 	"cli/backup.go:runBackup":                   true,
-	"cli/cli.go:SetSealedCertificateOnTheHub":   true,
 	"cli/watcher.go:isWatcherConfigUpdated":     true,
 	"cli/watcher.go:recordWatcherConfig":        true,
 	"cli/retired.go:RemoveRetiredFiles":         true,
+	// The sealing certificate check reads the copy at the top of the workspace
+	// and replaces it by a temporary file and a rename (TPF-356).
+	"cli/sealcert.go:CheckSealingCertificate": true,
+	"cli/sealcert.go:writeSealedCertCopy":     true,
 	// The watcher's own files (its directory, values file and record), not a
 	// deployment directory; they came with TPF-362.
 	"cli/watcher.go:writeWatcherValues":       true,

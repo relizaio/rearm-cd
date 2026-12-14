@@ -16,8 +16,12 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN 
 package controller
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -45,5 +49,62 @@ func TestOnlyCheckedNamesAreDeploymentDirectories(t *testing.T) {
 	}
 	if !reflect.DeepEqual(unknown, []string{"Ns---x", "ns-a---a_b", "x"}) {
 		t.Fatalf("unknown directories %q", unknown)
+	}
+}
+
+// The sealing certificate is checked once at start and at the head of every
+// pass (TPF-356): the first statement of singleLoopRun is the check that runs
+// when one is due, and loopInit makes the first check. The old registration is
+// gone.
+func TestTheSealingCertificateIsCheckedAtStartAndAtTheHeadOfEveryPass(t *testing.T) {
+	src, err := os.ReadFile("controller.go")
+	if err != nil {
+		t.Skip("controller.go is not in the build context")
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), "controller.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	callOf := func(fn *ast.FuncDecl, index int) string {
+		if len(fn.Body.List) <= index {
+			return ""
+		}
+		stmt, ok := fn.Body.List[index].(*ast.ExprStmt)
+		if !ok {
+			return ""
+		}
+		call, ok := stmt.X.(*ast.CallExpr)
+		if !ok {
+			return ""
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return ""
+		}
+		return sel.Sel.Name
+	}
+	found := map[string]bool{}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		switch fn.Name.Name {
+		case "singleLoopRun":
+			found["pass"] = callOf(fn, 0) == "CheckSealingCertificateIfDue"
+		case "loopInit":
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "CheckSealingCertificate" {
+					found["start"] = true
+				}
+				return true
+			})
+		}
+	}
+	if !found["pass"] || !found["start"] {
+		t.Fatalf("the checks are not in place: %v", found)
+	}
+	if strings.Contains(string(src), "SetSealedCertificateOnTheHub") || strings.Contains(string(src), "GetSealedCert") {
+		t.Fatal("the old registration is still called")
 	}
 }

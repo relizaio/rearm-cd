@@ -124,33 +124,36 @@ func dirFiles(t *testing.T, dir string) map[string]string {
 	return found
 }
 
-// T-5638: the certificate, under dry run and not.
+// T-5638: the certificate, under dry run and not. The check reads the
+// controller's certificate (a read, so it runs), and under dry run it sends
+// nothing to the hub and writes no copy.
 func TestTheCertificateIsRegisteredAndKeptOnlyWhenNotADryRun(t *testing.T) {
-	registration := cmdOf(RearmCliApp, "devops", "setsecretcert", "--cert=CERT")
+	fetch := cmdOf(KubesealApp, "--fetch-cert")
+	registration := cmdOf(RearmCliApp, "devops", "setsecretcert", "--cert="+b64PemA)
 	t.Run("dry run", func(t *testing.T) {
-		withAgentState(t)
-		t.Chdir(t.TempDir())
-		writeFile(t, "workspace/keep", "x")
+		g := newCertRig(t)
 		DryRun = true
-		r := record(t, nil)
-		logs := observeLog(t)
-		SetSealedCertificateOnTheHub("CERT")
-		assertCommands(t, r)
+		g.sealOut, g.cli = "PEM-A", ok("true")
+		if got := CheckSealingCertificate(t0); got != CertDryRun {
+			t.Fatalf("outcome %v", got)
+		}
+		assertCommands(t, g.r, fetch)
 		if exists("workspace/sealedCert.pem") {
 			t.Fatal("the certificate file was written")
 		}
-		if got := len(logs.FilterMessageSnippet("DRY_RUN: would execute").All()); got != 1 {
-			t.Fatalf("%d DRY_RUN lines: %v", got, logs.All())
+		if got := len(g.logs.FilterMessageSnippet("DRY_RUN: would execute").All()); got != 1 {
+			t.Fatalf("%d DRY_RUN lines: %v", got, g.logs.All())
+		}
+		if got := len(g.logs.FilterMessageSnippet(msgRefused).All()); got != 0 {
+			t.Fatalf("a dry run warned of a refusal: %v", g.logs.All())
 		}
 	})
 	t.Run("a normal pass", func(t *testing.T) {
-		withAgentState(t)
-		t.Chdir(t.TempDir())
-		writeFile(t, "workspace/keep", "x")
-		r := record(t, nil)
-		SetSealedCertificateOnTheHub("CERT")
-		assertCommands(t, r, registration)
-		if got := readFile(t, "workspace/sealedCert.pem"); got != "CERT" {
+		g := newCertRig(t)
+		g.sealOut, g.cli = "PEM-A", ok("true")
+		CheckSealingCertificate(t0)
+		assertCommands(t, g.r, fetch, registration)
+		if got := readFile(t, "workspace/sealedCert.pem"); got != b64PemA {
 			t.Fatalf("certificate file %q", got)
 		}
 	})
