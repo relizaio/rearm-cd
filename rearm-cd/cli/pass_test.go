@@ -22,6 +22,7 @@ package cli_test
 
 import (
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -45,6 +46,27 @@ type world struct {
 	delsecrets string
 }
 
+// pull stands in for helm pull: it writes a good archive of the chart named
+// by the last argument into the --destination.
+func (w world) pull(args []string) {
+	var destination string
+	for _, a := range args {
+		if d, ok := strings.CutPrefix(a, "--destination="); ok {
+			destination = d
+		}
+	}
+	chart := path.Base(args[len(args)-1])
+	if destination == "" {
+		return
+	}
+	if err := os.MkdirAll(destination, 0700); err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(filepath.Join(destination, chart+"-1.2.3.tgz"), cli.GoodChartArchive(nil, chart), 0600); err != nil {
+		panic(err)
+	}
+}
+
 func (w world) answer(program string, args []string) (string, bool) {
 	joined := strings.Join(args, " ")
 	switch {
@@ -54,6 +76,10 @@ func (w world) answer(program string, args []string) (string, bool) {
 		return `{"properties":[]}`, false
 	case program == string(cli.RearmCliApp) && strings.HasPrefix(joined, "devops delsecrets"):
 		return w.delsecrets, false
+	case program == string(cli.HelmApp) && len(args) > 0 && args[0] == "pull":
+		// A pull that works: a good archive of the chart in the destination.
+		w.pull(args)
+		return "", false
 	case program == string(cli.KubectlApp) && strings.HasPrefix(joined, "get namespaces"):
 		return w.namespaces, w.namespaces == ""
 	case program == string(cli.KubectlApp) && strings.HasPrefix(joined, "get deployment"):
@@ -72,6 +98,7 @@ func inWorkspace(t *testing.T) {
 	}
 	t.Setenv("REARM_URI", "https://rearm.example.com")
 	cli.WithAgentState(t)
+	cli.ResetChartWalks()
 	cli.ResetExportSummary()
 }
 

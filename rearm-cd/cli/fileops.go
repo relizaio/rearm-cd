@@ -20,14 +20,10 @@ package cli
 // Nothing here starts a program.
 
 import (
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
-	"os"
-	"path/filepath"
+	"io/fs"
 	"strings"
 )
 
@@ -91,38 +87,26 @@ func firstFieldsJoined(lines []string) string {
 	return b.String()
 }
 
-// removeChartFiles removes the unpacked chart and its archives from a
-// deployment's directory: `rm -rf <dir><chart>/` and `rm -rf <dir><chart>*.tgz`.
-// The chart part is never read as a pattern. A chart part of "." or ".." is
-// refused and nothing is removed: rm refuses both, os.RemoveAll only the first,
-// and ".." would empty the directory above.
+// removeChartFiles removes the unpacked chart from a deployment's directory:
+// `rm -rf <dir><chart>/`. The archives are not touched: the stored archive is
+// replaced by the download (cli/workspace.go). A chart part of "." or ".." is
+// refused and nothing is removed: ".." would empty the directory above.
 func removeChartFiles(dir string, chart string) {
-	if chart == "." || chart == ".." {
+	if chart == "." || chart == ".." || chart == "" {
 		sugar.Error("refused to remove the chart files of ", dir, ": the chart part is ", chart)
 		return
 	}
-	if err := os.RemoveAll(dir + chart + "/"); err != nil {
-		sugar.Error("Failed to remove unpacked chart: ", err)
-	}
-	entries, err := os.ReadDir(dir)
+	d, err := openDeployment(dir)
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			sugar.Error("Failed to read the deployment directory: ", err)
+		if !errors.Is(err, fs.ErrNotExist) {
+			sugar.Error("Failed to open the deployment directory: ", err)
 		}
 		return
 	}
-	for _, e := range entries {
-		name := e.Name()
-		if len(name) < len(chart)+len(".tgz") || !strings.HasPrefix(name, chart) || !strings.HasSuffix(name, ".tgz") {
-			continue
-		}
-		// The shell's * does not match a leading dot.
-		if chart == "" && strings.HasPrefix(name, ".") {
-			continue
-		}
-		if err := os.RemoveAll(dir + name); err != nil {
-			sugar.Error("Failed to remove chart archive: ", err)
-		}
+	defer d.Close()
+	d.forgetChart(chart)
+	if err := d.removeAll(chart); err != nil {
+		sugar.Error("Failed to remove unpacked chart: ", err)
 	}
 }
 
@@ -130,16 +114,14 @@ func removeChartFiles(dir string, chart string) {
 // .tgz and do not begin with a dot, sorted, each with the directory in front.
 // The directory itself is never read as a pattern.
 func chartArchives(dir string) []string {
-	entries, err := os.ReadDir(dir)
+	d, err := openDeployment(dir)
 	if err != nil {
 		return nil
 	}
+	defer d.Close()
 	var archives []string
-	for _, e := range entries {
-		name := e.Name()
-		if strings.HasSuffix(name, ".tgz") && !strings.HasPrefix(name, ".") {
-			archives = append(archives, dir+name)
-		}
+	for _, name := range d.archiveNames() {
+		archives = append(archives, dir+name)
 	}
 	return archives
 }
@@ -148,9 +130,14 @@ func chartArchives(dir string) []string {
 // breaks removed: the lower-case hex SHA-256 of every archive, joined with
 // nothing. No archive: the empty text.
 func chartDigests(dir string) string {
+	d, err := openDeployment(dir)
+	if err != nil {
+		return ""
+	}
+	defer d.Close()
 	var b strings.Builder
-	for _, archive := range chartArchives(dir) {
-		digest, err := fileSha256(archive)
+	for _, name := range d.archiveNames() {
+		digest, err := d.sha256Of(name)
 		if err != nil {
 			sugar.Error("Failed to compute chart digest: ", err)
 			continue
@@ -160,19 +147,9 @@ func chartDigests(dir string) string {
 	return b.String()
 }
 
-// fileSha256 is the lower-case hex SHA-256 of a file.
-func fileSha256(path string) (string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:]), nil
-}
-
 // writeLastVersion is `echo <version> > <file>`: the version and a line break.
-func writeLastVersion(path string, version string) error {
-	return os.WriteFile(path, []byte(version+"\n"), 0644)
+func writeLastVersion(d *deploymentDir, version string) error {
+	return d.writeFile(LastVersionFile, []byte(version+"\n"), 0644)
 }
 
 // noLastVersion is what a missing or unusable last_version reads as.
@@ -181,40 +158,36 @@ const noLastVersion = "none"
 // maxLastVersionBytes is the largest last_version that is read.
 const maxLastVersionBytes = 256
 
-// readLastVersion is `cat <file> || echo -n 'none'`, for a file of at most
-// 256 bytes; a larger one reads as none too.
-func readLastVersion(path string) string {
-	f, err := os.Open(path)
+// readLastVersion is `cat <file> || echo -n 'none'`, for a regular file of at
+// most 256 bytes; anything else reads as none.
+func readLastVersion(d *deploymentDir) string {
+	data, err := d.readFile(LastVersionFile, maxLastVersionBytes)
 	if err != nil {
-		return noLastVersion
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxLastVersionBytes+1))
-	if err != nil || len(data) > maxLastVersionBytes {
 		return noLastVersion
 	}
 	return string(data)
 }
 
-// copyPrevValues is `cp <src> <dst> || echo 'no prev values file present yet' > <dst>`.
-// It returns an error only when the fallback write fails too.
-func copyPrevValues(src string, dst string) error {
-	if err := copyFile(src, dst); err == nil {
+// copyPrevValues is `cp values-diff.yaml values-diff-prev.yaml || echo 'no
+// prev values file present yet' > values-diff-prev.yaml`. It returns an error
+// only when the fallback write fails too.
+func copyPrevValues(d *deploymentDir) error {
+	if err := copyFile(d, ValuesDiff, ValuesDiffPrev); err == nil {
 		return nil
 	}
-	return os.WriteFile(dst, []byte(noPrevValuesText), 0644)
+	return d.writeFile(ValuesDiffPrev, []byte(noPrevValuesText), 0644)
 }
 
-func copyFile(src string, dst string) error {
-	info, err := os.Stat(src)
+func copyFile(d *deploymentDir, src string, dst string) error {
+	info, err := d.regularInfo(src)
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(src)
+	data, err := d.readFile(src, maxValuesFileBytes)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(dst, data, info.Mode().Perm())
+	return d.writeFile(dst, data, info.Mode().Perm())
 }
 
 // setChartAppVersion replaces every line that begins with appVersion: by
@@ -223,16 +196,17 @@ func copyFile(src string, dst string) error {
 // and a version that looks like a number stays a text. Every other byte stays,
 // and the file is replaced through a temporary file in the same directory.
 // Without such a line the file is not touched. A version with a line break is
-// still refused, as a second line behind the rule APP_VERSION.
-func setChartAppVersion(path string, version string) error {
+// still refused, as a second line behind the rule APP_VERSION. chartFile is
+// the Chart.yaml of the chart, relative to the deployment directory.
+func setChartAppVersion(d *deploymentDir, chartFile string, version string) error {
 	if strings.Contains(version, "\n") {
 		return errors.New("refused to set the chart's appVersion: the version holds a line break")
 	}
-	info, err := os.Stat(path)
+	info, err := d.regularInfo(chartFile)
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(path)
+	data, err := d.readFile(chartFile, maxChartFileBytes)
 	if err != nil {
 		return err
 	}
@@ -252,25 +226,8 @@ func setChartAppVersion(path string, version string) error {
 	if !changed {
 		return nil
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".chart-app-version-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	_, writeErr := tmp.WriteString(strings.Join(lines, ""))
-	closeErr := tmp.Close()
-	if writeErr == nil {
-		writeErr = closeErr
-	}
-	if writeErr == nil {
-		writeErr = os.Chmod(tmpName, info.Mode().Perm())
-	}
-	if writeErr == nil {
-		writeErr = os.Rename(tmpName, path)
-	}
-	if writeErr != nil {
-		os.Remove(tmpName)
-		return fmt.Errorf("set the chart's appVersion: %w", writeErr)
+	if err := d.writeFile(chartFile, []byte(strings.Join(lines, "")), info.Mode().Perm()); err != nil {
+		return fmt.Errorf("set the chart's appVersion: %w", err)
 	}
 	return nil
 }

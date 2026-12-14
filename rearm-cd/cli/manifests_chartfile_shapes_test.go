@@ -53,7 +53,7 @@ func TestAKeyOfAnotherCaseIsNotTheAppVersionKey(t *testing.T) {
 	} {
 		path := t.TempDir() + "/Chart.yaml"
 		writeFile(t, path, in)
-		if err := setChartAppVersion(path, "2.0.1"); err != nil {
+		if err := setAppVersionAt(path, "2.0.1"); err != nil {
 			t.Fatal(err)
 		}
 		if got := readFile(t, path); got != in {
@@ -62,7 +62,7 @@ func TestAKeyOfAnotherCaseIsNotTheAppVersionKey(t *testing.T) {
 	}
 	path := t.TempDir() + "/Chart.yaml"
 	writeFile(t, path, "AppVersion: x\nappVersion: 1\nAPPVERSION: y\nappversion: z\n")
-	if err := setChartAppVersion(path, "2.0.1"); err != nil {
+	if err := setAppVersionAt(path, "2.0.1"); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := readFile(t, path), "AppVersion: x\nappVersion: \"2.0.1\"\nAPPVERSION: y\nappversion: z\n"; got != want {
@@ -94,7 +94,7 @@ func TestAChartFileWithoutTheKeyIsTheSameFileWhateverItsLength(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := setChartAppVersion(path, "2.0.1"); err != nil {
+		if err := setAppVersionAt(path, "2.0.1"); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		after, err := os.Stat(path)
@@ -120,7 +120,7 @@ func TestAChartFileThatHasTheKeyIsChangedWhateverItsLength(t *testing.T) {
 		} {
 			path := t.TempDir() + "/Chart.yaml"
 			writeFile(t, path, row[0])
-			if err := setChartAppVersion(path, "V2.0.1+Build.5"); err != nil {
+			if err := setAppVersionAt(path, "V2.0.1+Build.5"); err != nil {
 				t.Fatal(err)
 			}
 			if got := readFile(t, path); got != row[1] {

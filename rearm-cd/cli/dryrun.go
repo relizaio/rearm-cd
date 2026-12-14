@@ -15,8 +15,6 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN 
 */
 package cli
 
-import "os"
-
 // DryRunPreview is what a dry run finds for one deployment of the export. It
 // is a word of its own, not a boolean: a fourth finding may join.
 type DryRunPreview int
@@ -49,7 +47,7 @@ func PreviewDeployment(rd *RearmDeployment) DryRunPreview {
 	result := PreviewUnchanged
 	if recorded != planned {
 		result = PreviewDownloadAndInstall
-	} else if _, err := os.Stat(groupPath + GetChartNameFromDeployment(rd) + "/Chart.yaml"); err != nil {
+	} else if !regularFileInDeployment(groupPath, GetChartNameFromDeployment(rd)+"/Chart.yaml") {
 		result = PreviewDownloadAndInstall
 	} else if !IsFirstInstallDone(rd) {
 		result = PreviewInstall

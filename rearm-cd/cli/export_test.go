@@ -139,3 +139,24 @@ func WithArgo(t *testing.T) {
 	t.Helper()
 	argoInfo = ArgoInfo{IsArgoDetected: true, IsArgoEnabled: true, ArgoNamespace: "argocd"}
 }
+
+// GoodChartArchive is a good archive of a chart, as bytes.
+func GoodChartArchive(t testing.TB, chart string) []byte { return goodArchive(t, chart) }
+
+// ResetChartWalks forgets which chart directories were walked or unpacked by
+// this process.
+func ResetChartWalks() { resetWalkedCharts() }
+
+func resetWalkedCharts() {
+	walkedMu.Lock()
+	walkedCharts = map[string]bool{}
+	walkedMu.Unlock()
+}
+
+// LinkChartArchive is an archive of a chart that holds a symbolic link.
+func LinkChartArchive(t testing.TB, chart string) []byte {
+	return buildArchive(t,
+		tarEntry{name: chart + "/Chart.yaml", body: "name: " + chart + "\n"},
+		tarEntry{name: chart + "/link", typeflag: 50, link: "/etc/passwd"}, // tar.TypeSymlink
+	)
+}

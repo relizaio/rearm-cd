@@ -593,7 +593,7 @@ func ResolveEcrCredentials(rd *RearmDeployment, sealed ComponentAuth, helmInfo H
 	// An earlier version wrote the token into this file: removed on every
 	// pass that is not a dry run. A dry run does not enter the deployment
 	// step, so it removes nothing on the volume.
-	if err := os.Remove(groupPath + RepositorySecretManifest); err != nil && !os.IsNotExist(err) {
+	if err := removeInDeployment(groupPath, RepositorySecretManifest); err != nil {
 		sugar.Error("Failed to remove the old repository Secret file: ", err)
 	}
 	url := helmInfo.RepoUri

@@ -175,16 +175,19 @@ func TestClassicPullAddsUpdatesAndPulls(t *testing.T) {
 	})
 }
 
-func TestDownloadRemovesOldFilesTriesBothTransportsAndUnpacks(t *testing.T) {
+// The adapted T-3638: nothing is removed before the pull, the destination is
+// the one below the download directory, the store step follows, and there is
+// no tar command.
+func TestDownloadPullsIntoItsOwnDirectoryTriesBothTransportsAndUnpacksInGo(t *testing.T) {
 	withAgentState(t)
 	t.Chdir(t.TempDir())
 	rd := goldenDeployment()
-	archive := goldenDir + "shop-1.2.3.tgz"
+	destination := goldenDir + ".pull/pad/out"
 	leftover := false
 	failOci := false
 	leaveArchive := true
 	r := record(t, func(c command, n int) (runResult, error) {
-		if n == 0 && (exists(goldenDir+"shop/Chart.yaml") || exists(goldenDir+"shop-0.9.0.tgz")) {
+		if n == 0 && !(exists(goldenDir+"shop/Chart.yaml") && exists(goldenDir+"shop-0.9.0.tgz")) {
 			leftover = true
 		}
 		if c.program == HelmApp && c.args[0] == "pull" {
@@ -192,7 +195,7 @@ func TestDownloadRemovesOldFilesTriesBothTransportsAndUnpacks(t *testing.T) {
 				return failWith("", "not an oci registry")
 			}
 			if leaveArchive {
-				writeFile(t, archive, "x")
+				writeFile(t, destination+"/shop-1.2.3.tgz", string(goodArchive(t, "shop")))
 			}
 		}
 		return runResult{}, nil
@@ -204,36 +207,49 @@ func TestDownloadRemovesOldFilesTriesBothTransportsAndUnpacks(t *testing.T) {
 		r.reset()
 		leftover = false
 	}
-	ociPull := cmdOf(HelmApp, "pull", "--version=1.2.3", "--destination="+goldenDir, "--", "oci://registry.example.com/charts/shop")
+	ociPull := cmdOf(HelmApp, "pull", "--version=1.2.3", "--destination="+destination, "--", "oci://registry.example.com/charts/shop")
 	classic := []rec{
 		cmdOf(HelmApp, "repo", "add", "--force-update", "--", "shop", "https://registry.example.com/charts"),
 		cmdOf(HelmApp, "repo", "update", "--", "shop"),
-		cmdOf(HelmApp, "pull", "--version=1.2.3", "--destination="+goldenDir, "--", "shop/shop"),
+		cmdOf(HelmApp, "pull", "--version=1.2.3", "--destination="+destination, "--", "shop/shop"),
 	}
-	untar := cmdOf(TarApp, "-xzvf", archive, "-C", goldenDir)
 	nocreds := &RegistryCredentials{Type: "NOCREDS"}
+	afterwards := func() {
+		t.Helper()
+		if !exists(goldenDir+"shop.tgz") || exists(goldenDir+"shop-0.9.0.tgz") || exists(goldenDir+".pull") {
+			t.Fatal("the archive was not stored under the chart's name, or a file was left")
+		}
+		if !exists(goldenDir+"shop/templates/a.yaml") || !strings.Contains(readFile(t, goldenDir+"shop/Chart.yaml"), "version: 1.2.3") {
+			t.Fatal("the new chart was not unpacked")
+		}
+	}
 
 	prepare()
 	if err := DownloadHelmChart(goldenDir, rd, nocreds, GetHelmRepoInfoFromDeployment(rd)); err != nil {
 		t.Fatal(err)
 	}
 	if leftover {
-		t.Fatal("the old chart files were still there at the first command")
+		t.Fatal("the old chart files were removed before the first command")
 	}
-	assertCommands(t, r, ociPull, untar)
+	assertCommands(t, r, ociPull)
+	afterwards()
 
 	prepare()
 	rdClassic := *rd
 	rdClassic.ArtUri = uncheckedAddress("https://registry.example.com/charts/shop")
-	DownloadHelmChart(goldenDir, &rdClassic, nocreds, GetHelmRepoInfoFromDeployment(&rdClassic))
-	assertCommands(t, r, append(append([]rec{}, classic...), untar)...)
+	if err := DownloadHelmChart(goldenDir, &rdClassic, nocreds, GetHelmRepoInfoFromDeployment(&rdClassic)); err != nil {
+		t.Fatal(err)
+	}
+	assertCommands(t, r, classic...)
+	afterwards()
 
 	prepare()
 	failOci = true
 	if err := DownloadHelmChart(goldenDir, rd, nocreds, GetHelmRepoInfoFromDeployment(rd)); err != nil {
 		t.Fatal(err)
 	}
-	assertCommands(t, r, append(append([]rec{ociPull}, classic...), untar)...)
+	assertCommands(t, r, append([]rec{ociPull}, classic...)...)
+	afterwards()
 	failOci = false
 
 	prepare()
@@ -242,6 +258,9 @@ func TestDownloadRemovesOldFilesTriesBothTransportsAndUnpacks(t *testing.T) {
 		t.Fatal("no archive must be an error")
 	}
 	assertCommands(t, r, ociPull)
+	if !exists(goldenDir+"shop/Chart.yaml") || !exists(goldenDir+"shop-0.9.0.tgz") || exists(goldenDir+".pull") {
+		t.Fatal("a refused download changed the deployment directory")
+	}
 }
 
 func TestCustomValuesAreAskedForWithTheProductAsOneArgument(t *testing.T) {
@@ -339,6 +358,10 @@ func TestValuesMergeTakesEachValuesFileAsOneArgument(t *testing.T) {
 
 func TestTagReplacementForDiffAndForInstall(t *testing.T) {
 	withAgentState(t)
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll(goldenDir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	r := record(t, nil)
 	golden := func(ns string) []rec {
 		return []rec{

@@ -73,10 +73,10 @@ func TestEveryFailedStepHoldsTheCleanupBack(t *testing.T) {
 			entry: func(e *cli.TestEntry) { e.AppVersion = "9.9.9" },
 			block: func(t *testing.T) {
 				chart := "workspace/" + group + "/shop/Chart.yaml"
-				if err := os.Remove(chart); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Mkdir(chart, 0700); err != nil {
+				// a Chart.yaml over the size limit of the helper is unreadable, so the
+				// app version cannot be taken from it (a directory would be answered by
+				// a new chart pull, so nothing would fail)
+				if err := os.Truncate(chart, 5<<20); err != nil {
 					t.Fatal(err)
 				}
 			}},
