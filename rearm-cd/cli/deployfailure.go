@@ -41,13 +41,13 @@ const (
 
 // Failure classes must match the DeploymentFailureClass enum accepted by ReARM.
 const (
-	ClassRbacForbidden      = "RBAC_FORBIDDEN"
-	ClassChartNotFound      = "CHART_NOT_FOUND"
-	ClassTimeout            = "TIMEOUT"
-	ClassImagePull          = "IMAGE_PULL"
-	ClassValuesInvalid      = "VALUES_INVALID"
+	ClassRbacForbidden       = "RBAC_FORBIDDEN"
+	ClassChartNotFound       = "CHART_NOT_FOUND"
+	ClassTimeout             = "TIMEOUT"
+	ClassImagePull           = "IMAGE_PULL"
+	ClassValuesInvalid       = "VALUES_INVALID"
 	ClassPreconditionMissing = "PRECONDITION_MISSING"
-	ClassUnknown            = "UNKNOWN"
+	ClassUnknown             = "UNKNOWN"
 )
 
 // maxBufferedFailures bounds the per-loop buffer. A cluster with many broken
@@ -212,6 +212,12 @@ func ReportDeployFailures() {
 	if len(failures) == 0 {
 		return
 	}
+	if DryRun {
+		// Nothing reaches ReARM and no temporary file is made; the buffer is
+		// drained so that it does not grow.
+		sugar.Infow("DRY_RUN: would report", "count", len(failures))
+		return
+	}
 	payload, err := json.Marshal(failures)
 	if err != nil {
 		sugar.Errorw("Unable to serialize deployment failures for reporting", "error", err)
@@ -298,6 +304,18 @@ const ecrAddressMessage = "refused by rearm-cd before any credentials are used, 
 	" The deployment is left as it runs." +
 	" Correct the chart address of the release, or the credential type of the component."
 
+// credentialHostMessage is the fixed sentence of rule CREDENTIAL_HOST.
+const credentialHostMessage = "refused by rearm-cd before any download, rule CREDENTIAL_HOST." +
+	" ReARM names another registry host for the credentials of this chart than the chart address of this entry." +
+	" No credentials were sent anywhere. The deployment is left as it runs." +
+	" Correct the chart address of the release."
+
+// credentialNoHostMessage is the fixed sentence of rule CREDENTIAL_NO_HOST.
+const credentialNoHostMessage = "refused by rearm-cd before any download, rule CREDENTIAL_NO_HOST." +
+	" ReARM answers registry credentials for the digest of this chart and names no registry host for them." +
+	" No credentials were sent anywhere. The deployment is left as it runs." +
+	" The deliverable that ReARM finds for this digest needs an identifier that starts with its registry host, as in registry.example.com/charts/name."
+
 // refusalMessage is the fixed sentence of a refusal. It holds no colon and no
 // equals sign, which the CLI would mask. The rules of the integration type
 // have sentences of their own.
@@ -307,6 +325,12 @@ func refusalMessage(rules []Rule) string {
 	}
 	if len(rules) == 1 && rules[0] == RuleOwnChartType {
 		return ownChartTypeMessage
+	}
+	if len(rules) == 1 && rules[0] == RuleCredentialHost {
+		return credentialHostMessage
+	}
+	if len(rules) == 1 && rules[0] == RuleCredentialNoHost {
+		return credentialNoHostMessage
 	}
 	if len(rules) == 1 && rules[0] == RuleEcrAddress {
 		return ecrAddressMessage
@@ -404,6 +428,7 @@ const maxUnknownDirectoryNames = 10
 
 type exportCounts struct {
 	entries, accepted, skipped, refused, unknownDirectories int
+	credentialsWithoutNamedHost                             int
 }
 
 var (
@@ -420,6 +445,8 @@ func LogExportChecked(d DecodedExport, unknownDirectories []string) {
 		skipped:            d.Skipped,
 		refused:            len(d.Refused),
 		unknownDirectories: len(unknownDirectories),
+
+		credentialsWithoutNamedHost: countWithoutNamedHost(),
 	}
 	exportCountsMu.Lock()
 	unchanged := lastExportCounts != nil && *lastExportCounts == counts
@@ -441,5 +468,6 @@ func LogExportChecked(d DecodedExport, unknownDirectories []string) {
 		"skipped", counts.skipped,
 		"refused", counts.refused,
 		"unknownDirectories", counts.unknownDirectories,
-		"unknownDirectoryNames", names)
+		"unknownDirectoryNames", names,
+		"credentialsWithoutNamedHost", counts.credentialsWithoutNamedHost)
 }

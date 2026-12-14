@@ -60,7 +60,7 @@ func InstallWatcher(namespacesForWatcher *map[string]bool) {
 		sugar.Info("Watcher config was updated, proceeding with install")
 		// The record says that this agent tried to install a watcher: it is
 		// written after every try, and not when the step ended before Helm.
-		if installWatcherRoutine(namespacesForWatcherStr) {
+		if installWatcherRoutine(namespacesForWatcherStr) && !DryRun {
 			recordWatcherConfig()
 		}
 	}
@@ -292,9 +292,13 @@ func installWatcherRoutine(namespacesForWatcherStr string) bool {
 	if len(rearmUri) < 1 {
 		sugar.Fatal("URI environment variable must be defined for watcher installation")
 	}
-	if err := writeWatcherValues(namespacesForWatcherStr, rearmUri); err != nil {
-		sugar.Errorw("could not write the watcher's values file; the watcher is not installed in this pass", "error", err)
-		return false
+	// Under dry run the values file is not written: the install is named in
+	// the log once and nothing is started.
+	if !DryRun {
+		if err := writeWatcherValues(namespacesForWatcherStr, rearmUri); err != nil {
+			sugar.Errorw("could not write the watcher's values file; the watcher is not installed in this pass", "error", err)
+			return false
+		}
 	}
 	retryLeft := 3
 	watcherInstalled := false

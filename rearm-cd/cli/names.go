@@ -35,20 +35,22 @@ import (
 type Rule string
 
 const (
-	RuleGroup         Rule = "GROUP"
-	RuleNamespace     Rule = "NAMESPACE"
-	RuleProduct       Rule = "PRODUCT"
-	RuleName          Rule = "NAME"
-	RuleChartAddress  Rule = "CHART_ADDRESS"
-	RuleChartPart     Rule = "CHART_PART"
-	RuleVersion       Rule = "VERSION"
-	RuleDigest        Rule = "DIGEST"
-	RuleValuesFile    Rule = "VALUES_FILE"
-	RuleAppVersion    Rule = "APP_VERSION"
-	RuleDirectoryName Rule = "DIRECTORY_NAME"
-	RuleRecord        Rule = "RECORD"
-	RuleLastVersion   Rule = "LAST_VERSION"
-	RuleChartArchive  Rule = "CHART_ARCHIVE"
+	RuleGroup            Rule = "GROUP"
+	RuleNamespace        Rule = "NAMESPACE"
+	RuleProduct          Rule = "PRODUCT"
+	RuleName             Rule = "NAME"
+	RuleChartAddress     Rule = "CHART_ADDRESS"
+	RuleChartPart        Rule = "CHART_PART"
+	RuleVersion          Rule = "VERSION"
+	RuleDigest           Rule = "DIGEST"
+	RuleValuesFile       Rule = "VALUES_FILE"
+	RuleAppVersion       Rule = "APP_VERSION"
+	RuleDirectoryName    Rule = "DIRECTORY_NAME"
+	RuleRecord           Rule = "RECORD"
+	RuleLastVersion      Rule = "LAST_VERSION"
+	RuleChartArchive     Rule = "CHART_ARCHIVE"
+	RuleCredentialHost   Rule = "CREDENTIAL_HOST"
+	RuleCredentialNoHost Rule = "CREDENTIAL_NO_HOST"
 	// RuleEcrAddress is the rule of the chart address of a component with
 	// credentials of the type ECR; it is not one of the rules of a value of
 	// the export and is never reported with another rule.
@@ -58,7 +60,7 @@ const (
 // ruleOrder is the fixed order in which broken rules are reported.
 var ruleOrder = []Rule{
 	RuleGroup, RuleNamespace, RuleProduct, RuleName, RuleChartAddress, RuleChartPart, RuleVersion,
-	RuleDigest, RuleValuesFile, RuleAppVersion, RuleDirectoryName, RuleRecord, RuleLastVersion, RuleChartArchive,
+	RuleDigest, RuleValuesFile, RuleAppVersion, RuleDirectoryName, RuleRecord, RuleLastVersion, RuleChartArchive, RuleCredentialHost, RuleCredentialNoHost,
 }
 
 // sortRules puts rule names into the fixed order and drops repeats.
@@ -253,6 +255,18 @@ type ChartAddress struct {
 }
 
 func (a ChartAddress) String() string { return a.text }
+
+// Host is the registry host of the address: the text between the optional
+// scheme and the first slash, with the port when the address names one, in
+// lower case. A default port is neither added nor removed.
+func (a ChartAddress) Host() string {
+	rest := a.text
+	if _, after, found := strings.Cut(rest, "://"); found {
+		rest = after
+	}
+	host, _, _ := strings.Cut(rest, "/")
+	return strings.ToLower(host)
+}
 
 // Part is the chart part, the text after the last slash.
 func (a ChartAddress) Part() ChartPart {

@@ -498,13 +498,15 @@ func TestObsoleteDeploymentIsUninstalledAndItsObjectsDeleted(t *testing.T) {
 	deletes := func(name string) []rec {
 		var out []rec
 		for _, d := range []struct{ kind, name string }{{"sealedsecret", name}, {"sealedsecret", "ecr-" + name}, {"secret", name}} {
-			out = append(out, cmdOf(KubectlApp, "delete", d.kind, "--selector=reliza.io/type=cdresource", "--selector=reliza.io/name="+d.name, "--namespace="+goldenAgentNs))
+			out = append(out, cmdOf(KubectlApp, "delete", d.kind, "--selector=reliza.io/type=cdresource,reliza.io/name="+d.name, "--namespace="+goldenAgentNs))
 		}
 		return out
 	}
-	uninstall := func(ns, chart string) rec { return cmdOf(HelmApp, "uninstall", "--namespace="+ns, "--", chart) }
+	uninstall := func(ns, chart string) rec {
+		return cmdOf(HelmApp, "uninstall", "--namespace="+ns, "--ignore-not-found", "--", chart)
+	}
 	app := func(name string) rec {
-		return cmdOf(KubectlApp, "delete", "application", "--selector=reliza.io/type=cdresource", "--selector=reliza.io/name="+name, "--namespace="+goldenAgentNs)
+		return cmdOf(KubectlApp, "delete", "application", "--selector=reliza.io/type=cdresource,reliza.io/name="+name, "--namespace="+goldenAgentNs)
 	}
 	name := uncheckedName(goldenName)
 	withRecord := func(t *testing.T, rec deployedRecord) DeploymentName {
@@ -515,7 +517,7 @@ func TestObsoleteDeploymentIsUninstalledAndItsObjectsDeleted(t *testing.T) {
 	}
 	rd := recordOf(goldenDeployment())
 
-	DeleteObsoleteDeployment(withRecord(t, rd))
+	DeleteObsoleteDeployment(withRecord(t, rd), ReleaseOwners{})
 	assertCommands(t, r, append([]rec{uninstall(goldenNs, goldenChart)}, deletes(goldenName)...)...)
 	if exists(goldenDir) {
 		t.Fatal("the directory is still there")
@@ -523,14 +525,14 @@ func TestObsoleteDeploymentIsUninstalledAndItsObjectsDeleted(t *testing.T) {
 
 	argoInfo.IsArgoEnabled = true
 	r.reset()
-	DeleteObsoleteDeployment(withRecord(t, rd))
+	DeleteObsoleteDeployment(withRecord(t, rd), ReleaseOwners{})
 	assertCommands(t, r, append([]rec{app(goldenName)}, deletes(goldenName)...)...)
 	argoInfo.IsArgoEnabled = false
 
 	r.reset()
 	os.MkdirAll(goldenDir, 0755)
-	DeleteObsoleteDeployment(name)
-	assertCommands(t, r)
+	DeleteObsoleteDeployment(name, ReleaseOwners{})
+	assertCommands(t, r, deletes(goldenName)...)
 	if exists(goldenDir) {
 		t.Fatal("the directory without a record is still there")
 	}
@@ -540,7 +542,7 @@ func TestObsoleteDeploymentIsUninstalledAndItsObjectsDeleted(t *testing.T) {
 	r.reset()
 	noName := rd
 	noName.Name = ""
-	DeleteObsoleteDeployment(withRecord(t, noName))
+	DeleteObsoleteDeployment(withRecord(t, noName), ReleaseOwners{})
 	assertCommands(t, r)
 	if !exists(goldenDir) {
 		t.Fatal("the directory of a refused record was removed")
@@ -552,7 +554,7 @@ func TestObsoleteDeploymentIsUninstalledAndItsObjectsDeleted(t *testing.T) {
 		v.ArtUri = "registry.example.com/charts/" + s
 		v.Namespace = s
 		v.Name = s
-		DeleteObsoleteDeployment(withRecord(t, v))
+		DeleteObsoleteDeployment(withRecord(t, v), ReleaseOwners{})
 		assertCommands(t, r)
 	})
 }

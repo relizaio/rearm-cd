@@ -171,7 +171,7 @@ func TestTheCleanupTakesTheDirectoriesInTheOrderOfTheirNames(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		release := fmt.Sprintf("d%d", i)
 		cli.WriteRecord(t, "ns-a---"+release, "ns-a", release, "registry.example.com/charts/"+release)
-		want = append(want, cli.CmdOf(cli.HelmApp, "uninstall", "--namespace=ns-a", "--", release))
+		want = append(want, cli.CmdOf(cli.HelmApp, "uninstall", "--namespace=ns-a", "--ignore-not-found", "--", release))
 	}
 	// ns-a---gone sorts after the eight.
 	want = append(want, uninstallGone)

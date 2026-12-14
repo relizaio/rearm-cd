@@ -133,7 +133,7 @@ func TestAGoodEntryAfterAFailedOneDoesNotLetTheCleanupRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := world{export: cli.ExportJSON(credsEntry(first, chartAddress), entry(second, chartAddress)),
-		delsecrets: credsAnswer, namespaces: "ns-a"}
+		delsecrets: hubCredsAnswer, namespaces: "ns-a"}
 	p := cli.RecordPassErr(t, func(program string, args []string) (string, string, bool) {
 		if program == string(cli.KubectlApp) && strings.Join(args, " ") == "apply --filename=workspace/"+first+"/reposecret.yaml" {
 			return "", "Error from server (Forbidden): sealedsecrets.bitnami.com is forbidden", true

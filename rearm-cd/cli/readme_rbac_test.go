@@ -6,7 +6,9 @@ import (
 	"testing"
 )
 
-// F-1 of the tester's run 3: the README must name the verbs the agent really sends
+// F-4 of the tester's run 5 (what remains of F-1): the bullet names the verbs of
+// the cleanup (list, delete) and of Helm's release storage for the watcher next
+// to the writes' get, create and patch. F-1 of the tester's run 3: the README must name the verbs the agent really sends
 // (kubectl apply: get, create, patch), not `update`. The README lies outside the
 // Docker build context, so the test skips when it is absent.
 func TestTheReadmeNamesPatchAndNotUpdateForTheKindsApplyWrites(t *testing.T) {
@@ -28,5 +30,15 @@ func TestTheReadmeNamesPatchAndNotUpdateForTheKindsApplyWrites(t *testing.T) {
 	}
 	if strings.Contains(bullet, "and `update`") || strings.Contains(bullet, "uses all three") {
 		t.Errorf("the bullet still names update as needed: %s", bullet)
+	}
+	for _, want := range []string{
+		"`list` and `delete` on Secrets, SealedSecrets and Applications",
+		"`get`, `list`, `create`, `update` and `delete` on Secrets (Helm's release storage)",
+		"kubectl delete --selector",
+		"HELM_UNINSTALL",
+	} {
+		if !strings.Contains(bullet, want) {
+			t.Errorf("the bullet does not say %q: %s", want, bullet)
+		}
 	}
 }

@@ -119,7 +119,17 @@ To enable dry run mode, set the `DRY_RUN` environment variable to `true`:
 DRY_RUN=true
 ```
 
-In this mode, ReARM CD will log all mutating helm and kubectl commands (install, upgrade, uninstall, delete, create namespace) but will not execute them. Read-only operations such as chart downloads, value merging, and metadata streaming will continue to run normally. Each logged line shows the program and its argument list, one argument after another; an argument that holds a blank, a quote or a control character is shown in double quotes. An input or a variable that holds a credential is named on the line and never shown, and a registry user name is printed as `[REDACTED]`.
+In this mode ReARM CD changes nothing: it writes nothing to its volume (`workspace/`), starts no command that changes the cluster, and sends nothing to ReARM. It reads the deployment data, the cluster and its own files, and it logs. Each command that would change the cluster is logged with the program and its argument list, one argument after another; an argument that holds a blank, a quote or a control character is shown in double quotes. An input or a variable that holds a credential is named on the line and never shown, and a registry user name is printed as `[REDACTED]`.
+
+- For each deployment and pass it logs one line that begins `DRY_RUN`: `DRY_RUN: would download and install` (with the deployment name, the namespace, the recorded and the planned version) when the recorded version is not the planned one or the unpacked chart is absent; `DRY_RUN: would install, no release yet` when the chart is as recorded but no release exists; and `DRY_RUN: chart version unchanged; a change of values is not looked at under dry run`. A change of values alone is not shown, and no chart is downloaded, no Helm command line is built and no registry login is read.
+- The cleanup of deployments that left the plan logs the commands it would run, and then `DRY_RUN: would remove the directory`; nothing is removed.
+- Nothing reaches ReARM: no chart report, no failure or refusal report (one line `DRY_RUN: would report` gives the count), no certificate registration. The instance's page in ReARM stands still, as if the agent were stopped. Refusals are in the agent's log, as in every pass.
+- The backup, when enabled, keeps running under dry run: it reads the volume and uploads, and changes none of the three places above.
+- A file `reposecret.yaml` that a version before the typed secrets wrote for a chart in ECR is removed in the first pass that is not a dry run.
+
+A dry run is therefore a look without side effects, and it is no way to make the agent stop managing a deployment: it removes no directory, so the first pass without `DRY_RUN` uninstalls the release (with Argo CD: deletes the Application) of a deployment that left the plan and then removes its directory. Two ways keep a release running that ReARM CD should leave alone. Set its deployment to the type `NONE` on ReARM: it is then neither upgraded nor uninstalled for as long as it stays on the plan with that type. To take it off the plan as well and keep the release, set it to the type `NONE` first, then delete the file `recorded-deployed-data.json` in its directory under `workspace/` on the agent's volume, then take it off the plan; the agent then removes the directory and the registry objects it applied for that deployment, uninstalls no release and deletes no Application (with Argo CD the Application that stays no longer has the repository entry and login the agent applied for it).
+
+**If the agent ran an earlier version with `DRY_RUN=true`**, that version downloaded charts, rewrote its files, recorded logged installs as done and removed the directories of deployments it would have uninstalled, while their releases kept running. Before you switch `DRY_RUN` off: delete the file `last_version` in every directory under `workspace/` and the file `workspace/watcher/lastKnownWatcherHelmVersion`, so that the next pass installs every deployment once; and compare `helm list --all-namespaces` with the plan for releases whose directory the earlier dry run removed.
 
 ## Debug Logging
 
@@ -139,7 +149,7 @@ No log level prints a password, a key, a token or the answers of the ReARM hub; 
 - ReARM CD waits at most 60 seconds per deployment for the sealed-secrets controller to make the Secret of a SealedSecret.
 - The credential type (`CREDS`, `ECR`, `NOCREDS`) is the one ReARM answers; an answer this version does not know fails the deployment before anything is written. The login goes to the host of the chart address, and the `url` stored in a Secret is not read.
 - The chart address of a component with ECR credentials must have the form `<12 digits>.dkr.ecr.<region>.amazonaws.com` (also `dkr.ecr-fips`, also `.amazonaws.com.cn`), in any case, with or without a port; the region is taken from it. Another form is refused with the rule `ECR_ADDRESS`: the deployment is left as it runs and the instance's page shows the refusal.
-- If you install ReARM CD with roles of your own, it needs `get`, `create` and `patch` on Secrets, SealedSecrets and Applications in the namespace where it keeps its secrets: it writes them with `kubectl apply`, which reads the object, creates it when it is absent and sends a patch when it exists and differs. It sends no `update`; a role that lacks `patch` fails every deployment with credentials of type `CREDS` or `ECR` with the class `RBAC_FORBIDDEN` on every pass.
+- If you install ReARM CD with roles of your own, the role in the namespace where it keeps its secrets needs more than the writes. It writes the registry objects with `kubectl apply`, which reads the object, creates it when it is absent and sends a patch when it exists and differs: `get`, `create` and `patch` on Secrets, SealedSecrets and Applications. It sends no `update` there; a role that lacks `patch` fails every deployment with credentials of type `CREDS` or `ECR` with the class `RBAC_FORBIDDEN` on every pass. The cleanup of a deployment that left the plan deletes those objects with a selector (`kubectl delete --selector`), which needs `list` and `delete` on Secrets, SealedSecrets and Applications in that namespace; without them every cleanup fails with `HELM_UNINSTALL` and `RBAC_FORBIDDEN` and the directory is kept. The watcher's Helm release lives in the same namespace, and Helm keeps its release records as Secrets there: an install or upgrade of the watcher needs `get`, `list`, `create`, `update` and `delete` on Secrets (Helm's release storage) in that namespace, besides what the watcher chart itself creates. Without them the watcher is not installed or upgraded, and the only sign is a log line.
 
 ## Names and values the agent accepts
 
@@ -160,13 +170,23 @@ ReARM CD checks every value of a deployment before it uses it. A value that does
 
 The agent also checks what it reads back from its own volume: the names of the directories under `workspace/` (`DIRECTORY_NAME`: the name passes `NAME` and its text up to the first `---` passes `NAMESPACE`), the record `recorded-deployed-data.json` of a deployment (`RECORD`: at most 64 KiB, its name and namespace those of its directory, its chart part passing `CHART_PART`) and `last_version` (`LAST_VERSION`: at most 256 bytes passing `VERSION`; anything else reads as no version, and the chart is downloaded again). The agent's own namespace (`MY_NAMESPACE`) must pass `NAMESPACE`; if it does not, the agent stops at its start with a message that names the variable.
 
+### Registry credentials go only to the host ReARM names
+
+When ReARM answers a chart's registry credentials (the types `CREDS` and `ECR`) and names the registry host they belong to, the agent compares that host with the host of the chart address of the entry as whole texts, host and port, in lower case. A scheme and the path are not part of it. The default port is neither added nor removed: `registry.example.com` and `registry.example.com:443` differ, so register the chart address with the host spelled as ReARM names it.
+
+A named host is of the form when it is a host name in lower case, with a port when there is one, and nothing else: no scheme, no path, no blank. The empty text is not of the form. A different or malformed host, or an empty one, refuses the chart with the rule `CREDENTIAL_HOST`: no Secret is written, no login or pull is made and no AWS key is used. The running deployment is left as it runs and is not cleaned up; the refusal is not an error of the pass and shows on the instance's page. It clears by itself after the chart address is corrected. The agent logs one line `chart refused` with the name, the namespace and the rule.
+
+When ReARM answers registry credentials for a chart and names no registry host for them, the agent refuses the chart with the rule `CREDENTIAL_NO_HOST`: no credentials are sent anywhere, and the chart keeps running without upgrades until the deliverable that ReARM finds for the chart's digest has an identifier that starts with its registry host, as in `registry.example.com/charts/name`.
+
+Only an answer without the key `registryHost`, which is what an older ReARM or an older ReARM CLI in the agent's image gives, is used as before. The agent counts these answers in the field `credentialsWithoutNamedHost` of the line `export checked`. While that count is not 0, the host rule is not in force for those charts; upgrade ReARM and use an agent image with a current ReARM CLI. An answer without credentials (type `NOCREDS`) is not compared.
+
 ## What the agent does with a value it refuses
 
 - The agent does nothing for the deployment: no program is started, no directory is made, no file is written. The rest of the export is processed as usual.
 - A refused deployment that is installed keeps running as it is. It is neither upgraded nor uninstalled, and its directory is kept, until the value is corrected on ReARM. Correcting it needs nothing on the cluster.
 - Its namespace stays watched by the watcher when the namespace itself passes.
 - On every pass the agent logs one line `deployment refused` with the deployment's name, its namespace and the names of the rules it broke, and reports the same to ReARM, where it is listed on the instance's page.
-- On the first pass after a start, and whenever one of its numbers changes, the agent logs one line `export checked` with the counts `entries`, `accepted`, `skipped`, `refused` and `unknownDirectories`. After an upgrade of the agent, `refused 0` and `unknownDirectories 0` mean there is nothing to do.
+- On the first pass after a start, and whenever one of its numbers changes, the agent logs one line `export checked` with the counts `entries`, `accepted`, `skipped`, `refused`, `unknownDirectories` and `credentialsWithoutNamedHost`. The line is written after the deployments of the pass have been processed. After an upgrade of the agent, `refused 0` and `unknownDirectories 0` mean there is nothing to do.
 
 ## When the agent removes a deployment
 
@@ -174,10 +194,15 @@ The agent also checks what it reads back from its own volume: the names of the d
 - While a deployment fails, nothing is removed, and each waiting deployment is reported to ReARM on every pass with the message that begins "held back by rearm-cd", next to the failure that causes the wait. The agent also logs one warning with the names of the failed deployments and the waiting ones.
 - There are three ways out: repair the failing deployment on ReARM, give it the type `NONE` (a held deployment is not processed and does not fail), or take it off the plan.
 - The agent never removes its own release: the directory `rearm-cd---rearm-cd` is kept even when the export does not list the agent. To uninstall rearm-cd, run helm uninstall.
+- For each directory it removes, the agent first uninstalls the Helm release (with Argo CD: deletes the Application), then deletes the registry objects it applied for that deployment, then removes the directory. The objects are the SealedSecrets and the Secret in the secrets namespace that carry both labels `reliza.io/type=cdresource` and `reliza.io/name=<directory name>` (the SealedSecret `ecr-<name>` is one of them). An object that merely has the same name, without the labels, is never touched.
+- A directory without a record of an install (`recorded-deployed-data.json`) loses its registry objects and its directory, but no release is uninstalled and no Application is deleted: the agent logs one warning saying so. Removing the record by hand is therefore a way to keep a release running, in the order that "Dry Run Mode" gives (the type `NONE` first). A dry run removes no directory and is not a way to keep one.
+- Without Argo CD the agent does not uninstall a release that another deployment of the plan runs: a product that was renamed, or two deployments of one namespace whose chart addresses end in the same name, share one release. The directory and its registry objects are removed, the release is kept, and one line `release kept, another deployment runs it` names the directory, the other deployment, the namespace and the chart. A deployment held with the type `NONE` or refused counts as running the release when the agent has a record of installing it. The release `rearm-cd` and the watcher's are never uninstalled by this cleanup.
+- Under `DRY_RUN` nothing in this section is carried out: the commands and `DRY_RUN: would remove the directory` are logged, and every directory stays (see "Dry Run Mode").
+- If an uninstall or a delete fails, the directory and its record are kept, the failure is reported to ReARM with the phase `HELM_UNINSTALL`, the other directories are still cleaned, and the next pass tries again from the first step. To finish by hand, first run the check of "Before you uninstall anything by hand", then remove the release and the labelled objects, then the directory.
 
 ## What the agent no longer removes, and how to remove it
 
-Everything not listed here is removed by the agent as before. A deployment refused for its chart address, version, digest, values file setting or app version is still uninstalled when it is set to uninstall or taken off the plan.
+Everything not listed here is removed by the agent as before. Earlier versions left the labelled registry objects of a directory without a record behind, and of directories that are gone; list them with `kubectl get sealedsecret,secret --namespace <secrets namespace> --selector reliza.io/type=cdresource` and compare the label `reliza.io/name` with the directories under `workspace/`. A deployment refused for its chart address, version, digest, values file setting or app version is still uninstalled when it is set to uninstall or taken off the plan.
 
 **Before you uninstall anything by hand**, list the Helm releases of the namespace (`helm list --namespace <namespace>`) and compare them with the plan. The steps below name a release by the chart's name and the namespace only, and the same release can belong to another product: after a rename the renamed product owns the release of the same name, and two products of one namespace whose chart addresses end in the same name share one release. Where another product on the plan owns the release, delete the directory and uninstall nothing.
 
@@ -340,11 +365,16 @@ it to start again.
 
 ```bash
 aws s3 cp s3://<bucket>/<archive>.tar.gz.enc .   # or any other S3 client
-IFS= read -r -s BACKUP_PASSWORD && export BACKUP_PASSWORD   # type or paste the configured ENCRYPTION_PASSWORD; it is not shown
+# Fill the variable with every byte of the configured ENCRYPTION_PASSWORD, a line break at its end included.
+# Taken from the Secret that holds ENCRYPTION_PASSWORD (the trailing x keeps a final line break; it is cut off again):
+BACKUP_PASSWORD=$(kubectl get secret <secret> -n <namespace> -o jsonpath='{.data.ENCRYPTION_PASSWORD}' | base64 -d; printf x)
+BACKUP_PASSWORD=${BACKUP_PASSWORD%x}; export BACKUP_PASSWORD
 openssl enc -d -aes-256-cbc -a -pbkdf2 -iter 600000 -pass env:BACKUP_PASSWORD \
   -in <archive>.tar.gz.enc -out workspace.tar.gz
 mkdir restored && tar -xzf workspace.tar.gz -C restored
 ```
+
+Give the password with `-pass env:<NAME>`, from a variable that holds exactly the configured value (the command above keeps every byte; a plain `read -r` or a bare `$(...)` stops at or drops a final line break, and the archive then does not open; if the password comes from another source than the Secret, such as a password manager's command, use the same `$(...; printf x)` form and cut the `x` off, and do not type the password into a shell prompt, where it would also reach the shell's history): ReARM CD gives it to `openssl` the same way, through the environment of that one process, and never trims it. A line break at the end of the configured value is part of the password, and `-pass file:` or `-pass stdin` would drop it (they read the first line only, and at most 1023 bytes), so the archive would not open. An archive made by a version that still started a shell, with a `$`, a backquote, a backslash or a double quote in the password, opens with what the shell made of the password at that time; the simplest cure is a password without these characters and a new backup. Each backup is staged in a directory of its own (mode 0700) that is removed when the backup ends.
 
 Do this on a machine of your own, not in the ReARM CD pod. The archive holds
 one directory per deployment, named `<namespace>---<product>` in lower case.

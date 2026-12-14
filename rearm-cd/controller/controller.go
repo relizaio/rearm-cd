@@ -60,6 +60,7 @@ func RunPass() {
 func singleLoopRun() {
 	// The credentials read back in the last pass are no longer masked by value.
 	cli.ResetPassSecrets()
+	cli.ResetNamedHostCount()
 	instManifest, err := cli.GetInstanceCycloneDX()
 
 	if err != nil {
@@ -82,7 +83,6 @@ func singleLoopRun() {
 		for _, name := range decoded.Seen {
 			existingDeployments[name] = true
 		}
-		cli.LogExportChecked(decoded, unknownDirectories)
 		cli.ReportRefusedEntries(decoded.Refused)
 		// A type set for the agent's own entry is reported; the entry itself is
 		// processed below as a managed one.
@@ -110,6 +110,13 @@ func singleLoopRun() {
 				continue
 			}
 			existingDeployments[rd.Name] = true
+			if cli.DryRun {
+				// A dry run does not enter the deployment step: it reads and
+				// logs, so nothing under workspace/ changes.
+				cli.PreviewDeployment(&rd)
+				namespacesForWatcher[rd.Namespace.String()] = true
+				continue
+			}
 			deployed, err := processSingleDeployment(&rd)
 			if err != nil {
 				failed = append(failed, rd.Name)
@@ -125,6 +132,9 @@ func singleLoopRun() {
 			}
 			namespacesForWatcher[rd.Namespace.String()] = true
 		}
+
+		// The summary counts what the loop above found, so it is logged after it.
+		cli.LogExportChecked(decoded, unknownDirectories)
 
 		cli.InstallWatcher(&namespacesForWatcher)
 
@@ -150,7 +160,7 @@ func singleLoopRun() {
 				"heldBack", namesOf(obsolete),
 				"heldBackReported", held)
 		default:
-			deleteObsoleteDeployments(obsolete)
+			deleteObsoleteDeployments(obsolete, existingDeployments, rlzDeployments)
 		}
 
 		if didDeploy {
@@ -225,10 +235,34 @@ func obsoleteDirectories(existingDeployments *map[cli.DeploymentName]bool) []cli
 	return obsolete
 }
 
-func deleteObsoleteDeployments(obsolete []cli.DeploymentName) {
+// deleteObsoleteDeployments cleans up the obsolete directories in the order of
+// their names. Without Argo CD the owners of the pass's releases are made once,
+// and only when an obsolete directory has a record. A directory whose cleanup
+// failed is reported by the cleanup itself; the others go on.
+func deleteObsoleteDeployments(obsolete []cli.DeploymentName, existing map[cli.DeploymentName]bool, managed []cli.RearmDeployment) {
+	var owners cli.ReleaseOwners
 	for _, name := range obsolete {
-		cli.DeleteObsoleteDeployment(name)
+		if cli.HasRecord(name) {
+			owners = cli.OwnersOfPass(managed, markedNames(existing))
+			break
+		}
 	}
+	for _, name := range obsolete {
+		cli.DeleteObsoleteDeployment(name, owners)
+	}
+}
+
+// markedNames are the directories an entry of the pass marked, in the order of
+// their names.
+func markedNames(existing map[cli.DeploymentName]bool) []cli.DeploymentName {
+	var marked []cli.DeploymentName
+	for name, isMarked := range existing {
+		if isMarked {
+			marked = append(marked, name)
+		}
+	}
+	sort.Slice(marked, func(i, j int) bool { return marked[i].String() < marked[j].String() })
+	return marked
 }
 
 // namesOf lists at most maxNamesLogged names, escaped as the export summary
@@ -297,6 +331,15 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 			cli.RecordDeployFailure(name, namespace, cli.PhaseSecrets, caErr)
 			return false, caErr
 		}
+	}
+	// The hub names the host these credentials belong to. They are used only
+	// when it is the host of this entry's address: nothing is written, applied,
+	// logged in with or pulled before this.
+	if hostErr := cli.CheckCredentialHost(rd.ArtUri, compAuth); hostErr != nil {
+		cli.ReportCredentialHostRefusal(rd.Name, rd.Namespace, cli.RuleOfRefusal(hostErr))
+		// A refusal is no error of the pass: the deployment keeps running and
+		// the cleanup of other deployments goes on.
+		return false, nil
 	}
 	groupPath := rd.Name.Dir()
 	os.MkdirAll(groupPath, 0700)

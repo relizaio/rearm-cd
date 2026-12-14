@@ -17,7 +17,7 @@ import (
 
 const (
 	forbiddenWrite = "Error from server (Forbidden): sealedsecrets.bitnami.com is forbidden: User cannot update resource"
-	credsAnswer    = `{"deliverableDownloadSecrets":{"login":"u","password":"p","type":"CREDS"}}`
+	hubCredsAnswer = `{"deliverableDownloadSecrets":{"login":"u","password":"p","type":"CREDS"}}`
 )
 
 func credsEntry(group, address string) cli.TestEntry {
@@ -43,7 +43,7 @@ func eventsOf(p *cli.PassRecorder, name string) []cli.DeployFailure {
 func TestAFailedWriteOfTheSealedSecretFailsTheDeploymentAtOnce(t *testing.T) {
 	inWorkspace(t)
 	cli.WriteRecord(t, "ns-a---gone", "ns-a", "gone", "registry.example.com/charts/gone")
-	w := world{export: cli.ExportJSON(credsEntry("ns-a---shop", chartAddress)), delsecrets: credsAnswer, namespaces: "ns-a"}
+	w := world{export: cli.ExportJSON(credsEntry("ns-a---shop", chartAddress)), delsecrets: hubCredsAnswer, namespaces: "ns-a"}
 	p := cli.RecordPassErr(t, func(program string, args []string) (string, string, bool) {
 		if program == string(cli.KubectlApp) && strings.Join(args, " ") == "apply --filename=workspace/ns-a---shop/reposecret.yaml" {
 			return "", forbiddenWrite, true
@@ -128,7 +128,7 @@ func TestTheSecretIsReadForLoginAndPasswordOnlyAndAFailedReadStopsTheEntry(t *te
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			inWorkspace(t)
-			w := world{export: cli.ExportJSON(credsEntry("ns-a---shop", chartAddress)), delsecrets: credsAnswer, namespaces: "ns-a"}
+			w := world{export: cli.ExportJSON(credsEntry("ns-a---shop", chartAddress)), delsecrets: hubCredsAnswer, namespaces: "ns-a"}
 			p := cli.RecordPassErr(t, func(program string, args []string) (string, string, bool) {
 				if program == string(cli.KubectlApp) && len(args) > 2 && args[0] == "get" && args[1] == "secret" && strings.HasPrefix(args[2], "--output=") {
 					field := strings.TrimSuffix(strings.TrimPrefix(args[2], "--output=jsonpath={.data."), "}")
@@ -307,33 +307,32 @@ func TestAFailedCreateOfTheNamespaceDoesNotStopTheInstall(t *testing.T) {
 	}
 }
 
-// T-4113: under dry run the write is not recorded and one DRY_RUN line says
-// so; the wait and the reads run and the download gets the login.
-func TestUnderDryRunThePassReadsTheSecretAndDoesNotWriteIt(t *testing.T) {
+// T-4113 as TPF-399 (a dry run stops at the preview and never reaches the
+// secrets step) changes it: under dry run the pass asks the hub for no
+// credentials, runs no write and no wait for the repository Secret, and logs
+// the preview line instead of a line for the write.
+func TestUnderDryRunThePassNeitherAsksForCredentialsNorWritesNorWaitsForTheSecret(t *testing.T) {
 	inWorkspace(t)
 	cli.DryRun = true
 	logs := cli.ObserveLog(t)
-	w := world{export: cli.ExportJSON(credsEntry("ns-a---shop", chartAddress)), delsecrets: credsAnswer, namespaces: "ns-a"}
-	p := cli.RecordPass(t, func(program string, args []string) (string, bool) {
-		if program == string(cli.KubectlApp) && len(args) > 2 && args[0] == "get" && args[1] == "secret" && strings.HasPrefix(args[2], "--output=") {
-			return r2Base64(map[string]string{"{.data.username}": "user", "{.data.password}": "pass"}[strings.TrimPrefix(args[2], "--output=jsonpath=")]), false
-		}
-		return w.answer(program, args)
-	})
+	w := world{export: cli.ExportJSON(credsEntry("ns-a---shop", chartAddress)), delsecrets: hubCredsAnswer, namespaces: "ns-a"}
+	p := cli.RecordPass(t, w.answer)
 	controller.RunPass()
-	if holds(p.Commands(), cli.CmdOf(cli.KubectlApp, "apply", "--filename=workspace/ns-a---shop/reposecret.yaml")) {
-		t.Error("the write was run under dry run")
-	}
-	dry := 0
-	for _, e := range logs.All() {
-		if strings.Contains(e.Message, "DRY_RUN: would execute: tools/kubectl apply --filename=workspace/ns-a---shop/reposecret.yaml") {
-			dry++
+	for _, c := range p.Commands() {
+		if c.Program == cli.KubectlApp && len(c.Args) > 0 && (c.Args[0] == "apply" || c.Args[0] == "get" && len(c.Args) > 1 && c.Args[1] == "secret") {
+			t.Errorf("a secret step ran under dry run: %v", c)
+		}
+		if c.Program == cli.RearmCliApp && len(c.Args) > 1 && c.Args[1] == "delsecrets" {
+			t.Errorf("credentials were requested under dry run: %v", c)
 		}
 	}
-	if dry != 1 {
-		t.Errorf("%d DRY_RUN lines for the write", dry)
+	preview := 0
+	for _, e := range logs.All() {
+		if strings.Contains(e.Message, "DRY_RUN: would download and install") {
+			preview++
+		}
 	}
-	if !holds(p.Commands(), cli.CmdOf(cli.KubectlApp, "get", "secret", "--namespace=rearm-cd", "--", "ns-a---shop")) {
-		t.Error("the wait did not run")
+	if preview != 1 {
+		t.Errorf("%d preview lines for the deployment", preview)
 	}
 }
