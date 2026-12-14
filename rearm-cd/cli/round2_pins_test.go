@@ -211,7 +211,7 @@ func TestAFailedWriteOfLastVersionIsLoggedAtErrorLevelAndAGoodOneIsNot(t *testin
 		t.Errorf("last_version is %q (%v)", got, err)
 	}
 	missing := t.TempDir() + "/no-such-directory/"
-	cause := writeLastVersion(missing+LastVersionFile, goldenVersion)
+	cause := writeLastVersionAt(missing+LastVersionFile, goldenVersion)
 	if cause == nil {
 		t.Fatal("a write into a directory that does not exist worked")
 	}

@@ -99,27 +99,18 @@ func dryRunWorld(t *testing.T) world {
 	}
 }
 
-// unpacking answers as the world does and, as Helm and tar would, leaves an
-// archive after a pull and the unpacked chart after the unpack.
+// unpacking answers as the world does (its pull leaves a chart archive in the
+// destination, which the agent unpacks itself) and answers the repository
+// Secret's fields.
 func unpacking(w world) func(string, []string) (string, bool) {
 	return func(program string, args []string) (string, bool) {
 		switch {
-		case program == string(cli.HelmApp) && len(args) > 2 && args[0] == "pull":
-			dest := strings.TrimPrefix(args[2], "--destination=")
-			chart := args[len(args)-1][strings.LastIndex(args[len(args)-1], "/")+1:]
-			os.WriteFile(dest+chart+"-2.0.0.tgz", []byte("x"), 0600)
 		case program == string(cli.KubectlApp) && len(args) > 2 && args[0] == "get" && args[1] == "secret" && strings.HasPrefix(args[2], "--output=jsonpath="):
 			return map[string]string{
 				"--output=jsonpath={.data.username}": "dQ==",
 				"--output=jsonpath={.data.password}": "cA==",
 				"--output=jsonpath={.data.url}":      "b2NpOi8vcmVnaXN0cnkuZXhhbXBsZS5jb20vY2hhcnRz",
 			}[args[2]], false
-		case program == string(cli.TarApp):
-			dest := args[len(args)-1]
-			archive := filepath.Base(args[1])
-			chart := archive[:strings.Index(archive, "-")]
-			os.MkdirAll(dest+chart, 0700)
-			os.WriteFile(dest+chart+"/Chart.yaml", []byte("apiVersion: v2\nname: "+chart+"\nversion: 2.0.0\n"), 0600)
 		}
 		return w.answer(program, args)
 	}

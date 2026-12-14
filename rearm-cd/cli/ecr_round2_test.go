@@ -152,8 +152,8 @@ func TestTheEcrFlowOfANameAtTheLimitAppliesBothSecretsAsksAwsOnceAndDownloadsWit
 	if err != nil || json.Unmarshal(ecrManifest, &sealed) != nil || sealed.Metadata.Name != ecr {
 		t.Errorf("the ECR secret: %q %v", ecrManifest, err)
 	}
-	// The rig pulls no archive, so the download is the one thing that fails.
-	if events := p.Events(); len(events) != 1 || events[0].Phase != "HELM_INSTALL" || events[0].DeploymentName != group || events[0].Message != "no chart archive to unpack in the deployment directory" {
+	// The rig pulls a good archive: the download works and nothing is reported.
+	if events := p.Events(); len(events) != 0 {
 		t.Errorf("events %+v", events)
 	}
 }

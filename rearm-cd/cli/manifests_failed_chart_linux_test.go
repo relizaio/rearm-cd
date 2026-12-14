@@ -17,41 +17,35 @@ package cli
 
 // Mutation pin of TPF-358: a chart file that cannot be written is an error
 // that keeps its cause, the file that was there stays whole and no temporary
-// file is left in its directory. The write is made to fail by a size limit of
-// zero for the process (Linux only), set for the one call only.
+// file is left in its directory. The write is made to fail by a directory
+// that takes no new file (Linux only).
 
 import (
 	"errors"
 	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 	"testing"
 )
 
-// The limit is lowered in a child process of the test binary, because the
-// process that go test starts writes its own log of file calls under the same
-// limit.
 func TestAChartFileThatCannotBeWrittenKeepsItsContentAndLeavesNoTemporaryFile(t *testing.T) {
-	if !inSizeLimitChild(t) {
-		return
+	if os.Geteuid() == 0 {
+		t.Skip("a directory without write permission stops no write of root")
 	}
 	dir := t.TempDir() + "/"
 	path := dir + "Chart.yaml"
 	const in = "name: shop\nappVersion: 0.0.1\n"
 	writeFile(t, path, in)
-	var old syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &old); err != nil {
+	// The write fails because the directory cannot take a new file. (An
+	// earlier version of this test used a size limit of zero for the process;
+	// the test harness writes its own log of file calls under the same limit,
+	// which failed the run whenever its buffer filled inside the limit.)
+	if err := os.Chmod(dir, 0500); err != nil {
 		t.Skip(err)
 	}
-	signal.Ignore(syscall.SIGXFSZ)
-	defer signal.Reset(syscall.SIGXFSZ)
-	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 0, Max: old.Max}); err != nil {
-		t.Skip(err)
-	}
-	err := setChartAppVersion(path, "1.2.3")
-	if back := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &old); back != nil {
-		t.Fatal(back)
+	defer os.Chmod(dir, 0700)
+	err := setAppVersionAt(path, "1.2.3")
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
 	}
 	if err == nil {
 		t.Fatal("a chart file that could not be written is no error")
@@ -59,7 +53,7 @@ func TestAChartFileThatCannotBeWrittenKeepsItsContentAndLeavesNoTemporaryFile(t 
 	if !strings.HasPrefix(err.Error(), "set the chart's appVersion: ") {
 		t.Errorf("the error is %q", err)
 	}
-	if !errors.Is(err, syscall.EFBIG) {
+	if !errors.Is(err, os.ErrPermission) {
 		t.Errorf("the error does not keep its cause: %v", err)
 	}
 	if got := readFile(t, path); got != in {
@@ -68,7 +62,7 @@ func TestAChartFileThatCannotBeWrittenKeepsItsContentAndLeavesNoTemporaryFile(t 
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
 		t.Errorf("a file was left in the directory: %v", entries)
 	}
-	if err := setChartAppVersion(path, "1.2.3"); err != nil {
+	if err := setAppVersionAt(path, "1.2.3"); err != nil {
 		t.Fatal(err)
 	}
 	if got := readFile(t, path); got != "name: shop\nappVersion: \"1.2.3\"\n" {

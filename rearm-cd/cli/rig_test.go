@@ -32,7 +32,14 @@ func TestMain(m *testing.M) {
 	if mode := os.Getenv(helperModeEnv); mode != "" {
 		os.Exit(helperMain(mode))
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	if os.Geteuid() == 0 {
+		// The tests that need a permission to be obeyed skipped above.
+		if userCode := runAsOrdinaryUser(); code == 0 {
+			code = userCode
+		}
+	}
+	os.Exit(code)
 }
 
 // helperEnvReport is what the helper prints in the mode env.
@@ -296,6 +303,7 @@ func withAgentState(t *testing.T) {
 	DryRun = false
 	ForceConflicts = false
 	argoInfo = ArgoInfo{}
+	resetWalkedCharts()
 	t.Cleanup(func() {
 		SecretsNamespace, RearmCdNamespace, DryRun, ForceConflicts, argoInfo = origSecrets, origAgent, origDry, origForce, origArgo
 	})
