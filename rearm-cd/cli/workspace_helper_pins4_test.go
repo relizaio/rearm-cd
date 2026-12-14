@@ -216,6 +216,9 @@ func TestTheStoreStepThatFailsAtTheRenameRemovesNothing(t *testing.T) {
 // child of the test binary: the error keeps the text of the call, the old
 // file stays whole and no temporary file is left.
 func TestAWriteThatRunsOutOfSpaceKeepsTheOldFileAndLeavesNoTemporaryFile(t *testing.T) {
+	if !inSizeLimitChild(t) {
+		return
+	}
 	if dir := os.Getenv("REARM_TPF359_FSIZE_CHILD"); dir != "" {
 		d, err := openDeployment(dir)
 		if err != nil {

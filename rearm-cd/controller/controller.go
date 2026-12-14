@@ -31,21 +31,17 @@ func init() {
 }
 
 func loopInit() {
-	sugar.Info("Starting loopInit - getting sealed cert")
-	sealedCert := cli.GetSealedCert()
-	sugar.Info("Got sealed cert, length: ", len(sealedCert))
-	if len(sealedCert) < 1 {
+	sugar.Info("Starting loopInit - checking the sealing certificate")
+	outcome := cli.CheckSealingCertificate(time.Now())
+	if outcome == cli.CertFetchFailed {
 		sugar.Info("Sealed cert is empty, installing sealed certificates")
 		cli.InstallSealedCertificates()
-		for len(sealedCert) < 1 {
-			sealedCert = cli.GetSealedCert()
+		for outcome == cli.CertFetchFailed {
 			time.Sleep(3 * time.Second)
+			outcome = cli.CheckSealingCertificate(time.Now())
 		}
 		sugar.Info("Installed Bitnami Sealed Certificates")
 	}
-
-	sugar.Info("Setting sealed certificate on the hub")
-	cli.SetSealedCertificateOnTheHub(sealedCert)
 	sugar.Info("Completed loopInit")
 }
 
@@ -56,6 +52,9 @@ func RunPass() {
 }
 
 func singleLoopRun() {
+	// The sealing certificate is checked at the head of a pass when ten minutes
+	// have passed since the last check; a failed fetch here never stops the agent.
+	cli.CheckSealingCertificateIfDue(time.Now())
 	// The credentials read back in the last pass are no longer masked by value.
 	cli.ResetPassSecrets()
 	cli.ResetNamedHostCount()

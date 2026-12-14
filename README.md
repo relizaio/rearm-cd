@@ -251,6 +251,38 @@ A refusal with `TYPE_CONFLICT` is reported like any other refusal (see above): o
 
 The Helm release rearm-cd in the namespace rearm-cd, which is rearm-cd itself when it is installed as this README describes, is always managed: a NONE or UNINSTALL type set for it in the deployment data is not applied and is reported to ReARM with the rule OWN_CHART_TYPE. A rearm-cd installed under another namespace or release name is not covered: a plan entry that names its release is applied as for any other deployment. To uninstall rearm-cd, run helm uninstall.
 
+## Deployments that share a name or a release
+
+ReARM CD names a deployment by its namespace and product name (in lower case, with a blank as a dash), and everything it keeps for the deployment is named after that: its directory under `workspace/`, the repository credential objects and, with Argo CD, the Argo CD Application. Without Argo CD the Helm release is named after the last part of the chart address. Two entries that derive the same name, or the same release, would overwrite each other, so the agent checks the whole export for them before it does anything and refuses the entries concerned.
+
+| Rule | When | Which entries |
+|---|---|---|
+| `SHARED_NAME` | with and without Argo CD | the entries of one namespace and product name (letter case and a blank against a dash do not make another name) whose Helm charts are not all equal in address, version and digest. Entries that are equal in all three stay accepted |
+| `SHARED_RELEASE` | without Argo CD only | the entries of two names in one namespace whose chart addresses end in the same name, from any registry; and an entry in the namespace of rearm-cd itself whose chart address ends in `rearm-cd` or `rearm-watcher` and that is not the chart of rearm-cd itself |
+
+A rule is decided for a name: every entry of a name that breaks a rule is refused, the one that was there first included. An entry that has a value refused by the rules above takes no part, and neither does a name of the type `NONE` or `UNINSTALL`. The agent does nothing for a refused entry, on every pass: no upgrade, no change of values, no uninstall, no file written, and its directory is kept (see "What the agent does with a value it refuses"; the line `deployment refused` names the rule, and the instance's page on ReARM lists the entry with a message that begins "refused by rearm-cd before any command"). Nothing is uninstalled, renamed or removed by the refusal, and what runs keeps running. One case is different: a product that is renamed into a name that another product of the same namespace holds, or moved into a namespace where it is refused, is removed under its old name and namespace like any product that left them, and is not installed under the new ones while it is refused. It does not run until the plan is repaired, so do not rename or move a product into a refusal. Nothing is remembered between passes: when the plan on ReARM is repaired, the next pass accepts the entries that remain.
+
+**How to end each**
+
+- Two products on one name: rename one of them, move one to another namespace, or take one off the plan. Without Argo CD a rename is not enough where the charts of the two products have the same name: the two then share a release (see "A shared release" below).
+- One product placed twice in a namespace: keep one of the two entries, or have both deploy the same release of the product. A rename changes nothing.
+- One product whose release brings two Helm charts: have the plan deploy a release of the product that brings one, that is, one component of kind Helm among its components and one chart among the deliverables of that component's release. Where the feature set of the product holds two Helm components, take one out and deploy a release of the product that was built after that. A rename or a move changes nothing. The plan does not show such a product; to look, open on ReARM the release that the plan deploys for the product and read its components, and the components of any component that is itself a product: more than one component of kind Helm, or a Helm component whose release has more than one chart among its deliverables, is refused unless the charts are the same in address, version and digest.
+- Two instances of one cluster that hold the same namespace: read their plans as one plan.
+- A shared release: keep one of the two products in the namespace, by moving the other to another namespace or taking it off the plan. A rename changes nothing, because the release is named after the chart.
+- A product in the namespace of rearm-cd on the chart name of rearm-cd or of its watcher: move it to another namespace or take it off the plan.
+
+A release of a product or of a chart that left a shared name is not removed by the agent. Uninstall it by hand if it should go (`helm list --namespace <namespace>` shows what runs).
+
+**Taking a product out of a shared release.** The agent removes the directory and the registry credential objects of a product that is off the plan or set to `UNINSTALL`, and it does not uninstall a Helm release that another product on the plan runs: it keeps the release for the product that stays and logs `release kept, another deployment runs it` (see "When the agent removes a deployment"). The releases of rearm-cd itself and of its watcher are kept in every case. So one step ends a shared release: move one of the two products to another namespace or take it off the plan.
+
+The agent keeps the release as it runs. It does not compare it with the plan, and the two products replaced each other in that release before they were refused, so it may still be the chart, the version and the values of the product that left. Look after the change: `helm list --namespace <namespace>` shows the chart and its version, `helm history <release> --namespace <namespace>` its installs, and `helm get values <release> --namespace <namespace>` its values (where both products use one chart at one version, the APP VERSION column may still differ; if it does not, only the values tell them apart). If the release is not the product that stays, the agent installs that product over it, as an upgrade of the running release, the next time its chart version or its values change on ReARM, and not before. To set it right at once, or if that upgrade fails, run `helm uninstall <release> --namespace <namespace>`: the next pass installs the product that stays from its own chart and values, and it is down until then.
+
+In the namespace of rearm-cd the release `rearm-watcher` may in the same way still run the chart of the product that left. With the watcher switched on, the agent installs its own watcher over it on the next pass, unless what runs is a watcher for exactly the namespaces of the plan; in that case run `helm uninstall rearm-watcher --namespace <namespace of rearm-cd>`, and the next pass installs the watcher of rearm-cd. With the watcher switched off, uninstall the release in the same way and nothing more is needed (see "Removing it by hand"). The release `rearm-cd` is that of rearm-cd itself after an upgrade of rearm-cd; if `helm list` shows another chart there, install rearm-cd again as described under "Installation via Helm Chart".
+
+**Looking before the upgrade.** Read the plan of the instance on ReARM, namespace by namespace; where two instances of one cluster hold the same namespace, read their plans as one. A product name that occurs twice in one namespace, read as above, is refused when the two bring different charts or chart versions. Without Argo CD, two products of one namespace whose chart addresses end in the same name are refused, and `helm list --namespace <namespace>` shows one release where the plan has two such products. A product planned into the namespace of rearm-cd with a chart named `rearm-cd` or `rearm-watcher` is refused. A product that brings two Helm charts by itself is looked for as described above. Under `DRY_RUN` the refusals of shared names and releases are decided and logged as in every pass (the line `deployment refused` names the rule), and nothing is written and nothing is reported to ReARM (see "Dry Run Mode").
+
+**The chart of rearm-cd itself.** ReARM adds the chart of rearm-cd to the deployment data by itself, so it need not be on the plan. A plan that does hold it should hold it exactly as ReARM names it: the product `ReARM CD` in the namespace `rearm-cd` with the chart address `registry.relizahub.com/library/rearm-cd`; ReARM then adds none of its own. With another spelling of the product name or another address that ends in `rearm-cd`, the deployment data holds the chart of rearm-cd twice, and the agent refuses neither entry: when the two versions differ it installs both in turn on every pass, and at one version from two addresses it installs once and from then on only rewrites the registry credential object of the name on every pass. An earlier version of rearm-cd does not know these rules: after a step back to it, the entries of such a set overwrite each other again as before.
+
 ## The watcher
 
 The watcher (image `rearm-watcher-app`, chart `rearm-watcher`) runs beside ReARM CD and reports to ReARM which images run in the namespaces it watches. On every pass, every 30 seconds plus 5 seconds per namespace, it lists the pods of each namespace and, when they changed since its last pass, sends that namespace's pod list with the rearm CLI under the sender id `<SENDER_ID><namespace>` (by default `default<namespace>`). A new pod sends every namespace once, because it starts with nothing to compare with.
@@ -326,6 +358,21 @@ The chart ships a values schema (`values.schema.json`) for `namespace` and `send
 Every value the chart writes into a manifest is quoted, so it stays one text whatever it holds: a namespace named `123`, `true` or `null` is watched like any other.
 
 The chart's tests (`deploy/rearm-watcher-helm/tests/run.sh`) render the chart with `helm template` for each case and check the output; run them with `bash deploy/rearm-watcher-helm/tests/run.sh` (set `HELM` to choose the helm binary). They are not packaged with the chart.
+
+## The sealing certificate
+
+ReARM seals secrets for this cluster with the certificate of the cluster's Sealed Secrets controller. ReARM CD reads that certificate from the controller when it starts and every ten minutes, and sends it to ReARM.
+
+- ReARM stores the first certificate it is sent, and answers yes when it is sent the one it holds.
+- ReARM refuses a different certificate sent by ReARM CD. This is on purpose: the cluster's key alone cannot change the certificate that secrets are sealed for. ReARM CD then logs `sealing certificate not confirmed by the hub` once and keeps working.
+- This happens on every cluster after a while. By default the controller makes itself a new key every 30 days and keeps the old ones. ReARM goes on sealing for the certificate it holds, and the controller opens that as long as it keeps the older key. Nothing needs to be done.
+- To move ReARM to the controller's newest certificate, or after the controller's keys were lost or replaced (deployments with secrets then fail in the phase SECRETS): a user who may change the cluster in ReARM opens its page, edits the property `SEALED_SECRETS_CERT` and pastes what `kubeseal --fetch-cert` prints. ReARM checks that the text is a certificate. Within ten minutes ReARM CD logs `sealing certificate confirmed by the hub`.
+- Deleting the property works too: ReARM CD registers the controller's certificate at its next check. Until then ReARM cannot hand out secrets for the cluster, and it stores the first certificate that arrives with the cluster's key. Prefer the edit.
+- `workspace/sealedCert.pem` holds the last certificate ReARM confirmed to this agent.
+
+Under `DRY_RUN=true` the check reads the controller's certificate but sends nothing to ReARM and writes no `sealedCert.pem`; it logs one `DRY_RUN: would execute` line for the registration.
+
+An earlier version may have recorded a certificate that ReARM had refused. This version asks ReARM at every check, so you may see the line `sealing certificate not confirmed by the hub` once after the upgrade. It needs no action unless deployments with secrets fail.
 
 ## Workspace Backup to S3
 
@@ -419,7 +466,7 @@ every other case a restore must not bring back:
 | the unpacked chart and its `.tgz` | with a matching `last_version` the stored chart is used for the next install |
 | `objects.json` | it names the objects ReARM CD made by their ids. For an object that was made anew since, ReARM CD refuses the deployment until the file is removed |
 | `install-values.yaml`, `argo-app.yaml`, `rearm-custom-values.yaml`, `reposecret.yaml` | they are written again before use. An old copy only puts old secrets back on the volume |
-| `sealedCert.pem`, the directory `watcher/` | marks that the sealing certificate was sent and which watcher was installed. Without them ReARM CD sends and installs once more |
+| `sealedCert.pem`, the directory `watcher/` | hold the last sealing certificate ReARM confirmed and which watcher was installed. A restored copy of the certificate changes one log field until the next check; ReARM CD asks ReARM at every check in any case, and installs the watcher once more |
 
 That leaves nothing worth copying, which is why the empty workspace is the
 supported way.

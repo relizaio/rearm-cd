@@ -53,9 +53,19 @@ func chartPullOf(chart string) func(string, string) bool {
 	}
 }
 
-func upgradeOf(release string) func(string, string) bool {
+// upgradeOf matches the install of each of the releases; the two ok entries
+// have releases of their own, as one release per name is the rule.
+func upgradeOf(releases ...string) func(string, string) bool {
 	return func(program, joined string) bool {
-		return program == string(cli.HelmApp) && strings.HasPrefix(joined, "upgrade --install") && strings.Contains(joined, "-- "+release+" ")
+		if program != string(cli.HelmApp) || !strings.HasPrefix(joined, "upgrade --install") {
+			return false
+		}
+		for _, release := range releases {
+			if strings.Contains(joined, "-- "+release+" ") {
+				return true
+			}
+		}
+		return false
 	}
 }
 
@@ -136,6 +146,7 @@ func holdEventOf(name string) cli.DeployFailure {
 const (
 	badChart = "registry.example.com/charts/bad"
 	okChart  = "registry.example.com/charts/ok"
+	ok2Chart = "registry.example.com/charts/ok2"
 )
 
 // holdWorld has a deployment of three entries, a directory that left the plan
@@ -155,7 +166,7 @@ func (h holdWorld) build(t *testing.T) world {
 		installed(t, "ns-a---bad", "bad", "1.2.3")
 	}
 	installed(t, "ns-a---ok1", "ok", "1.2.3")
-	installed(t, "ns-a---ok2", "ok", "1.2.3")
+	installed(t, "ns-a---ok2", "ok2", "1.2.3")
 	var entries []cli.TestEntry
 	if h.badInExport {
 		bad := entry("ns-a---bad", badChart)
@@ -164,7 +175,7 @@ func (h holdWorld) build(t *testing.T) world {
 	}
 	stop := entry("ns-a---stop", "registry.example.com/charts/stop")
 	stop.Integration = "UNINSTALL"
-	entries = append(entries, entry("ns-a---ok1", okChart), entry("ns-a---ok2", okChart), stop)
+	entries = append(entries, entry("ns-a---ok1", okChart), entry("ns-a---ok2", ok2Chart), stop)
 	return world{export: cli.ExportJSON(entries...), namespaces: "ns-a"}
 }
 
@@ -215,7 +226,7 @@ func TestAFailureOfTheFirstDeploymentIsNotClearedByTheLastOne(t *testing.T) {
 	if got := removals(p.Commands()); len(got) != 0 {
 		t.Fatalf("the cleanup ran: %v", got)
 	}
-	if !holds(p.Commands(), cli.CmdOf(cli.HelmApp, "upgrade", "--install", "--namespace=ns-a", "--values=workspace/ns-a---ok2/install-values.yaml", "--", "ok", "workspace/ns-a---ok2/ok")) {
+	if !holds(p.Commands(), cli.CmdOf(cli.HelmApp, "upgrade", "--install", "--namespace=ns-a", "--values=workspace/ns-a---ok2/install-values.yaml", "--", "ok2", "workspace/ns-a---ok2/ok2")) {
 		t.Errorf("the last deployment was not installed: %v", p.Commands())
 	}
 }
@@ -223,7 +234,7 @@ func TestAFailureOfTheFirstDeploymentIsNotClearedByTheLastOne(t *testing.T) {
 // T-5601
 func TestAFailedInstallIsAFailureOfTheDeployment(t *testing.T) {
 	w := holdWorld{}.build(t)
-	p, _ := passWithLog(t, failing(w, upgradeOf("ok")))
+	p, _ := passWithLog(t, failing(w, upgradeOf("ok", "ok2")))
 	// Both ok entries share the release name ok; the upgrade fails for both.
 	if got := removals(p.Commands()); len(got) != 0 {
 		t.Fatalf("the cleanup ran: %v", got)
@@ -370,7 +381,7 @@ func TestAtMostFiftyWaitingDirectoriesAreReportedAndTheFailureIsStillThere(t *te
 			want = append(want, name)
 		}
 	}
-	p, lines := passWithLog(t, failing(w, upgradeOf("ok")))
+	p, lines := passWithLog(t, failing(w, upgradeOf("ok", "ok2")))
 	held := holdEvents(p.Events())
 	if len(held) != 50 {
 		t.Fatalf("%d hold events", len(held))
@@ -426,7 +437,7 @@ func TestTheAgentsOwnDirectoryIsNeverACleanupCandidate(t *testing.T) {
 	})
 	t.Run("a failing entry", func(t *testing.T) {
 		w := build(t)
-		p, _ := passWithLog(t, failing(w, upgradeOf("ok")))
+		p, _ := passWithLog(t, failing(w, upgradeOf("ok", "ok2")))
 		for _, ev := range holdEvents(p.Events()) {
 			if ev.DeploymentName == own {
 				t.Errorf("a hold event for the own directory: %+v", ev)

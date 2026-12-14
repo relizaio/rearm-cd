@@ -184,60 +184,9 @@ func helmForceConflictsArgs() []word {
 	return nil
 }
 
-func SetSealedCertificateOnTheHub(cert string) {
-	certPath := "workspace/sealedCert.pem"
-	doSet := false
-	existingCert, err := os.ReadFile(certPath)
-	if err != nil && os.IsNotExist(err) {
-		doSet = true
-	} else if err != nil {
-		doSet = true
-		sugar.Error(err)
-	} else if strings.Compare(cert, string(existingCert)) != 0 {
-		doSet = true
-	}
-
-	if doSet {
-		sugar.Info("Setting Bitnami Sealed Certificate on ReARM")
-		_, err := runMutating(newCommand(RearmCliApp, "devops", "setsecretcert").opt("--cert", cert).build())
-		if DryRun {
-			// Nothing was sent, and nothing is written under workspace/.
-			return
-		}
-		if err == nil {
-			err := os.RemoveAll(certPath)
-			if err != nil {
-				sugar.Error(err)
-			}
-			certCheckFile, err := os.Create(certPath)
-			if err != nil {
-				sugar.Error(err)
-			}
-			certCheckFile.WriteString(cert)
-			err = certCheckFile.Close()
-			if err != nil {
-				sugar.Error(err)
-			}
-		}
-		sugar.Info("Set Bitnami Sealed Certificate on ReARM")
-	}
-}
-
 func GetInstanceCycloneDX() (string, error) {
 	res, err := run(newCommand(RearmCliApp, "devops", "exportinst").build())
 	return res.Stdout, err
-}
-
-func GetSealedCert() string {
-	fetchCert := newCommand(KubesealApp, "--fetch-cert").quiet().build()
-	sugar.Debug("Fetching sealed cert with command: ", fetchCert.display())
-	res, err := run(fetchCert)
-	if err != nil {
-		sugar.Error("Error fetching sealed cert: ", err, " stderr: ", res.Stderr)
-	}
-	cert := encodeBase64([]byte(res.Stdout))
-	sugar.Debug("Sealed cert fetched, length: ", len(cert))
-	return cert
 }
 
 // dockerTagSafeVersion converts a version string to be Docker tag safe
@@ -342,6 +291,7 @@ func DecodeExport(text string) (DecodedExport, error) {
 	// type of a name does not depend on where anything stands.
 	votes := votesByName(*bom.Components)
 	standalone := isStandalone()
+	var members []sharedMember
 	for _, comp := range *bom.Components {
 		if comp.MIMEType != HelmMimeType {
 			continue
@@ -356,8 +306,21 @@ func DecodeExport(text string) (DecodedExport, error) {
 			}
 			integrationType, conflict = TypeManaged, false
 		}
+		before := len(d.Deployments)
 		decodeEntry(&d, comp, appConfigs[derived], integrationType, conflict, standalone)
+		if len(d.Deployments) > before && integrationType != TypeUninstall {
+			// An accepted entry with a chart takes part in the shared rules.
+			rd := d.Deployments[before]
+			members = append(members, sharedMember{
+				at:      before,
+				rd:      rd,
+				group:   comp.Group,
+				derived: derived,
+				own:     isOwnEntry(derived, comp.Name),
+			})
+		}
 	}
+	refuseShared(&d, members, standalone)
 	return d, nil
 }
 

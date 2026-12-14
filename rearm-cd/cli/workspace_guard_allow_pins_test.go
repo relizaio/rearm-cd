@@ -125,9 +125,10 @@ func TestTheModuleReachesFilesOnlyThroughTheHelperAndTheCountedPlaces(t *testing
 		// The upload of the backup is a function held by a variable.
 		"cli/backup.go:":                            {"os.Open"},
 		"cli/backup.go:runBackup":                   {"os.MkdirTemp", "os.RemoveAll"},
-		"cli/cli.go:SetSealedCertificateOnTheHub":   {"os.Create", "os.ReadFile", "os.RemoveAll"},
 		"cli/deployfailure.go:ReportDeployFailures": {"os.CreateTemp", "os.Remove"},
 		"cli/retired.go:RemoveRetiredFiles":         {"os.ReadDir", "os.Remove"},
+		"cli/sealcert.go:CheckSealingCertificate":   {"os.ReadFile"},
+		"cli/sealcert.go:writeSealedCertCopy":       {"os.Chmod", "os.CreateTemp", "os.Remove", "os.Rename"},
 		"cli/watcher.go:isWatcherConfigUpdated":     {"os.ReadFile"},
 		"cli/watcher.go:recordWatcherConfig":        {"os.Create", "os.MkdirAll"},
 		"cli/watcher.go:removeWatcherOnce":          {"os.Stat"},
