@@ -152,13 +152,23 @@ ReARM CD checks every value of a deployment before it uses it. A value that does
 
 The agent also checks what it reads back from its own volume: the names of the directories under `workspace/` (`DIRECTORY_NAME`: the name passes `NAME` and its text up to the first `---` passes `NAMESPACE`), the record `recorded-deployed-data.json` of a deployment (`RECORD`: at most 64 KiB, its name and namespace those of its directory, its chart part passing `CHART_PART`) and `last_version` (`LAST_VERSION`: at most 256 bytes passing `VERSION`; anything else reads as no version, and the chart is downloaded again). The agent's own namespace (`MY_NAMESPACE`) must pass `NAMESPACE`; if it does not, the agent stops at its start with a message that names the variable.
 
+### Registry credentials go only to the host ReARM names
+
+When ReARM answers a chart's registry credentials (the types `CREDS` and `ECR`) and names the registry host they belong to, the agent compares that host with the host of the chart address of the entry as whole texts, host and port, in lower case. A scheme and the path are not part of it. The default port is neither added nor removed: `registry.example.com` and `registry.example.com:443` differ, so register the chart address with the host spelled as ReARM names it.
+
+A named host is of the form when it is a host name in lower case, with a port when there is one, and nothing else: no scheme, no path, no blank. The empty text is not of the form. A different or malformed host, or an empty one, refuses the chart with the rule `CREDENTIAL_HOST`: no Secret is written, no login or pull is made and no AWS key is used. The running deployment is left as it runs and is not cleaned up; the refusal is not an error of the pass and shows on the instance's page. It clears by itself after the chart address is corrected. The agent logs one line `chart refused` with the name, the namespace and the rule.
+
+When ReARM answers registry credentials for a chart and names no registry host for them, the agent refuses the chart with the rule `CREDENTIAL_NO_HOST`: no credentials are sent anywhere, and the chart keeps running without upgrades until the deliverable that ReARM finds for the chart's digest has an identifier that starts with its registry host, as in `registry.example.com/charts/name`.
+
+Only an answer without the key `registryHost`, which is what an older ReARM or an older ReARM CLI in the agent's image gives, is used as before. The agent counts these answers in the field `credentialsWithoutNamedHost` of the line `export checked`. While that count is not 0, the host rule is not in force for those charts; upgrade ReARM and use an agent image with a current ReARM CLI. An answer without credentials (type `NOCREDS`) is not compared.
+
 ## What the agent does with a value it refuses
 
 - The agent does nothing for the deployment: no program is started, no directory is made, no file is written. The rest of the export is processed as usual.
 - A refused deployment that is installed keeps running as it is. It is neither upgraded nor uninstalled, and its directory is kept, until the value is corrected on ReARM. Correcting it needs nothing on the cluster.
 - Its namespace stays watched by the watcher when the namespace itself passes.
 - On every pass the agent logs one line `deployment refused` with the deployment's name, its namespace and the names of the rules it broke, and reports the same to ReARM, where it is listed on the instance's page.
-- On the first pass after a start, and whenever one of its numbers changes, the agent logs one line `export checked` with the counts `entries`, `accepted`, `skipped`, `refused` and `unknownDirectories`. After an upgrade of the agent, `refused 0` and `unknownDirectories 0` mean there is nothing to do.
+- On the first pass after a start, and whenever one of its numbers changes, the agent logs one line `export checked` with the counts `entries`, `accepted`, `skipped`, `refused`, `unknownDirectories` and `credentialsWithoutNamedHost`. The line is written after the deployments of the pass have been processed. After an upgrade of the agent, `refused 0` and `unknownDirectories 0` mean there is nothing to do.
 
 ## When the agent removes a deployment
 
