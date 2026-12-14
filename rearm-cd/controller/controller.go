@@ -59,6 +59,7 @@ func singleLoopRun() {
 	// The credentials read back in the last pass are no longer masked by value.
 	cli.ResetPassSecrets()
 	cli.ResetNamedHostCount()
+	cli.ResetChartRefusalCounts()
 	instManifest, err := cli.GetInstanceCycloneDX()
 
 	if err != nil {
@@ -312,23 +313,21 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 		sugar.Info("SecretNS is null")
 		panic("secretnamespace must be set by this point")
 	}
-	var compAuth cli.ComponentAuth
 	name := rd.Name.String()
 	namespace := rd.Namespace.String()
-	if rd.ArtHash.IsZero() {
-		// No hash means public repo, assume NOCREDS
-		compAuth.Type = "NOCREDS"
-	} else {
-		var caErr error
-		compAuth, caErr = cli.GetComponentAuthByDeliverableDigest(rd.ArtHash.String(), namespace)
-		if caErr != nil {
-			sugar.Errorw("Aborting deployment due to hub error fetching component auth",
-				"product", rd.Product.String(),
-				"namespace", namespace,
-				"error", caErr)
-			cli.RecordDeployFailure(name, namespace, cli.PhaseSecrets, caErr)
-			return false, caErr
-		}
+	// A chart without a usable digest is refused before any program: no hub
+	// call, no directory, no pull. It keeps running and can be uninstalled.
+	if cli.CheckChartDigest(rd) {
+		return false, nil
+	}
+	compAuth, caErr := cli.GetComponentAuthByDeliverableDigest(rd.ArtHash.String(), namespace)
+	if caErr != nil {
+		sugar.Errorw("Aborting deployment due to hub error fetching component auth",
+			"product", rd.Product.String(),
+			"namespace", namespace,
+			"error", caErr)
+		cli.RecordDeployFailure(name, namespace, cli.PhaseSecrets, caErr)
+		return false, caErr
 	}
 	// The hub names the host these credentials belong to. They are used only
 	// when it is the host of this entry's address: nothing is written, applied,
@@ -397,26 +396,26 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 		cli.WaitUntilSecretCreated(name, cli.SecretsNamespace)
 		helmDownloadPa.Url = rd.ArtUri.String()
 	}
-	var err error
-	lastHelmVer := cli.GetLastHelmVersion(groupPath)
-	doDownloadChart := false
-	if rd.ArtVersion.String() != lastHelmVer {
-		doDownloadChart = true
-	} else {
-		if !cli.ChartDirectoryUsable(groupPath, rd) {
-			doDownloadChart = true
-		}
-	}
-	if doDownloadChart {
-		err = cli.DownloadHelmChart(groupPath, rd, &helmDownloadPa, helmInfo)
-		if err == nil {
-			cli.RecordHelmChartVersion(groupPath, rd)
-			doInstall = true
-		} else {
-			// Error already logged in DownloadHelmChart with full context
-			cli.RecordDeployFailure(name, namespace, cli.PhaseHelmInstall, err)
-			isError = true
-		}
+	// The chart: the stored archive is compared with the digests ReARM names,
+	// a download is compared before it is stored, and the chart directory is
+	// what this process unpacked from compared bytes. Verification alone makes
+	// no install due: only another version or other bytes do.
+	outcome, err := cli.EnsureChart(groupPath, rd, &helmDownloadPa, helmInfo)
+	switch {
+	case err != nil:
+		sugar.Errorw("The chart of the deployment could not be put in place",
+			"deploymentName", name,
+			"namespace", namespace,
+			"error", err)
+		cli.RecordDeployFailure(name, namespace, cli.PhaseHelmInstall, err)
+		isError = true
+	case outcome == cli.ChartRefused:
+		// Reported by the step. A refusal is no error of the pass: the
+		// deployment keeps running, takes no values change, and the cleanup
+		// of other deployments goes on.
+		return false, nil
+	case outcome == cli.ChartChanged:
+		doInstall = true
 	}
 
 	if !isError {

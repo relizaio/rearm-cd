@@ -252,7 +252,7 @@ func TestTheRecordsOfADeploymentAreWrittenAs0644ThroughARenameAndAFailureIsOneLi
 		os.Symlink(outside+"/keep", dir+LastVersionFile)
 		rd := downloadRd("registry.example.com/charts/" + dlChart)
 		RecordDeployedData(dir, rd)
-		RecordHelmChartVersion(dir, rd)
+		writeVersion(t, dir, rd.ArtVersion.String())
 		for _, f := range []string{RecordedDeloyedData, LastVersionFile} {
 			if info, err := os.Lstat(dir + f); err != nil || info.Mode() != 0644 {
 				t.Errorf("umask %o: %s is %v (%v), want a file of 0644", mask, f, info, err)
@@ -271,9 +271,8 @@ func TestTheRecordsOfADeploymentAreWrittenAs0644ThroughARenameAndAFailureIsOneLi
 	logs := observeLog(t)
 	rd := downloadRd("registry.example.com/charts/" + dlChart)
 	RecordDeployedData(t.TempDir()+"/missing/", rd)
-	RecordHelmChartVersion(t.TempDir()+"/missing/", rd)
 	lines := logs.FilterLevelExact(zapcore.ErrorLevel).All()
-	if len(lines) != 2 || !strings.HasPrefix(lines[1].Message, "Failed to record the chart version: ") || strings.HasPrefix(lines[0].Message, "Failed to record") {
+	if len(lines) != 1 || strings.HasPrefix(lines[0].Message, "Failed to record the chart version") {
 		t.Errorf("the error lines are %v", lines)
 	}
 	// a directory at the name of the record: one error line, the directory stays

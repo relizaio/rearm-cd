@@ -93,7 +93,7 @@ func TestAnUninstallEntryIsUninstalledAndNeverDeployed(t *testing.T) {
 	cli.WriteRecord(t, "ns-a---shop", "ns-a", "shop", chartAddress)
 	e := entry("ns-a---shop", chartAddress)
 	e.Version, e.Values, e.HelmAppVer = "1.2.3", "values-prod.yaml", "2.0.1"
-	e.HashAlg, e.Hash = "SHA-256", "abc123"
+	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 	e.Integration = "UNINSTALL"
 	p := pass(t, world{export: cli.ExportJSON(e), namespaces: "ns-a", delsecrets: `{"deliverableDownloadSecrets":{"type":"NOCREDS"}}`})
 	cmds := p.Commands()
@@ -178,11 +178,14 @@ var r2Phases = []struct {
 	phase   string
 	message string
 	prepare func(t *testing.T)
+	// archive, when set, is the stored archive of the chart, which the entry
+	// names; the chart directory is unpacked from it afresh (TPF-343).
+	archive func(t *testing.T) []byte
 	fail    func(program string, args []string) bool
 	after   func(c cli.Rec) bool // a command that must not run after the failure
 }{
 	{
-		name: "the request for the credentials fails", phase: "SECRETS", message: "fetch delsecrets for sha256:abc123: exit status 1",
+		name: "the request for the credentials fails", phase: "SECRETS", message: "fetch delsecrets for sha256:" + cli.GoodShopSha256 + ": exit status 1",
 		fail:  func(program string, args []string) bool { return r2Rearm(program, args, "devops", "delsecrets") },
 		after: func(c cli.Rec) bool { return strings.Contains(strings.Join(c.Args, " "), "--filename=workspace/") },
 	},
@@ -211,11 +214,9 @@ var r2Phases = []struct {
 	},
 	{
 		name: "the app version cannot be written", phase: "HELM_INSTALL", message: "workspace/ns-a---shop/shop/Chart.yaml: file is too large",
-		prepare: func(t *testing.T) {
+		archive: func(t *testing.T) []byte {
 			// A chart file over the limit that is read.
-			if err := os.WriteFile("workspace/ns-a---shop/shop/Chart.yaml", make([]byte, 4*1024*1024+1), 0600); err != nil {
-				t.Fatal(err)
-			}
+			return cli.ChartArchiveWithChartYaml(t, "shop", string(make([]byte, 4*1024*1024+1)))
 		},
 		after: func(c cli.Rec) bool {
 			return strings.Contains(strings.Join(c.Args, " "), "install-values.yaml") || r2Release(c) == "shop"
@@ -251,10 +252,17 @@ func TestEachPhaseThatFailsIsReportedWithTheNameAndTheNamespaceAndStopsTheDeploy
 			e := entry("ns-a---shop", chartAddress)
 			e.HelmAppVer = "2.0.1"
 			if row.phase == "SECRETS" {
-				e.HashAlg, e.Hash = "SHA-256", "abc123"
+				e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 			}
 			if row.prepare != nil {
 				row.prepare(t)
+			}
+			if row.archive != nil {
+				archive := row.archive(t)
+				if err := os.WriteFile("workspace/ns-a---shop/shop.tgz", archive, 0600); err != nil {
+					t.Fatal(err)
+				}
+				e.Hash = cli.Sha256Hex(archive)
 			}
 			w := world{export: cli.ExportJSON(e), namespaces: "ns-a"}
 			p := cli.RecordPass(t, r2Failing(w, row.fail))
@@ -311,7 +319,7 @@ func TestADeploymentThatPassesEveryPhaseReportsNothingAndRecordsItself(t *testin
 func r2EcrEntry(productLength int) (string, cli.TestEntry) {
 	group := "ns-a---" + strings.Repeat("p", productLength)
 	e := entry(group, chartAddress)
-	e.HashAlg, e.Hash = "SHA-256", "abc123"
+	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 	return group, e
 }
 
@@ -373,7 +381,7 @@ func r2Base64(s string) string { return base64.StdEncoding.EncodeToString([]byte
 func TestADeploymentWithCredentialsAppliesItsSecretWaitsForItAndDownloadsWithIt(t *testing.T) {
 	inWorkspace(t)
 	e := entry("ns-a---shop", chartAddress)
-	e.HashAlg, e.Hash = "SHA-256", "abc123"
+	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 	w := world{export: cli.ExportJSON(e), delsecrets: `{"deliverableDownloadSecrets":{"login":"u","password":"p","type":"CREDS"}}`}
 	p := cli.RecordPass(t, func(program string, args []string) (string, bool) {
 		joined := strings.Join(args, " ")

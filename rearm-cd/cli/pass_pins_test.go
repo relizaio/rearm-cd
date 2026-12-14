@@ -25,7 +25,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -107,7 +106,7 @@ func TestARefusedEcrNameIsReportedAndDoesNotHoldTheCleanupBack(t *testing.T) {
 	cleanupWorld(t)
 	group := "ns-a---" + strings.Repeat("p", 53)
 	e := entry(group, chartAddress)
-	e.HashAlg, e.Hash = "SHA-256", "abc123"
+	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 	p := cli.RecordPass(t, world{export: cli.ExportJSON(e), delsecrets: refusedEcr}.answer)
 	func() {
 		defer func() {
@@ -141,7 +140,7 @@ func TestARefusedEcrNameIsReportedAndDoesNotHoldTheCleanupBack(t *testing.T) {
 func TestADeploymentDirectoryIsPrivateAndTheCredentialsAreAskedWithTheDigest(t *testing.T) {
 	inWorkspace(t)
 	e := entry("ns-a---shop", chartAddress)
-	e.HashAlg, e.Hash = "SHA-256", "abc123"
+	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 	p := pass(t, world{export: cli.ExportJSON(e), delsecrets: `{"deliverableDownloadSecrets":{"type":"NOCREDS"}}`})
 	info, err := os.Stat("workspace/ns-a---shop")
 	if err != nil {
@@ -150,7 +149,7 @@ func TestADeploymentDirectoryIsPrivateAndTheCredentialsAreAskedWithTheDigest(t *
 	if info.Mode().Perm() != 0700 || !info.IsDir() {
 		t.Errorf("the mode of the directory is %v", info.Mode())
 	}
-	if want := cli.CmdOf(cli.RearmCliApp, "devops", "delsecrets", "--deldigest=sha256:abc123", "--namespace="+agentNs, "--instanceuri=ns-a"); !holds(p.Commands(), want) {
+	if want := cli.CmdOf(cli.RearmCliApp, "devops", "delsecrets", "--deldigest=sha256:"+cli.GoodShopSha256, "--namespace="+agentNs, "--instanceuri=ns-a"); !holds(p.Commands(), want) {
 		t.Errorf("no command %v in %v", want, p.Commands())
 	}
 }
@@ -159,12 +158,8 @@ func TestTheStreamNamesTheDeploymentDirectoriesWithTheirChartArchives(t *testing
 	inWorkspace(t)
 	installed(t, "ns-a---shop", "shop", "1.2.3")
 	installed(t, "ns-a---more", "more", "1.2.3")
-	archives := map[string]string{"ns-a---shop/shop-1.2.3.tgz": "shop archive", "ns-a---more/more-1.2.3.tgz": "more archive"}
-	for path, text := range archives {
-		if err := os.WriteFile(filepath.Join("workspace", path), []byte(text), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	// Each directory holds the archive its entry names (TPF-343: an archive
+	// that is not the named one is pulled again and replaced).
 	p := pass(t, world{namespaces: "ns-a", export: cli.ExportJSON(
 		entry("ns-a---shop", chartAddress), entry("ns-a---more", "registry.example.com/charts/more"))})
 	var images []string
@@ -178,7 +173,7 @@ func TestTheStreamNamesTheDeploymentDirectoriesWithTheirChartArchives(t *testing
 		}
 	}
 	// The directories are taken in the order of their names.
-	want := " sha256:" + pinSha("more archive") + " sha256:" + pinSha("shop archive")
+	want := " sha256:" + cli.DigestOfGoodChart("more") + " sha256:" + cli.GoodShopSha256
 	if !reflect.DeepEqual(images, []string{want}) {
 		t.Errorf("images %q, want %q", images, want)
 	}

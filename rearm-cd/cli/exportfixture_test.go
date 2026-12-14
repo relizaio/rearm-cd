@@ -32,6 +32,9 @@ type testEntry struct {
 	HelmAppVer  string // the HELM_APP_VERSION property; empty: none
 	AppVersion  string // the application component's version
 	NoApp       bool
+	// MoreHashes are further hashes of the chart after the first, each an
+	// algorithm in the export's spelling and a value.
+	MoreHashes [][2]string
 }
 
 // goldenEntry is the golden deployment as an entry of the export.
@@ -41,7 +44,7 @@ func goldenEntry() testEntry {
 		Address:    goldenChartUri,
 		Version:    goldenVersion,
 		HashAlg:    "SHA-256",
-		Hash:       "abc123",
+		Hash:       goodShopSha256,
 		Values:     goldenValues,
 		HelmAppVer: goldenAppVer,
 		AppVersion: "9.9.9",
@@ -72,6 +75,9 @@ func exportJSON(entries ...testEntry) string {
 		c := comp{Type: "file", Name: e.Address, Group: e.Group, Version: e.Version, MimeType: HelmMimeType}
 		if e.HashAlg != "" || e.Hash != "" {
 			c.Hashes = []hash{{Alg: e.HashAlg, Content: e.Hash}}
+		}
+		for _, h := range e.MoreHashes {
+			c.Hashes = append(c.Hashes, hash{Alg: h[0], Content: h[1]})
 		}
 		comps = append(comps, c)
 		if e.NoApp {

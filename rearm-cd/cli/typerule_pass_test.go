@@ -22,6 +22,7 @@ package cli_test
 import (
 	"encoding/json"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -42,7 +43,9 @@ func tpComp(kind, group, name, version string, props ...string) string {
 	q := func(s string) string { b, _ := json.Marshal(s); return string(b) }
 	out := `{"type":` + q(kind) + `,"name":` + q(name) + `,"group":` + q(group) + `,"version":` + q(version)
 	if kind == "file" {
-		out += `,"mime-type":"application/vnd.cncf.helm.config.v1+json"`
+		// The chart names the SHA-256 of the archive the rig's pull leaves
+		// (TPF-343: a chart without a usable digest is refused).
+		out += `,"mime-type":"application/vnd.cncf.helm.config.v1+json","hashes":[{"alg":"SHA-256","content":` + q(cli.DigestOfGoodChart(path.Base(name))) + `}]`
 	}
 	if len(props) > 0 {
 		var parts []string
@@ -59,7 +62,7 @@ func tpExport(comps ...string) string {
 }
 
 // tpRelease, tpChart and tpStub are the release component, the chart (1.2.3,
-// no hash) and a stub of the given type of the product in the group.
+// with the SHA-256 of its good archive) and a stub of the given type of the product in the group.
 func tpRelease(group string) string {
 	return tpComp("application", group, "p", "2.0.1", "CONFIGURATION", "default")
 }
@@ -267,7 +270,7 @@ func TestANoneThatStandsLastDoesNotWinAndNothingOfAConflictIsKept(t *testing.T) 
 // 1.2.4, and a stub of its name whose values file is other.yaml.
 var (
 	tpOwnApp     = `{"type":"application","name":"ReARM CD","group":"rearm-cd---ReARM CD","version":"26.12.1","properties":[{"name":"CONFIGURATION","value":"default"}]}`
-	tpOwnChart   = `{"type":"file","name":"registry.relizahub.com/library/rearm-cd","group":"rearm-cd---ReARM CD","version":"1.2.4","mime-type":"application/vnd.cncf.helm.config.v1+json","hashes":[{"alg":"SHA-256","content":"0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"}]}`
+	tpOwnChart   = `{"type":"file","name":"registry.relizahub.com/library/rearm-cd","group":"rearm-cd---ReARM CD","version":"1.2.4","mime-type":"application/vnd.cncf.helm.config.v1+json","hashes":[{"alg":"SHA-256","content":"` + cli.DigestOfGoodChart("rearm-cd") + `"}]}`
 	tpOwnCont    = `{"type":"container","name":"registry.relizahub.com/library/rearm-cd-app","group":"rearm-cd---ReARM CD","version":"26.12.1"}`
 	tpOwnWatcher = `{"type":"container","name":"registry.relizahub.com/library/rearm-watcher","group":"rearm-cd---ReARM CD","version":"0.1.25"}`
 )

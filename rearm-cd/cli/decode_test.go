@@ -37,7 +37,7 @@ func TestAGoodEntryIsDecodedAsBefore(t *testing.T) {
 	rd := d.Deployments[0]
 	got := []string{rd.Name.String(), rd.Namespace.String(), rd.Product.String(), rd.ArtUri.String(),
 		rd.ArtVersion.String(), rd.ArtHash.String(), rd.ConfigFile.String(), rd.AppVersion.String()}
-	want := []string{"ns-a---shop", "ns-a", "shop", "registry.example.com/charts/shop", "1.2.3", "sha256:abc123", "values-prod.yaml", "2.0.1"}
+	want := []string{"ns-a---shop", "ns-a", "shop", "registry.example.com/charts/shop", "1.2.3", "sha256:93fe2885bcdc703ec8f350225d9589f236595b833a06e32b81d42f6a390e45c9", "values-prod.yaml", "2.0.1"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q\nwant %q", got, want)
 	}

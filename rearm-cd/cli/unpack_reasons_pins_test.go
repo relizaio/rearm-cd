@@ -282,9 +282,11 @@ func TestTheHeadersAloneAreCountedAgainstTheUnpackedSizeAtTheirExactSum(t *testi
 	}
 }
 
-// A chart directory this process has unpacked is not walked again, and one
-// that was refused is forgotten, so the next check walks it.
-func TestAnUnpackedChartIsNotWalkedAgainAndARefusedOneIsForgotten(t *testing.T) {
+// A chart directory this process has unpacked is usable while it holds what
+// was unpacked, and not once anything is added (TPF-343: the directory is
+// compared with what was unpacked, not walked for links). A refused archive
+// leaves the directory, and what is known of it, as it was.
+func TestAnUnpackedChartIsComparedWithWhatWasUnpackedAndARefusedArchiveChangesNothing(t *testing.T) {
 	notRoot(t)
 	resetWalkedCharts()
 	good := buildArchive(t, tarEntry{name: "shop/Chart.yaml", body: "name: shop\n"})
@@ -292,34 +294,28 @@ func TestAnUnpackedChartIsNotWalkedAgainAndARefusedOneIsForgotten(t *testing.T) 
 	if err := d.unpackChartArchive("shop"); err != nil {
 		t.Fatal(err)
 	}
+	if !d.chartDirectoryUsable("shop") {
+		t.Fatal("a chart this process unpacked is not usable")
+	}
 	if err := os.Symlink(t.TempDir(), dir+"shop/ln"); err != nil {
 		t.Fatal(err)
 	}
-	if !d.chartDirectoryUsable("shop") {
-		t.Error("a chart this process unpacked was walked again")
+	if d.chartDirectoryUsable("shop") {
+		t.Error("a chart with an added link was usable")
 	}
-	if _, err := os.Lstat(dir + "shop/ln"); err != nil {
-		t.Errorf("the link was removed: %v", err)
-	}
-
-	// Walked and clean, then refused: the next check must walk again.
-	resetWalkedCharts()
 	os.Remove(dir + "shop/ln")
 	if !d.chartDirectoryUsable("shop") {
-		t.Fatal("a clean chart is not usable")
+		t.Fatal("the chart as it was unpacked is not usable")
 	}
 	os.WriteFile(dir+"shop.tgz", []byte("no archive"), 0600)
 	if err := d.unpackChartArchive("shop"); err == nil {
 		t.Fatal("a refused archive passed")
 	}
-	os.MkdirAll(dir+"shop", 0700)
-	os.WriteFile(dir+"shop/Chart.yaml", []byte("a: b"), 0600)
-	os.Symlink(t.TempDir(), dir+"shop/ln")
-	if d.chartDirectoryUsable("shop") {
-		t.Error("a chart with a link was usable after a refused archive")
+	if b, err := os.ReadFile(dir + "shop/Chart.yaml"); err != nil || string(b) != "name: shop\n" {
+		t.Errorf("the chart directory was changed: %q %v", b, err)
 	}
-	if _, err := os.Lstat(dir + "shop/ln"); err == nil {
-		t.Error("the link is still there")
+	if !d.chartDirectoryUsable("shop") {
+		t.Error("the chart as it was unpacked is not usable after a refused archive")
 	}
 }
 

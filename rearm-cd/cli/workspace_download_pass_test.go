@@ -475,10 +475,12 @@ func TestATemporaryFileOfHelmBesideTheDestinationFailsTheDownloadAndGoesWithTheD
 // T-3785: a deployment whose archive is refused by the unpacking.
 func TestARefusedArchiveFailsTheDeploymentInTheInstallPhaseAndInstallsNothing(t *testing.T) {
 	inWorkspace(t)
-	earlier := goodArchive(t)
-	_ = earlier
 	bad := cli.LinkChartArchive(t, "shop")
-	p := scriptedPass(t, world{export: cli.ExportJSON(entry("ns-a---shop", chartAddress))}, func(t *testing.T, n int, destination string) bool {
+	// The entry names the archive, so that it passes the comparison and is
+	// refused by the unpacking.
+	e := entry("ns-a---shop", chartAddress)
+	e.Hash = cli.Sha256Hex(bad)
+	p := scriptedPass(t, world{export: cli.ExportJSON(e)}, func(t *testing.T, n int, destination string) bool {
 		putFile(t, destination+"/shop-1.2.3.tgz", bad)
 		return false
 	})
@@ -518,8 +520,10 @@ func TestADeploymentDirectoryThatIsALinkIsNotWrittenThrough(t *testing.T) {
 	}
 }
 
-// T-3789: a chart directory that holds a link is downloaded again; a clean one is not.
-func TestAChartDirectoryWithALinkIsRemovedAndDownloadedAgain(t *testing.T) {
+// T-3789, as TPF-343 changed it: a chart directory that holds a link is
+// unpacked again from the stored archive the entry names, without a pull; a
+// clean one is not pulled either.
+func TestAChartDirectoryWithALinkIsUnpackedAgainFromTheStoredArchive(t *testing.T) {
 	pulls := func(p *cli.PassRecorder) int {
 		n := 0
 		for _, c := range helmCommands(p.Commands()) {
@@ -536,17 +540,17 @@ func TestAChartDirectoryWithALinkIsRemovedAndDownloadedAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := scriptedPass(t, world{export: cli.ExportJSON(entry("ns-a---shop", chartAddress))}, func(t *testing.T, n int, destination string) bool {
-			if exists(t, dlDir+"shop") {
-				t.Error("the chart directory with a link was still there at the pull")
-			}
 			putFile(t, destination+"/shop-1.2.3.tgz", goodArchive(t))
 			return false
 		})
-		if pulls(p) != 1 {
-			t.Errorf("%d pulls, want one", pulls(p))
+		if pulls(p) != 0 {
+			t.Errorf("%d pulls, want none", pulls(p))
 		}
 		if exists(t, dlDir+"shop/link") {
 			t.Error("the link is still there")
+		}
+		if !exists(t, dlDir+"shop/templates/a.yaml") {
+			t.Error("the chart was not unpacked from the stored archive")
 		}
 	})
 	t.Run("clean", func(t *testing.T) {
