@@ -55,8 +55,8 @@ func TestTheEcrPathBuildsItsTwoPathsFromTheManifestConstants(t *testing.T) {
 				written = append(written, types.ExprString(n.Rhs[0]))
 			}
 		case *ast.CallExpr:
-			if types.ExprString(n.Fun) == "os.Remove" {
-				removed = append(removed, types.ExprString(n.Args[0]))
+			if types.ExprString(n.Fun) == "removeInDeployment" && len(n.Args) == 2 && types.ExprString(n.Args[0]) == "groupPath" {
+				removed = append(removed, types.ExprString(n.Args[1]))
 			}
 		}
 		return true
@@ -64,7 +64,7 @@ func TestTheEcrPathBuildsItsTwoPathsFromTheManifestConstants(t *testing.T) {
 	got := map[string][]string{"written": written, "removed": removed}
 	want := map[string][]string{
 		"written": {"groupPath + EcrSecretManifest"},
-		"removed": {"groupPath + RepositorySecretManifest"},
+		"removed": {"RepositorySecretManifest"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the paths of the ECR Secrets are built as %q, want %q", got, want)

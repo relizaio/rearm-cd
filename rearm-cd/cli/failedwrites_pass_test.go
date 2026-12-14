@@ -230,8 +230,14 @@ func TestAnEcrTypeWithAnAddressThatIsNotEcrsIsRefusedAndThePassGoesOn(t *testing
 	if len(naming(p.Commands(), "ns-a---cart")) == 0 {
 		t.Error("the pass did not go on to the next entry")
 	}
-	// A refusal is not an error of the pass: with this entry alone the cleanup
-	// of the obsolete deployment runs.
+	// A refusal is not an error of the pass: the cleanup of the obsolete
+	// deployment runs in the first pass, which the refusal and the next entry
+	// share (the base's workspace rules no longer fail "cart" there), and again
+	// with the refused entry alone once the obsolete record is back.
+	if !holds(p.Commands(), uninstallGone) {
+		t.Error("a refusal held back the cleanup of the first pass")
+	}
+	cli.WriteRecord(t, "ns-a---gone", "ns-a", "gone", "registry.example.com/charts/gone")
 	p2 := pass(t, world{export: cli.ExportJSON(bad), delsecrets: refusedEcr, namespaces: "ns-a"})
 	if !holds(p2.Commands(), uninstallGone) {
 		t.Error("a refusal held back the cleanup")

@@ -25,7 +25,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -254,7 +254,13 @@ func writeManifest(path string, doc any) error {
 	if err != nil {
 		return fmt.Errorf("encode the manifest %s: %w", path, err)
 	}
-	if err := os.WriteFile(path, data, 0600); err != nil {
+	dir, name := filepath.Split(path)
+	d, err := openDeployment(dir)
+	if err == nil {
+		defer d.Close()
+		err = d.writeFile(name, data, 0600)
+	}
+	if err != nil {
 		return fmt.Errorf("write the manifest %s: %w", path, err)
 	}
 	return nil
@@ -281,7 +287,12 @@ func WriteEcrSecret(path string, rd *RearmDeployment, compAuth ComponentAuth, na
 // the content of install-values.yaml of groupPath as its values. A values
 // file that cannot be read fails it, and nothing is written.
 func writeArgoApplication(path string, rd *RearmDeployment, namespace, groupPath string) error {
-	values, err := os.ReadFile(groupPath + InstallValues)
+	var values []byte
+	d, err := openDeployment(groupPath)
+	if err == nil {
+		defer d.Close()
+		values, err = d.readFile(InstallValues, maxValuesFileBytes)
+	}
 	if err != nil {
 		return fmt.Errorf("read the values of the Argo CD application: %w", err)
 	}

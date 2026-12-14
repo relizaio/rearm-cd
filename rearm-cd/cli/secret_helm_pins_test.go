@@ -225,6 +225,9 @@ func TestTheFailureLinesOfTheMergeTheTagsAndTheInstallSayStdoutAndStderrAsTheyAr
 	clearSecretSetsForTest()
 	NewSecret("MARKER-FL-0001")
 	rd := goldenDeployment()
+	if err := os.MkdirAll(goldenDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	record(t, func(cm command, n int) (runResult, error) {
 		if cm.program == RearmCliApp && len(cm.args) > 1 && cm.args[1] == "instprops" {
 			return runResult{Stdout: `{"properties":[]}`}, nil

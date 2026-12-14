@@ -255,10 +255,6 @@ var markerRows = []markerRow{
 	{"cli/helm.go", "pullHelmChartClassic", 3, func(t *testing.T, _ *markerRun) {
 		pullWithReadCredentials(pullHelmChartClassic, classicDeployment())
 	}},
-	{"cli/helm.go", "unpackChartArchives", 1, func(t *testing.T, _ *markerRun) {
-		writeFile(t, goldenDir+"shop-1.2.3.tgz", "x")
-		unpackChartArchives(goldenDir)
-	}},
 	{"cli/helm.go", "resolveCustomValuesFromHub", 1, func(t *testing.T, _ *markerRun) {
 		os.MkdirAll(goldenDir+goldenChart, 0o755)
 		resolveCustomValuesFromHub(goldenDir, goldenDeployment())

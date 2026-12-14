@@ -36,6 +36,14 @@ func TestTheReadmeNamesPatchAndNotUpdateForTheKindsApplyWrites(t *testing.T) {
 		"`get`, `list`, `create`, `update` and `delete` on Secrets (Helm's release storage)",
 		"kubectl delete --selector",
 		"HELM_UNINSTALL",
+		// F-10 of the tester's run 7: the namespaces differ in the Argo CD modes.
+		"it is Argo CD's namespace, and the agent's own namespace is a second one",
+		"lives in the agent's own namespace, which is the same as the namespace above only in standalone mode",
+		"the Secret `rearm-watcher` (`get`, `create` and `patch`)",
+		"a missing `patch` on Applications fails every deployment, of any credential type, with `HELM_INSTALL` and `RBAC_FORBIDDEN`",
+		"also sends `watch`",
+		"`pending-upgrade`",
+		"cluster-wide `list` on Secrets",
 	} {
 		if !strings.Contains(bullet, want) {
 			t.Errorf("the bullet does not say %q: %s", want, bullet)

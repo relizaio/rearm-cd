@@ -82,7 +82,7 @@ func installArgoApplication(groupPath string, rd *RearmDeployment, argoNameSpace
 		// installed, and the values file of the pass is removed so that the
 		// install stays due. The next pass has no earlier values to compare
 		// with, which counts as a change.
-		if rmErr := os.Remove(groupPath + ValuesDiff); rmErr != nil && !os.IsNotExist(rmErr) {
+		if rmErr := removeInDeployment(groupPath, ValuesDiff); rmErr != nil {
 			sugar.Error("Failed to remove the values diff file: ", rmErr)
 		}
 		return withPhase(err, PhaseHelmInstall)

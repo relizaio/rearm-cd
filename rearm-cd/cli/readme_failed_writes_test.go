@@ -84,23 +84,23 @@ func TestTheReadmeSaysWhatAFailedWriteDoesAndHowLongTheWaitIs(t *testing.T) {
 func TestTheReadmeNamesEveryVerbAndEveryClassOfTheRolesBullet(t *testing.T) {
 	bullet := readmeBullets(t)["roles"]
 	for _, want := range []string{
-		"It sends no `update` there;",
-		"a role that lacks `patch` fails every deployment with credentials of type `CREDS` or `ECR` with the class `RBAC_FORBIDDEN` on every pass.",
+		"It sends no `update` there.",
+		"A role that lacks `patch` fails every deployment with credentials of type `CREDS` or `ECR` with the class `RBAC_FORBIDDEN` on every pass.",
 		"(`kubectl delete --selector`), which needs `list` and `delete` on Secrets, SealedSecrets and Applications in that namespace;",
 		"without them every cleanup fails with `HELM_UNINSTALL` and `RBAC_FORBIDDEN` and the directory is kept.",
-		"The watcher's Helm release lives in the same namespace, and Helm keeps its release records as Secrets there:",
+		"Helm keeps its release records as Secrets:",
 		"an install or upgrade of the watcher needs `get`, `list`, `create`, `update` and `delete` on Secrets (Helm's release storage) in that namespace,",
-		"Without them the watcher is not installed or upgraded, and the only sign is a log line.",
+		"without the verbs of Helm's storage the watcher is not installed or upgraded, and the only sign is a log line.",
 	} {
 		if !strings.Contains(bullet, want) {
 			t.Errorf("the roles bullet does not say %q:\n%s", want, bullet)
 		}
 	}
 	// The verbs of the writes, once, with no verb that apply does not send.
-	if n := strings.Count(bullet, "`patch`"); n != 2 {
-		t.Errorf("`patch` is named %d times, want 2 (the verbs of the writes and the role that lacks it)", n)
+	if n := strings.Count(bullet, "`patch`"); n != 4 {
+		t.Errorf("`patch` is named %d times, want 4 (the verbs of the writes, the role that lacks it, the Argo CD Applications, the Secret rearm-watcher)", n)
 	}
-	if n := strings.Count(bullet, "`update`"); n != 2 {
-		t.Errorf("`update` is named %d times, want 2 (the sentence that says it is not sent and Helm's storage)", n)
+	if n := strings.Count(bullet, "`update`"); n != 3 {
+		t.Errorf("`update` is named %d times, want 3 (the sentence that says it is not sent, Helm's storage, the cut-short upgrade)", n)
 	}
 }
