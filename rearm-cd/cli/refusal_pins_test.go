@@ -187,7 +187,7 @@ func TestTheSummaryLineHasEveryCountInItsPlace(t *testing.T) {
 	line := lines[0]
 	ctx := line.ContextMap()
 	if line.Level != zapcore.InfoLevel || line.Message != "export checked" ||
-		fmt.Sprint(pinFields(line.Context)) != "[entries accepted skipped refused unknownDirectories unknownDirectoryNames]" ||
+		fmt.Sprint(pinFields(line.Context)) != "[entries accepted skipped refused unknownDirectories unknownDirectoryNames credentialsWithoutNamedHost]" ||
 		ctx["entries"] != int64(7) || ctx["accepted"] != int64(2) || ctx["skipped"] != int64(3) || ctx["refused"] != int64(4) || ctx["unknownDirectories"] != int64(5) ||
 		fmt.Sprint(ctx["unknownDirectoryNames"]) != `[x a\x0ab c d e]` {
 		t.Errorf("%s %q %v", line.Level, line.Message, ctx)

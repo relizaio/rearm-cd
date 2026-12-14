@@ -15,9 +15,8 @@ import (
 // README: "or it cannot be read"). At the head deploymentDir.exists answers false for any error, so
 // the cleanup says "recorded deployment data not found", deletes the repository objects and tries to
 // remove the directory. Found in mutation round 7 (mutants M-8118 and M-8119 are the remedy); the
-// task went back to the coder. Remove the Skip when exists tells "not there" from "cannot look".
+// task went back to the coder. Fixed by the coder: exists tells "not there" from "cannot look".
 func TestARecordThatCannotBeLookedAtIsRefusedAndNotTakenForAbsent(t *testing.T) {
-	t.Skip("TPF-359 round 7 defect, with the coder: deploymentDir.exists takes any error for an absent record")
 	notRoot(t)
 	for _, mode := range []os.FileMode{0400, 0600} {
 		withAgentState(t)

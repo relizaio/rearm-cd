@@ -700,8 +700,10 @@ func StreamHelmChartMetadataToHub(ppn *PathsPerNamespace) {
 		opt("--sender", "helmsender"+ppn.Namespace).
 		build()
 	sugar.Info(sendMetaCmd.display())
-	run(sendMetaCmd)
-	waitBeforeRetry(1 * time.Second)
+	runMutating(sendMetaCmd)
+	if !DryRun {
+		waitBeforeRetry(1 * time.Second)
+	}
 }
 
 func getHelmChartDigest(groupPath string) string {
@@ -802,6 +804,10 @@ func DeleteObsoleteDeployment(name DeploymentName, owners ReleaseOwners) error {
 	}
 	if res, err := deleteCdResources("secret", name.String()); err != nil {
 		return cleanupFailed(name, err, res)
+	}
+	if DryRun {
+		sugar.Infow("DRY_RUN: would remove the directory", "directory", escapeText(name.String()))
+		return nil
 	}
 	RemoveDeploymentDirectory(groupPath)
 	return nil
