@@ -43,8 +43,8 @@ func TestAnInstallThatFailsThreeTimesIsTriedThreeTimesAndRecorded(t *testing.T) 
 	}
 }
 
-// Under dry run the install is only named, once, and starts no Helm; the
-// values file and the record are written as they are for any try.
+// Under dry run the install is only named, once, and starts no Helm; no
+// values file and no record are written (TPF-346: a dry run writes nothing).
 func TestUnderDryRunTheWatcherInstallIsNamedAndNotStarted(t *testing.T) {
 	inWatcherWorkspace(t)
 	withClusterNamespaces(t, []string{"ns-a", "ns-b"}, nil)
@@ -58,11 +58,8 @@ func TestUnderDryRunTheWatcherInstallIsNamedAndNotStarted(t *testing.T) {
 	if got := entriesWith(logs, goldenInstallDryLine); len(got) != 1 {
 		t.Fatalf("dry-run lines %v", logs.All())
 	}
-	if got := readFile(t, watcherValuesPath); got != goldenWatcherValuesFile {
-		t.Fatalf("values file %q", got)
-	}
-	if got := readFile(t, watcherRecordPath); got != "0.1.25" {
-		t.Fatalf("record %q", got)
+	if exists(watcherValuesPath) || exists(watcherRecordPath) {
+		t.Fatal("a file of the watcher was written under dry run")
 	}
 }
 

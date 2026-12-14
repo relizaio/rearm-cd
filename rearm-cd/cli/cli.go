@@ -199,7 +199,11 @@ func SetSealedCertificateOnTheHub(cert string) {
 
 	if doSet {
 		sugar.Info("Setting Bitnami Sealed Certificate on ReARM")
-		_, err := run(newCommand(RearmCliApp, "devops", "setsecretcert").opt("--cert", cert).build())
+		_, err := runMutating(newCommand(RearmCliApp, "devops", "setsecretcert").opt("--cert", cert).build())
+		if DryRun {
+			// Nothing was sent, and nothing is written under workspace/.
+			return
+		}
 		if err == nil {
 			err := os.RemoveAll(certPath)
 			if err != nil {
@@ -632,7 +636,8 @@ func ResolveEcrCredentials(rd *RearmDeployment, sealed ComponentAuth, helmInfo H
 	ecrToken := token(ecrAuth.Login, ecrAuth.Password, ecrAuth.Url)
 
 	// An earlier version wrote the token into this file: removed on every
-	// pass, under dry run too.
+	// pass that is not a dry run. A dry run does not enter the deployment
+	// step, so it removes nothing on the volume.
 	if err := os.Remove(groupPath + RepositorySecretManifest); err != nil && !os.IsNotExist(err) {
 		sugar.Error("Failed to remove the old repository Secret file: ", err)
 	}
