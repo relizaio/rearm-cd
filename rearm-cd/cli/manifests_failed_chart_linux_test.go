@@ -29,7 +29,13 @@ import (
 	"testing"
 )
 
+// The limit is lowered in a child process of the test binary, because the
+// process that go test starts writes its own log of file calls under the same
+// limit.
 func TestAChartFileThatCannotBeWrittenKeepsItsContentAndLeavesNoTemporaryFile(t *testing.T) {
+	if !inSizeLimitChild(t) {
+		return
+	}
 	dir := t.TempDir() + "/"
 	path := dir + "Chart.yaml"
 	const in = "name: shop\nappVersion: 0.0.1\n"
