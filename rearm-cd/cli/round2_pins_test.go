@@ -118,7 +118,7 @@ func TestARecordThatCannotBeOpenedIsRefusedAndNothingIsRemoved(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				DeleteObsoleteDeployment(name)
+				DeleteObsoleteDeployment(name, ReleaseOwners{})
 
 				if cmds := r.lists(); len(cmds) != 0 {
 					t.Errorf("a refused record ran commands: %v", cmds)

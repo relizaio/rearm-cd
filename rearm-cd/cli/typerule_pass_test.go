@@ -81,7 +81,7 @@ var (
 	tpOkC   = tpChart("ns-a---ok", "ok")
 )
 
-var uninstallShop = cli.CmdOf(cli.HelmApp, "uninstall", "--namespace=ns-a", "--", "shop")
+var uninstallShop = cli.CmdOf(cli.HelmApp, "uninstall", "--namespace=ns-a", "--ignore-not-found", "--", "shop")
 
 func tpEventsOf(events []cli.DeployFailure, key string) []cli.DeployFailure {
 	var found []cli.DeployFailure

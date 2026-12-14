@@ -272,7 +272,7 @@ func TestTheHoldEndsWhenTheFailureEnds(t *testing.T) {
 			controller.RunPass()
 			for _, dir := range c.gone {
 				name := strings.TrimPrefix(dir, "ns-a---")
-				if !holds(p.Commands(), cli.CmdOf(cli.HelmApp, "uninstall", "--namespace=ns-a", "--", name)) {
+				if !holds(p.Commands(), cli.CmdOf(cli.HelmApp, "uninstall", "--namespace=ns-a", "--ignore-not-found", "--", name)) {
 					t.Errorf("%s was not uninstalled: %v", dir, p.Commands())
 				}
 				if exists(t, "workspace/"+dir) {
