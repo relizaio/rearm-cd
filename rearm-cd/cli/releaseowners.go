@@ -1,7 +1,5 @@
 package cli
 
-import "os"
-
 // releaseKept is the info line of a cleanup that leaves a Helm release to
 // another owner.
 const releaseKept = "release kept, another deployment runs it"
@@ -55,13 +53,16 @@ func OwnersOfPass(managed []RearmDeployment, marked []DeploymentName) ReleaseOwn
 		owners.add(rd.Name.String(), rd.Namespace.String(), GetChartNameFromDeployment(rd))
 	}
 	for _, name := range marked {
-		path := name.Dir() + RecordedDeloyedData
-		if _, err := os.Stat(path); err != nil {
+		d, err := openDeployment(name.Dir())
+		if err != nil {
 			continue
 		}
-		if chart, ok := checkedRecord(path, name); ok {
-			owners.add(name.String(), name.Namespace().String(), chart.String())
+		if d.exists(RecordedDeloyedData) {
+			if chart, ok := checkedRecord(d, name); ok {
+				owners.add(name.String(), name.Namespace().String(), chart.String())
+			}
 		}
+		d.Close()
 	}
 	owners.add("rearm-cd", RearmCdNamespace, ownChartPart)
 	owners.add("rearm-cd", RearmCdNamespace, watcherReleaseName)
@@ -70,6 +71,10 @@ func OwnersOfPass(managed []RearmDeployment, marked []DeploymentName) ReleaseOwn
 
 // HasRecord says whether the directory of a name holds a record file.
 func HasRecord(name DeploymentName) bool {
-	_, err := os.Stat(name.Dir() + RecordedDeloyedData)
-	return err == nil
+	d, err := openDeployment(name.Dir())
+	if err != nil {
+		return false
+	}
+	defer d.Close()
+	return d.exists(RecordedDeloyedData)
 }

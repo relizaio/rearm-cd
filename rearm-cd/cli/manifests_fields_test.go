@@ -154,7 +154,7 @@ func TestTheAppVersionLineIsOneJsonStringForEveryClassOfText(t *testing.T) {
 	for what, version := range rows {
 		dir := t.TempDir() + "/"
 		writeFile(t, dir+"Chart.yaml", head+"appVersion: 0.0.1\n"+tail)
-		if err := setChartAppVersion(dir+"Chart.yaml", version); err != nil {
+		if err := setAppVersionAt(dir+"Chart.yaml", version); err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
 		want := head + `appVersion: "` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(version) + `"` + "\n" + tail
@@ -167,7 +167,7 @@ func TestTheAppVersionLineIsOneJsonStringForEveryClassOfText(t *testing.T) {
 	} {
 		dir := t.TempDir() + "/"
 		writeFile(t, dir+"Chart.yaml", head+"appVersion: 0.0.1\n"+tail)
-		if err := setChartAppVersion(dir+"Chart.yaml", version); err != nil {
+		if err := setAppVersionAt(dir+"Chart.yaml", version); err != nil {
 			t.Fatalf("%q: %v", version, err)
 		}
 		if got, want := readFile(t, dir+"Chart.yaml"), head+"appVersion: "+line+"\n"+tail; got != want {
@@ -193,7 +193,7 @@ func TestOnlyTheLinesThatBeginWithAppVersionChange(t *testing.T) {
 	if err := os.Chmod(path, 0640); err != nil {
 		t.Fatal(err)
 	}
-	if err := setChartAppVersion(path, "v:1"); err != nil {
+	if err := setAppVersionAt(path, "v:1"); err != nil {
 		t.Fatal(err)
 	}
 	want := "appVersion: \"v:1\"\n  appVersion: 2\n# appVersion: 3\nxappVersion: 4\nappVersionX: 5\nappVersion: \"v:1\"\nappVersion: \"v:1\"\nname: appVersion: 8\nappVersion: \"v:1\""
@@ -216,7 +216,7 @@ func TestAVersionWithALineFeedIsRefusedAndTheChartStays(t *testing.T) {
 	const in = "name: shop\nappVersion: 0.0.1\n"
 	for _, version := range []string{"a\nb", "\n", "a\n", "\na", "a\nb\nc"} {
 		writeFile(t, path, in)
-		err := setChartAppVersion(path, version)
+		err := setAppVersionAt(path, version)
 		if err == nil || err.Error() != "refused to set the chart's appVersion: the version holds a line break" {
 			t.Errorf("%q: the error is %v", version, err)
 		}
@@ -228,7 +228,7 @@ func TestAVersionWithALineFeedIsRefusedAndTheChartStays(t *testing.T) {
 		t.Errorf("a file was left: %v", entries)
 	}
 	writeFile(t, path, in)
-	if err := setChartAppVersion(path, "a\rb"); err != nil {
+	if err := setAppVersionAt(path, "a\rb"); err != nil {
 		t.Fatal(err)
 	}
 	if got := readFile(t, path); got != "name: shop\nappVersion: \"a\\rb\"\n" {
@@ -389,26 +389,19 @@ func TestTheApplicationNamesTheRepositoryAsItsKindOfAddressSays(t *testing.T) {
 	}
 }
 
-// A chart file that is a link is replaced by a file with the mode of the file
-// it pointed at, as before; the file it pointed at stays.
-func TestAChartFileThatIsALinkIsReplacedByAFileWithTheModeOfItsTarget(t *testing.T) {
+// A chart file that is a link is not read: it is absent, nothing is written
+// through it and the file it pointed at stays. (The first version of this
+// test expected the link to be replaced by a file with the mode of its target;
+// the helper of the workspace reads regular files only.)
+func TestAChartFileThatIsALinkIsNotReadAndNothingIsWrittenThroughIt(t *testing.T) {
 	dir := t.TempDir() + "/"
 	writeFile(t, dir+"target.yaml", "name: shop\nappVersion: 0.0.1\n")
-	if err := os.Chmod(dir+"target.yaml", 0640); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.Symlink("target.yaml", dir+"Chart.yaml"); err != nil {
 		t.Fatal(err)
 	}
-	if err := setChartAppVersion(dir+"Chart.yaml", "2.0.1"); err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Lstat(dir + "Chart.yaml")
-	if err != nil || info.Mode() != 0640 {
-		t.Errorf("the chart file is %v (%v), want a plain file of mode -rw-r-----", info.Mode(), err)
-	}
-	if got := readFile(t, dir+"Chart.yaml"); got != "name: shop\nappVersion: \"2.0.1\"\n" {
-		t.Errorf("the chart is %q", got)
+	err := setAppVersionAt(dir+"Chart.yaml", "2.0.1")
+	if err == nil || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the error is %v, want one that reads as absent", err)
 	}
 	if got := readFile(t, dir+"target.yaml"); got != "name: shop\nappVersion: 0.0.1\n" {
 		t.Errorf("the file the link pointed at changed: %q", got)
@@ -430,7 +423,7 @@ func TestAChartFileWithoutAnAppVersionLineIsTheSameFileAfterwards(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := setChartAppVersion(path, "2.0.1"); err != nil {
+	if err := setAppVersionAt(path, "2.0.1"); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.Stat(path)
