@@ -28,8 +28,8 @@ const retiredWatcherDataSuffix = "-watcher-helm.json"
 // versions left at the top of the workspace and that nothing reads. Only an
 // entry directly under workspace/ that is a regular file (a link is not
 // followed and not removed) and whose name ends in the retired suffix is
-// deleted. A directory, a link and a file deeper down are left alone. It also
-// runs under dry run: the file is the agent's own and nothing reads it.
+// deleted. A directory, a link and a file deeper down are left alone. Under dry run it removes nothing and logs the count that
+// would be removed.
 func RemoveRetiredFiles() {
 	entries, err := os.ReadDir("workspace")
 	if err != nil {
@@ -43,13 +43,19 @@ func RemoveRetiredFiles() {
 		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), retiredWatcherDataSuffix) {
 			continue
 		}
+		if DryRun {
+			removed++
+			continue
+		}
 		if err := os.Remove("workspace/" + entry.Name()); err != nil {
 			sugar.Error("Could not remove a retired file: ", err)
 			continue
 		}
 		removed++
 	}
-	if removed > 0 {
+	if removed > 0 && DryRun {
+		sugar.Infow("DRY_RUN: would remove retired files", "count", removed)
+	} else if removed > 0 {
 		sugar.Infow("retired files removed", "count", removed)
 	}
 }

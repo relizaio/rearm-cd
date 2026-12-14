@@ -257,11 +257,14 @@ func (d *deploymentDir) regularInfo(name string) (fs.FileInfo, error) {
 	return info, nil
 }
 
-// exists tells whether anything is at name, a link included (it is not
-// followed).
+// exists tells whether anything may be at name, a link included (it is not
+// followed). Only "not there" is absent: a look that fails for another reason
+// (a directory that cannot be searched) answers true, so the caller goes on to
+// the read, which fails and refuses, and never takes a record it cannot look
+// at for no record.
 func (d *deploymentDir) exists(name string) bool {
 	_, err := d.root.Lstat(name)
-	return err == nil
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 // isRegular tells whether name is a regular file.
@@ -479,6 +482,18 @@ func ChartDirectoryUsable(groupPath string, rd *RearmDeployment) bool {
 	}
 	defer d.Close()
 	return d.chartDirectoryUsable(GetChartNameFromDeployment(rd))
+}
+
+// regularFileInDeployment tells, read-only, whether name in the deployment
+// directory is a regular file (a link is not one). A directory that cannot be
+// opened has no such file. It changes nothing, so a dry run may use it.
+func regularFileInDeployment(groupPath, name string) bool {
+	d, err := openDeployment(groupPath)
+	if err != nil {
+		return false
+	}
+	defer d.Close()
+	return d.isRegular(name)
 }
 
 // ListWorkspaceDirectories lists the directories directly in the workspace,
