@@ -121,7 +121,7 @@ func TestTheReadmeSaysWhatBecomesOfASharedReleaseWhenOneProductLeaves(t *testing
 func TestTheReadmeSaysTheSharedRefusalsAreDecidedAndLoggedUnderDryRun(t *testing.T) {
 	section := sharedSection(t)
 	const want = "Under `DRY_RUN` the refusals of shared names and releases are decided and logged as in every pass " +
-		"(the rule and its sentence), and nothing is written and nothing is reported to ReARM (see \"Dry Run Mode\")."
+		"(the line `deployment refused` names the rule), and nothing is written and nothing is reported to ReARM (see \"Dry Run Mode\")."
 	if !strings.Contains(section, want) {
 		t.Errorf("the section lacks %q", want)
 	}
