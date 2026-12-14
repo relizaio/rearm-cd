@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"regexp"
 	"sort"
@@ -721,55 +722,99 @@ func CreateNamespaceIfMissing(namespace string) {
 	}
 }
 
-// DeleteObsoleteDeployment removes a deployment that left the plan: its Helm
-// release (or Argo Application), its repository objects and its directory. The
-// name passed DIRECTORY_NAME. Its record is used only when its name is the
+// DeleteObsoleteDeployment removes a deployment that left the plan, in this
+// order: its Helm release (or Argo Application), its repository objects and
+// its directory. The name passed DIRECTORY_NAME. The release or Application is
+// removed only on a record that passes the rule RECORD (its name is the
 // directory's, its namespace is the one in that name and the last part of its
-// chart address passes CHART_PART; otherwise nothing is uninstalled, the
-// directory is kept and the refused record is reported on every pass.
-func DeleteObsoleteDeployment(name DeploymentName) {
+// chart address passes CHART_PART); a refused record uninstalls and deletes
+// nothing, keeps the directory and is reported on every pass. Without a record
+// no workload is removed, but the repository objects and the directory are.
+// Without Argo CD the release is kept when another owner in owners runs it.
+// The directory goes last and only when every step before it worked; the
+// first failed step is reported and the next pass tries again.
+func DeleteObsoleteDeployment(name DeploymentName, owners ReleaseOwners) error {
 	groupPath := name.Dir()
 	recordedDataPath := groupPath + RecordedDeloyedData
 
+	// The record: absent skips the workload, refused ends the cleanup.
 	d, err := openDeployment(groupPath)
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		// Not a real directory (a link, say): nothing is uninstalled and
 		// nothing is followed; the entry is left for a person.
 		sugar.Warnw("obsolete deployment directory is not usable", "key", escapeText(name.String()))
-		return
+		return nil
 	}
-	// Check if recorded deployment data file exists
-	if _, statErr := d.root.Lstat(RecordedDeloyedData); errors.Is(statErr, os.ErrNotExist) {
+	hasRecord := false
+	var chart ChartPart
+	recordOK := false
+	if err == nil {
+		hasRecord = d.exists(RecordedDeloyedData)
+		if hasRecord {
+			chart, recordOK = checkedRecord(d, name)
+		}
 		d.Close()
-		sugar.Warnw("Recorded deployment data not found for obsolete deployment, skipping cleanup",
+	}
+	if !hasRecord {
+		sugar.Warnw("Recorded deployment data not found for obsolete deployment, no release or Application is removed",
 			"path", recordedDataPath)
-		// Still remove the directory to clean up
-		RemoveDeploymentDirectory(groupPath)
-		return
-	}
-
-	chart, ok := checkedRecord(d, name)
-	d.Close()
-	if !ok {
-		sugar.Warnw("record refused", "key", escapeText(name.String()))
-		RecordRefusal(name.String(), name.Namespace().String(), PhaseHelmUninstall, []Rule{RuleRecord})
-		return
-	}
-	if !argoInfo.IsArgoEnabled {
-		sugar.Info("Uninstalling chart ", chart.String(), " from namespace ", name.Namespace().String())
-		runMutating(newCommand(HelmApp, "uninstall").
-			opt("--namespace", name.Namespace().String()).
-			values(chart.String()).
-			build())
 	} else {
-		sugar.Info("Uninstalling argo application for release", name.String(), " from namespace ", name.Namespace().String())
-		deleteCdResources("application", name.String())
+		if !recordOK {
+			sugar.Warnw("record refused", "key", escapeText(name.String()))
+			RecordRefusal(name.String(), name.Namespace().String(), PhaseHelmUninstall, []Rule{RuleRecord})
+			return nil
+		}
+		if !argoInfo.IsArgoEnabled {
+			if owner, kept := owners.otherThan(name, name.Namespace().String(), chart); kept {
+				sugar.Infow(releaseKept,
+					"directory", escapeText(name.String()),
+					"owner", escapeText(owner),
+					"namespace", name.Namespace().String(),
+					"chart", chart.String())
+			} else {
+				sugar.Info("Uninstalling chart ", chart.String(), " from namespace ", name.Namespace().String())
+				res, err := runMutating(newCommand(HelmApp, "uninstall").
+					opt("--namespace", name.Namespace().String()).
+					words("--ignore-not-found").
+					values(chart.String()).
+					build())
+				if err != nil {
+					return cleanupFailed(name, err, res)
+				}
+			}
+		} else {
+			sugar.Info("Uninstalling argo application for release", name.String(), " from namespace ", name.Namespace().String())
+			if res, err := deleteCdResources("application", name.String()); err != nil {
+				return cleanupFailed(name, err, res)
+			}
+		}
 	}
 
-	deleteCdResources("sealedsecret", name.String())
-	deleteCdResources("sealedsecret", "ecr-"+name.String())
-	deleteCdResources("secret", name.String())
+	// The repository objects, with or without a record. The ECR name is
+	// skipped when it cannot be a label value: the agent made no such object.
+	if res, err := deleteCdResources("sealedsecret", name.String()); err != nil {
+		return cleanupFailed(name, err, res)
+	}
+	if ecrName, err := name.EcrSecretName(); err == nil {
+		if res, err := deleteCdResources("sealedsecret", ecrName); err != nil {
+			return cleanupFailed(name, err, res)
+		}
+	}
+	if res, err := deleteCdResources("secret", name.String()); err != nil {
+		return cleanupFailed(name, err, res)
+	}
 	RemoveDeploymentDirectory(groupPath)
+	return nil
+}
+
+// cleanupFailed reports the failed step of the cleanup of one directory, in
+// the phase HELM_UNINSTALL, and gives the error. The directory stays.
+func cleanupFailed(name DeploymentName, err error, res runResult) error {
+	failure := NewPhaseError(PhaseHelmUninstall, err, res.Stdout, res.Stderr)
+	sugar.Errorw("Cleanup of an obsolete deployment failed, its directory is kept and the next pass tries again",
+		"directory", escapeText(name.String()))
+	RecordDeployFailure(EscapedName(name), asWrittenText(name.Namespace().String(), maxReportNameBytes), PhaseHelmUninstall, failure)
+	return failure
 }
 
 // checkedRecord reads the record of a deployment directory and checks the
@@ -804,13 +849,12 @@ func checkedRecord(d *deploymentDir, name DeploymentName) (ChartPart, bool) {
 	return chart, true
 }
 
-// deleteCdResources deletes the agent's objects of one kind for one name.
-// Two selector flags stand on one command, kept unchanged by this change:
-// kubectl keeps the last of two, so only the name label selects.
-func deleteCdResources(kind word, name string) {
-	runMutating(newCommand(KubectlApp, "delete", kind).
-		words("--selector=reliza.io/type=cdresource").
-		opt("--selector", "reliza.io/name="+name).
+// deleteCdResources deletes the agent's objects of one kind that carry both of
+// the agent's labels, the second with this value. One selector holds both
+// requirements, so kubectl uses both. Objects that are gone are no failure.
+func deleteCdResources(kind word, labelValue string) (runResult, error) {
+	return runMutating(newCommand(KubectlApp, "delete", kind).
+		opt("--selector", "reliza.io/type=cdresource,reliza.io/name="+labelValue).
 		opt("--namespace", SecretsNamespace).
 		build())
 }

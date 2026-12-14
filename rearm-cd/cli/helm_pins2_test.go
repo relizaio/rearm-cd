@@ -54,17 +54,17 @@ func TestAGoodRecordIsUninstalledByItsChartPartAndItsNamesAndTheDirectoryGoes(t 
 		r := record(t, nil)
 		writeFile(t, "workspace/"+obsoleteKey+"/"+RecordedDeloyedData, webShopRecord(obsoleteChart))
 		os.WriteFile("workspace/"+obsoleteKey+"/other", []byte("x"), 0600)
-		DeleteObsoleteDeployment(obsoleteWebShop(t))
+		DeleteObsoleteDeployment(obsoleteWebShop(t), ReleaseOwners{})
 		var first rec
 		if argo {
-			first = cmdOf(KubectlApp, "delete", "application", "--selector=reliza.io/type=cdresource", "--selector=reliza.io/name="+obsoleteKey, "--namespace=rearm-cd")
+			first = cmdOf(KubectlApp, "delete", "application", "--selector=reliza.io/type=cdresource,reliza.io/name="+obsoleteKey, "--namespace=rearm-cd")
 		} else {
-			first = cmdOf(HelmApp, "uninstall", "--namespace=ns-a", "--", obsoleteChart)
+			first = cmdOf(HelmApp, "uninstall", "--namespace=ns-a", "--ignore-not-found", "--", obsoleteChart)
 		}
 		assertCommands(t, r, first,
-			cmdOf(KubectlApp, "delete", "sealedsecret", "--selector=reliza.io/type=cdresource", "--selector=reliza.io/name="+obsoleteKey, "--namespace=rearm-cd"),
-			cmdOf(KubectlApp, "delete", "sealedsecret", "--selector=reliza.io/type=cdresource", "--selector=reliza.io/name=ecr-"+obsoleteKey, "--namespace=rearm-cd"),
-			cmdOf(KubectlApp, "delete", "secret", "--selector=reliza.io/type=cdresource", "--selector=reliza.io/name="+obsoleteKey, "--namespace=rearm-cd"),
+			cmdOf(KubectlApp, "delete", "sealedsecret", "--selector=reliza.io/type=cdresource,reliza.io/name="+obsoleteKey, "--namespace=rearm-cd"),
+			cmdOf(KubectlApp, "delete", "sealedsecret", "--selector=reliza.io/type=cdresource,reliza.io/name=ecr-"+obsoleteKey, "--namespace=rearm-cd"),
+			cmdOf(KubectlApp, "delete", "secret", "--selector=reliza.io/type=cdresource,reliza.io/name="+obsoleteKey, "--namespace=rearm-cd"),
 		)
 		if exists("workspace/" + obsoleteKey) {
 			t.Errorf("argo %v: the directory is still there", argo)
@@ -82,7 +82,7 @@ func TestADirectoryThatIsALinkIsLeftAndNothingRuns(t *testing.T) {
 	logs := observeLog(t)
 	DrainDeployFailures()
 	r := record(t, nil)
-	DeleteObsoleteDeployment(obsoleteWebShop(t))
+	DeleteObsoleteDeployment(obsoleteWebShop(t), ReleaseOwners{})
 	assertCommands(t, r)
 	if _, err := os.Lstat("workspace/" + obsoleteKey); err != nil {
 		t.Errorf("the link went: %v", err)
@@ -99,20 +99,24 @@ func TestADirectoryThatIsALinkIsLeftAndNothingRuns(t *testing.T) {
 	}
 }
 
-func TestADirectoryWithoutARecordIsRemovedWithOneWarningAndNothingRuns(t *testing.T) {
+func TestADirectoryWithoutARecordIsRemovedWithOneWarningAndOnlyItsRepositoryObjectsAreDeleted(t *testing.T) {
 	withAgentState(t)
 	t.Chdir(t.TempDir())
 	writeFile(t, "workspace/"+obsoleteKey+"/other", "x")
 	logs := observeLog(t)
 	DrainDeployFailures()
 	r := record(t, nil)
-	DeleteObsoleteDeployment(obsoleteWebShop(t))
-	assertCommands(t, r)
+	DeleteObsoleteDeployment(obsoleteWebShop(t), ReleaseOwners{})
+	assertCommands(t, r,
+		cmdOf(KubectlApp, "delete", "sealedsecret", "--selector=reliza.io/type=cdresource,reliza.io/name="+obsoleteKey, "--namespace=rearm-cd"),
+		cmdOf(KubectlApp, "delete", "sealedsecret", "--selector=reliza.io/type=cdresource,reliza.io/name=ecr-"+obsoleteKey, "--namespace=rearm-cd"),
+		cmdOf(KubectlApp, "delete", "secret", "--selector=reliza.io/type=cdresource,reliza.io/name="+obsoleteKey, "--namespace=rearm-cd"),
+	)
 	if exists("workspace/" + obsoleteKey) {
 		t.Error("the directory is still there")
 	}
 	lines := logs.FilterLevelExact(zapcore.WarnLevel).All()
-	if len(lines) != 1 || lines[0].Message != "Recorded deployment data not found for obsolete deployment, skipping cleanup" ||
+	if len(lines) != 1 || lines[0].Message != "Recorded deployment data not found for obsolete deployment, no release or Application is removed" ||
 		lines[0].ContextMap()["path"] != "workspace/"+obsoleteKey+"/"+RecordedDeloyedData {
 		t.Errorf("the warning lines are %v", lines)
 	}
@@ -143,7 +147,7 @@ func TestARecordThatIsNotARegularFileRefusesTheCleanupAndKeepsTheDirectory(t *te
 			logs := observeLog(t)
 			DrainDeployFailures()
 			r := record(t, nil)
-			DeleteObsoleteDeployment(obsoleteWebShop(t))
+			DeleteObsoleteDeployment(obsoleteWebShop(t), ReleaseOwners{})
 			assertCommands(t, r)
 			if !exists(dir) {
 				t.Error("the directory went")

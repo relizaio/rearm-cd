@@ -257,6 +257,13 @@ func (d *deploymentDir) regularInfo(name string) (fs.FileInfo, error) {
 	return info, nil
 }
 
+// exists tells whether anything is at name, a link included (it is not
+// followed).
+func (d *deploymentDir) exists(name string) bool {
+	_, err := d.root.Lstat(name)
+	return err == nil
+}
+
 // isRegular tells whether name is a regular file.
 func (d *deploymentDir) isRegular(name string) bool {
 	_, err := d.regularInfo(name)

@@ -222,7 +222,7 @@ func pullWithReadCredentials(pull func(string, *RearmDeployment, *RegistryCreden
 func driveObsoleteDeployment(t *testing.T, _ *markerRun) {
 	data, _ := json.Marshal(recordOf(goldenDeployment()))
 	writeFile(t, goldenDir+RecordedDeloyedData, string(data))
-	DeleteObsoleteDeployment(uncheckedName(goldenName))
+	DeleteObsoleteDeployment(uncheckedName(goldenName), ReleaseOwners{})
 }
 
 func driveSecretManifests(t *testing.T, run *markerRun) {

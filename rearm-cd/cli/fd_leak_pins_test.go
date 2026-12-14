@@ -150,19 +150,19 @@ func TestEveryFunctionOfTheHelperClosesTheDirectoriesAndFilesItOpens(t *testing.
 	noLeak(t, "the cleanup without a record", func(int) {
 		os.MkdirAll("workspace/ns-a---old", 0700)
 		record(t, nil)
-		DeleteObsoleteDeployment(uncheckedName("ns-a---old"))
+		DeleteObsoleteDeployment(uncheckedName("ns-a---old"), ReleaseOwners{})
 	})
 	noLeak(t, "the cleanup with a record", func(int) {
 		os.MkdirAll("workspace/ns-a---web-shop2", 0700)
 		RecordDeployedData("workspace/ns-a---web-shop2/", uncheckedDeployment("ns-a---web-shop2", "ns-a", "web-shop2", "registry.example.com/charts/"+dlChart, dlVersion, "values.yaml", "2.0.1"))
 		record(t, nil)
-		DeleteObsoleteDeployment(uncheckedName("ns-a---web-shop2"))
+		DeleteObsoleteDeployment(uncheckedName("ns-a---web-shop2"), ReleaseOwners{})
 	})
 	noLeak(t, "the cleanup with a refused record", func(int) {
 		os.MkdirAll("workspace/ns-a---bad", 0700)
 		os.WriteFile("workspace/ns-a---bad/"+RecordedDeloyedData, []byte("not json"), 0600)
 		record(t, nil)
-		DeleteObsoleteDeployment(uncheckedName("ns-a---bad"))
+		DeleteObsoleteDeployment(uncheckedName("ns-a---bad"), ReleaseOwners{})
 		os.RemoveAll("workspace/ns-a---bad")
 	})
 }

@@ -79,7 +79,7 @@ func r2Releases(cmds []cli.Rec) []string {
 }
 
 func r2Uninstall(chart string) cli.Rec {
-	return cli.CmdOf(cli.HelmApp, "uninstall", "--namespace=ns-a", "--", chart)
+	return cli.CmdOf(cli.HelmApp, "uninstall", "--namespace=ns-a", "--ignore-not-found", "--", chart)
 }
 
 func r2UninstallEntry(group string) cli.TestEntry {
@@ -99,7 +99,7 @@ func TestAnUninstallEntryIsUninstalledAndNeverDeployed(t *testing.T) {
 	cmds := p.Commands()
 	for _, want := range []cli.Rec{
 		r2Uninstall("shop"),
-		cli.CmdOf(cli.KubectlApp, "delete", "secret", "--selector=reliza.io/type=cdresource", "--selector=reliza.io/name=ns-a---shop", "--namespace="+agentNs),
+		cli.CmdOf(cli.KubectlApp, "delete", "secret", "--selector=reliza.io/type=cdresource,reliza.io/name=ns-a---shop", "--namespace="+agentNs),
 	} {
 		if !holds(cmds, want) {
 			t.Errorf("no command %v in %v", want, cmds)
@@ -166,7 +166,7 @@ func TestAnUninstallEntryAloneKeepsItsNamespaceWatched(t *testing.T) {
 	if got := p.WatcherLists(); !reflect.DeepEqual(got, []string{"ns-b"}) {
 		t.Errorf("the watcher namespaces %q, want ns-b", got)
 	}
-	if !holds(p.Commands(), cli.CmdOf(cli.HelmApp, "uninstall", "--namespace=ns-b", "--", "old")) {
+	if !holds(p.Commands(), cli.CmdOf(cli.HelmApp, "uninstall", "--namespace=ns-b", "--ignore-not-found", "--", "old")) {
 		t.Errorf("no uninstall: %v", p.Commands())
 	}
 }

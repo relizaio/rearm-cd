@@ -189,7 +189,7 @@ func TestADanglingOrInnerLinkAsTheRecordIsARecordThatIsNotAFileAndTheDirectorySt
 			logs := observeLog(t)
 			DrainDeployFailures()
 			r := record(t, nil)
-			DeleteObsoleteDeployment(obsoleteWebShop(t))
+			DeleteObsoleteDeployment(obsoleteWebShop(t), ReleaseOwners{})
 			assertCommands(t, r)
 			if !exists(dir) {
 				t.Error("the directory went")
@@ -427,7 +427,8 @@ func TestAnObsoleteDeploymentWithoutARecordLogsNoReadErrorAndTheDirectoryOutlive
 	dir := "workspace/" + obsoleteKey + "/"
 	os.MkdirAll(dir, 0700)
 	logs := observeLog(t)
-	DeleteObsoleteDeployment(obsoleteWebShop(t))
+	record(t, nil)
+	DeleteObsoleteDeployment(obsoleteWebShop(t), ReleaseOwners{})
 	if len(logs.FilterLevelExact(zapcore.ErrorLevel).All()) != 0 {
 		t.Errorf("an error was logged: %v", logs.All())
 	}
@@ -442,7 +443,7 @@ func TestAnObsoleteDeploymentWithoutARecordLogsNoReadErrorAndTheDirectoryOutlive
 		after = append(after, exists(dir))
 		return runResult{}, nil
 	})
-	DeleteObsoleteDeployment(obsoleteWebShop(t))
+	DeleteObsoleteDeployment(obsoleteWebShop(t), ReleaseOwners{})
 	if len(after) != 4 {
 		t.Fatalf("%d commands ran", len(after))
 	}

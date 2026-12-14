@@ -95,7 +95,7 @@ func TestNoCallOfTheAgentOpensAPipeWhereAFileBelongs(t *testing.T) {
 		}},
 		{"the record of the cleanup", RecordedDeloyedData, func(t *testing.T, dir string) {
 			record(t, nil)
-			DeleteObsoleteDeployment(uncheckedName("ns-a---web-shop"))
+			DeleteObsoleteDeployment(uncheckedName("ns-a---web-shop"), ReleaseOwners{})
 		}},
 		{"the values of the Argo application", InstallValues, func(t *testing.T, dir string) {
 			if err := writeArgoApplication(dir+"app.json", rd, "ns", dir); err == nil {
