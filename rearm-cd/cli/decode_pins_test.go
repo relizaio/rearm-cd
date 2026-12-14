@@ -179,9 +179,9 @@ func TestASkippedEntryIsCountedAndSeenOnlyWhenItsNameIsADirectory(t *testing.T) 
 	named := goldenEntry()
 	named.Group, named.Integration, named.Address = "ns-a---Named One", "NONE", "x y"
 	withVersion := goldenEntry()
-	withVersion.Group, withVersion.Integration = "ns-a---target", "TARGET"
+	withVersion.Group, withVersion.Integration, withVersion.Address = "ns-a---target", "TARGET", "registry.example.com/charts/target"
 	other := goldenEntry()
-	other.Group, other.Integration = "ns-a---other", "WEIRD"
+	other.Group, other.Integration, other.Address = "ns-a---other", "WEIRD", "registry.example.com/charts/other"
 	d, err := DecodeExport(exportJSON(odd, named, withVersion, other))
 	if err != nil || d.Entries != 4 || d.Skipped != 2 || len(d.Refused) != 0 || len(d.Deployments) != 2 {
 		t.Fatalf("%+v %v", d, err)

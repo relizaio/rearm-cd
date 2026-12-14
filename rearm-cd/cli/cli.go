@@ -342,6 +342,7 @@ func DecodeExport(text string) (DecodedExport, error) {
 	// type of a name does not depend on where anything stands.
 	votes := votesByName(*bom.Components)
 	standalone := isStandalone()
+	var members []sharedMember
 	for _, comp := range *bom.Components {
 		if comp.MIMEType != HelmMimeType {
 			continue
@@ -356,8 +357,21 @@ func DecodeExport(text string) (DecodedExport, error) {
 			}
 			integrationType, conflict = TypeManaged, false
 		}
+		before := len(d.Deployments)
 		decodeEntry(&d, comp, appConfigs[derived], integrationType, conflict, standalone)
+		if len(d.Deployments) > before && integrationType != TypeUninstall {
+			// An accepted entry with a chart takes part in the shared rules.
+			rd := d.Deployments[before]
+			members = append(members, sharedMember{
+				at:      before,
+				rd:      rd,
+				group:   comp.Group,
+				derived: derived,
+				own:     isOwnEntry(derived, comp.Name),
+			})
+		}
 	}
+	refuseShared(&d, members, standalone)
 	return d, nil
 }
 

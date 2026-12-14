@@ -16,7 +16,13 @@ import (
 	"testing"
 )
 
+// The limit is lowered in a child process of the test binary, because the
+// process that go test starts writes its own log of file calls under the same
+// limit.
 func TestAValuesFileWhoseWriteFailsKeepsTheOldFileAndLeavesNoTemporaryFile(t *testing.T) {
+	if !inSizeLimitChild(t) {
+		return
+	}
 	inWatcherWorkspace(t)
 	writeFile(t, watcherValuesPath, goldenWatcherValuesFile)
 	var old syscall.Rlimit
