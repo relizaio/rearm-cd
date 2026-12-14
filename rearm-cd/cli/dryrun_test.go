@@ -25,8 +25,9 @@ import (
 	"testing"
 )
 
-// T-5637: the preview alone. Each row gives the line of the design and starts
-// nothing but the read of the release list; nothing is written.
+// T-5637: the preview alone. Each row gives the line of the design, written
+// out here, not read from the production constant, and starts nothing but the
+// read of the release list; nothing is written.
 func TestThePreviewNamesOneLineForEachFindingAndWritesNothing(t *testing.T) {
 	rows := []struct {
 		name     string
@@ -39,11 +40,11 @@ func TestThePreviewNamesOneLineForEachFindingAndWritesNothing(t *testing.T) {
 		recorded string
 		planned  string
 	}{
-		{name: "version differs", last: "1.0.0", chart: true, release: true, want: PreviewDownloadAndInstall, line: previewDownloadAndInstallLine, recorded: "1.0.0", planned: goldenVersion},
-		{name: "last_version absent", chart: true, release: true, want: PreviewDownloadAndInstall, line: previewDownloadAndInstallLine, recorded: noLastVersion, planned: goldenVersion},
-		{name: "chart absent", last: goldenVersion, release: true, want: PreviewDownloadAndInstall, line: previewDownloadAndInstallLine, recorded: goldenVersion, planned: goldenVersion},
-		{name: "no release yet", last: goldenVersion, chart: true, want: PreviewInstall, line: previewInstallLine, lists: 1},
-		{name: "unchanged", last: goldenVersion, chart: true, release: true, want: PreviewUnchanged, line: previewUnchangedLine, lists: 1},
+		{name: "version differs", last: "1.0.0", chart: true, release: true, want: PreviewDownloadAndInstall, line: "DRY_RUN: would download and install", recorded: "1.0.0", planned: goldenVersion},
+		{name: "last_version absent", chart: true, release: true, want: PreviewDownloadAndInstall, line: "DRY_RUN: would download and install", recorded: noLastVersion, planned: goldenVersion},
+		{name: "chart absent", last: goldenVersion, release: true, want: PreviewDownloadAndInstall, line: "DRY_RUN: would download and install", recorded: goldenVersion, planned: goldenVersion},
+		{name: "no release yet", last: goldenVersion, chart: true, want: PreviewInstall, line: "DRY_RUN: would install, no release yet", lists: 1},
+		{name: "unchanged", last: goldenVersion, chart: true, release: true, want: PreviewUnchanged, line: "DRY_RUN: chart version unchanged; a change of values is not looked at under dry run", lists: 1},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
