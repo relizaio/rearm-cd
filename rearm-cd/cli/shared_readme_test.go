@@ -113,3 +113,21 @@ func TestTheReadmeSaysWhatBecomesOfASharedReleaseWhenOneProductLeaves(t *testing
 		t.Errorf("the line of a kept release is %q", releaseKept)
 	}
 }
+
+// The paragraph "Looking before the upgrade" once said that the agent offers
+// no dry run for the shared rules; since a dry run downloads and writes
+// nothing and decides the refusals in the decode, it says that they are
+// decided and logged under DRY_RUN. The old claim must not come back.
+func TestTheReadmeSaysTheSharedRefusalsAreDecidedAndLoggedUnderDryRun(t *testing.T) {
+	section := sharedSection(t)
+	const want = "Under `DRY_RUN` the refusals of shared names and releases are decided and logged as in every pass " +
+		"(the rule and its sentence), and nothing is written and nothing is reported to ReARM (see \"Dry Run Mode\")."
+	if !strings.Contains(section, want) {
+		t.Errorf("the section lacks %q", want)
+	}
+	for _, old := range []string{"does not offer a dry run", "a dry run still downloads and unpacks charts"} {
+		if strings.Contains(section, old) {
+			t.Errorf("the section still says %q", old)
+		}
+	}
+}
