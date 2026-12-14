@@ -38,7 +38,14 @@ const firstPassReached = "the first pass read the export"
 // at the first export read. It returns the panic value and the commands made.
 func runStart(t *testing.T, answer func(program string, args []string) (string, bool)) (string, []cli.Rec) {
 	t.Helper()
+	return runStartMode(t, answer, false)
+}
+
+// runStartMode is runStart with DRY_RUN set or not.
+func runStartMode(t *testing.T, answer func(program string, args []string) (string, bool), dry bool) (string, []cli.Rec) {
+	t.Helper()
 	inWorkspace(t)
+	cli.DryRun = dry
 	t.Setenv("BACKUP_ENABLED", "false")
 	logs := cli.ObserveLog(t)
 	p := cli.RecordPass(t, func(program string, args []string) (string, bool) {
