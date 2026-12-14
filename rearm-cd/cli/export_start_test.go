@@ -19,3 +19,8 @@ var _ = func() bool {
 
 // StartWorkDirVariable is the name of that variable, for the external tests.
 const StartWorkDirVariable = startWorkDirVariable
+
+// StartOnlyChild makes a child of the test binary end once the agent has
+// started: TestMain then runs no test, and none a second time as an ordinary
+// user when the tests run as root.
+const StartOnlyChild = helperModeEnv + "=outerr"

@@ -109,7 +109,14 @@ func TestTheWaitForASealedSecretNamesTheNamespaceItWaitsIn(t *testing.T) {
 	}
 	// The CREDS deployment (app1) says it; the ECR one waits inside the
 	// function that makes its Secret and the NOCREDS one does not say it.
-	if len(lines) != 1 || lines[0] != "Waiting for secret to be created: ns-a---app1 in namespace: "+rolesArgoNs {
-		t.Errorf("the lines on the wait are %q", lines)
+	// As root (the Docker build) the child's TestMain runs the test a second
+	// time as an ordinary user, so the line comes once from each run.
+	runs := 1
+	if os.Geteuid() == 0 {
+		runs = 2
+	}
+	want := "Waiting for secret to be created: ns-a---app1 in namespace: " + rolesArgoNs
+	if len(lines) != runs || strings.Count(strings.Join(lines, "\n"), want) != runs {
+		t.Errorf("the lines on the wait are %q, want %q %d times", lines, want, runs)
 	}
 }

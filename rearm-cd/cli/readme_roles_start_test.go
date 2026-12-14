@@ -39,7 +39,7 @@ func startInMode(t *testing.T, mode, kubectl string) (string, bool) {
 			cmd.Env = append(cmd.Env, e)
 		}
 	}
-	cmd.Env = append(cmd.Env, "MODE="+mode, cli.StartWorkDirVariable+"="+dir)
+	cmd.Env = append(cmd.Env, "MODE="+mode, cli.StartWorkDirVariable+"="+dir, cli.StartOnlyChild)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	started := cmd.Run() == nil
