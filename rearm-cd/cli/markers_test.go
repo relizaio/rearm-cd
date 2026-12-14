@@ -6,6 +6,7 @@ package cli
 // each secret must have arrived where it must.
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -19,6 +20,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
 )
 
 // allMarkers stand for the secrets, one each. MARKER-03 stands for a registry
@@ -29,9 +32,9 @@ var allMarkers = []string{
 }
 
 // echoedMarkers are the markers the recorder prints as a tool's output, and
-// exactly those the registration step registers. The backup's three come
-// with the backup's own change.
-var echoedMarkers = []string{"MARKER-01", "MARKER-02", "MARKER-04", "MARKER-05", "MARKER-06", "MARKER-07"}
+// exactly those the registration step registers: nine, the backup's three
+// (MARKER-08 to MARKER-10) included.
+var echoedMarkers = []string{"MARKER-01", "MARKER-02", "MARKER-04", "MARKER-05", "MARKER-06", "MARKER-07", "MARKER-08", "MARKER-09", "MARKER-10"}
 
 // loginMarker stands for a registry login.
 const loginMarker = "MARKER-03"
@@ -92,6 +95,11 @@ func registerMarkers(t *testing.T) {
 	t.Setenv("ENCRYPTION_PASSWORD", "MARKER-08")
 	t.Setenv("AWS_ACCESS_KEY_ID", "MARKER-09")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "MARKER-10")
+	t.Setenv("AWS_BUCKET", "bucket")
+	t.Setenv("AWS_REGION", "eu-west-1")
+	origBackup := backupConfig
+	t.Cleanup(func() { backupConfig = origBackup })
+	initBackupConfig()
 	readHubKey()
 	NewSecret("MARKER-04")
 	NewSecret("MARKER-06")
@@ -168,6 +176,7 @@ type markerRun struct {
 	failures []DeployFailure
 	tokens   []tokenCall
 	dir      string
+	uploads  []upload
 }
 
 // tokenCall is what the token function of the ECR path was given.
@@ -213,7 +222,7 @@ func pullWithReadCredentials(pull func(string, *RearmDeployment, *RegistryCreden
 func driveObsoleteDeployment(t *testing.T, _ *markerRun) {
 	data, _ := json.Marshal(recordOf(goldenDeployment()))
 	writeFile(t, goldenDir+RecordedDeloyedData, string(data))
-	DeleteObsoleteDeployment(uncheckedName(goldenName))
+	DeleteObsoleteDeployment(uncheckedName(goldenName), ReleaseOwners{})
 }
 
 func driveSecretManifests(t *testing.T, run *markerRun) {
@@ -275,6 +284,7 @@ var markerRows = []markerRow{
 	}},
 	{"cli/cli.go", "WaitUntilSecretCreated", 1, func(t *testing.T, _ *markerRun) { WaitUntilSecretCreated(goldenName, goldenAgentNs) }},
 	{"cli/cli.go", "applySecretManifest", 1, driveSecretManifests},
+	{"cli/backup.go", "runBackup", 2, func(t *testing.T, _ *markerRun) { runBackup() }},
 	{"cli/argo.go", "detectArgo", 2, func(t *testing.T, _ *markerRun) {
 		withArgoMode(t)
 		detectArgo()
@@ -422,6 +432,12 @@ func startMarkerRun(t *testing.T, mode runMode) (*markerRun, func() string) {
 	commandTimeout = func() time.Duration { return 20 * time.Millisecond }
 	t.Cleanup(func() { commandTimeout = origTimeout })
 	DryRun = mode == dryRun
+	origUpload := putBackupObject
+	putBackupObject = func(_ context.Context, p aws.CredentialsProvider, region, bucket, key, filePath string) error {
+		run.uploads = append(run.uploads, upload{provider: p, region: region, bucket: bucket, key: key, filePath: filePath})
+		return nil
+	}
+	t.Cleanup(func() { putBackupObject = origUpload })
 	buf := logToBuffer(t)
 	return run, func() string {
 		sugar.Sync()
@@ -454,7 +470,8 @@ func checkMarkerRun(t *testing.T, run *markerRun, mode runMode) {
 		}
 		for _, e := range c.Env {
 			hubVariable := e == "REARM_APIKEYID=MARKER-01" || e == "REARM_APIKEY=MARKER-02"
-			if m := markerIn(e, nowhereMarkers); m != "" && !(hubVariable && c.Program == RearmCliApp) {
+			archiveVariable := e == "BACKUP_ARCHIVE_PASSWORD=MARKER-08"
+			if m := markerIn(e, nowhereMarkers); m != "" && !(hubVariable && c.Program == RearmCliApp) && !(archiveVariable && c.Program == OpensslApp) {
 				t.Fatalf("%s is in the environment of %v", m, c)
 			}
 		}
@@ -512,6 +529,20 @@ func checkMarkerRun(t *testing.T, run *markerRun, mode runMode) {
 			}
 		}
 	}
+	// MARKER-08 arrived as the variable of the openssl command only, and
+	// MARKER-09 and MARKER-10 reached the provider of the upload.
+	for _, c := range run.r.cmds {
+		got, has := lookupEnv(c.Env, "BACKUP_ARCHIVE_PASSWORD")
+		if has != (c.Program == OpensslApp) || (has && got != "MARKER-08") {
+			t.Fatalf("the archive password variable of %v: %q %v", c, got, has)
+		}
+	}
+	for _, u := range run.uploads {
+		creds, err := u.provider.Retrieve(t.Context())
+		if err != nil || creds.AccessKeyID != "MARKER-09" || creds.SecretAccessKey != "MARKER-10" {
+			t.Fatalf("the upload's provider gave %v %v", err, creds.AccessKeyID)
+		}
+	}
 	for _, call := range run.tokens {
 		if call.keyID != "MARKER-05" || call.key != "MARKER-06" || call.url != ecrHost {
 			t.Fatalf("the token function was given %v", call)
@@ -552,11 +583,28 @@ func checkArrivalsOfRow(t *testing.T, row markerRow, run *markerRun) {
 		if !labels["repository password"] {
 			t.Fatal("no repo add with the password as its input")
 		}
+	case "runBackup":
+		if !labelsHaveEnv(run, "BACKUP_ARCHIVE_PASSWORD") || len(run.uploads) != 1 {
+			t.Fatalf("no openssl with the archive password variable, or %d uploads", len(run.uploads))
+		}
 	case "applySecretManifest":
 		if !labels["Secret rearm-watcher"] || !labels["repository Secret"] || len(run.tokens) != 1 {
 			t.Fatalf("labels %v, %d token calls", labels, len(run.tokens))
 		}
 	}
+}
+
+// labelsHaveEnv tells whether a recorded command was given the secret
+// variable of that name.
+func labelsHaveEnv(run *markerRun, name string) bool {
+	for _, c := range run.r.cmds {
+		for _, n := range c.SecretEnvs {
+			if n == name {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Each site registers what it must, in the set it must, without the

@@ -166,10 +166,14 @@ The agent also checks what it reads back from its own volume: the names of the d
 - While a deployment fails, nothing is removed, and each waiting deployment is reported to ReARM on every pass with the message that begins "held back by rearm-cd", next to the failure that causes the wait. The agent also logs one warning with the names of the failed deployments and the waiting ones.
 - There are three ways out: repair the failing deployment on ReARM, give it the type `NONE` (a held deployment is not processed and does not fail), or take it off the plan.
 - The agent never removes its own release: the directory `rearm-cd---rearm-cd` is kept even when the export does not list the agent. To uninstall rearm-cd, run helm uninstall.
+- For each directory it removes, the agent first uninstalls the Helm release (with Argo CD: deletes the Application), then deletes the registry objects it applied for that deployment, then removes the directory. The objects are the SealedSecrets and the Secret in the secrets namespace that carry both labels `reliza.io/type=cdresource` and `reliza.io/name=<directory name>` (the SealedSecret `ecr-<name>` is one of them). An object that merely has the same name, without the labels, is never touched.
+- A directory without a record of an install (`recorded-deployed-data.json`) loses its registry objects and its directory, but no release is uninstalled and no Application is deleted: the agent logs one warning saying so. Removing the record by hand is therefore a way to keep a release running.
+- Without Argo CD the agent does not uninstall a release that another deployment of the plan runs: a product that was renamed, or two deployments of one namespace whose chart addresses end in the same name, share one release. The directory and its registry objects are removed, the release is kept, and one line `release kept, another deployment runs it` names the directory, the other deployment, the namespace and the chart. A deployment held with the type `NONE` or refused counts as running the release when the agent has a record of installing it. The release `rearm-cd` and the watcher's are never uninstalled by this cleanup.
+- If an uninstall or a delete fails, the directory and its record are kept, the failure is reported to ReARM with the phase `HELM_UNINSTALL`, the other directories are still cleaned, and the next pass tries again from the first step. To finish by hand, first run the check of "Before you uninstall anything by hand", then remove the release and the labelled objects, then the directory.
 
 ## What the agent no longer removes, and how to remove it
 
-Everything not listed here is removed by the agent as before. A deployment refused for its chart address, version, digest, values file setting or app version is still uninstalled when it is set to uninstall or taken off the plan.
+Everything not listed here is removed by the agent as before. Earlier versions left the labelled registry objects of a directory without a record behind, and of directories that are gone; list them with `kubectl get sealedsecret,secret --namespace <secrets namespace> --selector reliza.io/type=cdresource` and compare the label `reliza.io/name` with the directories under `workspace/`. A deployment refused for its chart address, version, digest, values file setting or app version is still uninstalled when it is set to uninstall or taken off the plan.
 
 **Before you uninstall anything by hand**, list the Helm releases of the namespace (`helm list --namespace <namespace>`) and compare them with the plan. The steps below name a release by the chart's name and the namespace only, and the same release can belong to another product: after a rename the renamed product owns the release of the same name, and two products of one namespace whose chart addresses end in the same name share one release. Where another product on the plan owns the release, delete the directory and uninstall nothing.
 
@@ -360,11 +364,16 @@ it to start again.
 
 ```bash
 aws s3 cp s3://<bucket>/<archive>.tar.gz.enc .   # or any other S3 client
-IFS= read -r -s BACKUP_PASSWORD && export BACKUP_PASSWORD   # type or paste the configured ENCRYPTION_PASSWORD; it is not shown
+# Fill the variable with every byte of the configured ENCRYPTION_PASSWORD, a line break at its end included.
+# Taken from the Secret that holds ENCRYPTION_PASSWORD (the trailing x keeps a final line break; it is cut off again):
+BACKUP_PASSWORD=$(kubectl get secret <secret> -n <namespace> -o jsonpath='{.data.ENCRYPTION_PASSWORD}' | base64 -d; printf x)
+BACKUP_PASSWORD=${BACKUP_PASSWORD%x}; export BACKUP_PASSWORD
 openssl enc -d -aes-256-cbc -a -pbkdf2 -iter 600000 -pass env:BACKUP_PASSWORD \
   -in <archive>.tar.gz.enc -out workspace.tar.gz
 mkdir restored && tar -xzf workspace.tar.gz -C restored
 ```
+
+Give the password with `-pass env:<NAME>`, from a variable that holds exactly the configured value (the command above keeps every byte; a plain `read -r` or a bare `$(...)` stops at or drops a final line break, and the archive then does not open; if the password comes from another source than the Secret, such as a password manager's command, use the same `$(...; printf x)` form and cut the `x` off, and do not type the password into a shell prompt, where it would also reach the shell's history): ReARM CD gives it to `openssl` the same way, through the environment of that one process, and never trims it. A line break at the end of the configured value is part of the password, and `-pass file:` or `-pass stdin` would drop it (they read the first line only, and at most 1023 bytes), so the archive would not open. An archive made by a version that still started a shell, with a `$`, a backquote, a backslash or a double quote in the password, opens with what the shell made of the password at that time; the simplest cure is a password without these characters and a new backup. Each backup is staged in a directory of its own (mode 0700) that is removed when the backup ends.
 
 Do this on a machine of your own, not in the ReARM CD pod. The archive holds
 one directory per deployment, named `<namespace>---<product>` in lower case.

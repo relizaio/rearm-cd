@@ -18,11 +18,12 @@ package cli
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/robfig/cron/v3"
 )
@@ -34,12 +35,16 @@ type BackupConfig struct {
 	AwsRegion          string
 	AwsBucket          string
 	AwsAccessKeyId     string
-	AwsSecretAccessKey string
-	EncryptionPassword string
+	AwsSecretAccessKey Secret
+	EncryptionPassword Secret
 }
 
 var backupConfig BackupConfig
 
+// initBackupConfig reads the backup's settings once, when the agent starts.
+// The password is not trimmed: it is the configured bytes as written. The
+// secrets and the bucket's key id are masked for the life of the process, as a
+// backup runs at its schedule, outside any pass.
 func initBackupConfig() {
 	backupConfig.Enabled = strings.ToLower(os.Getenv("BACKUP_ENABLED")) == "true"
 	backupConfig.Schedule = os.Getenv("BACKUP_SCHEDULE")
@@ -47,8 +52,11 @@ func initBackupConfig() {
 	backupConfig.AwsRegion = os.Getenv("AWS_REGION")
 	backupConfig.AwsBucket = os.Getenv("AWS_BUCKET")
 	backupConfig.AwsAccessKeyId = os.Getenv("AWS_ACCESS_KEY_ID")
-	backupConfig.AwsSecretAccessKey = os.Getenv("AWS_SECRET_ACCESS_KEY")
-	backupConfig.EncryptionPassword = os.Getenv("ENCRYPTION_PASSWORD")
+	if backupConfig.AwsAccessKeyId != "" {
+		maskInLogsAlways(backupConfig.AwsAccessKeyId)
+	}
+	backupConfig.AwsSecretAccessKey = secretFromEnv("AWS_SECRET_ACCESS_KEY")
+	backupConfig.EncryptionPassword = secretFromEnv("ENCRYPTION_PASSWORD")
 }
 
 func StartBackupScheduler() {
@@ -70,7 +78,7 @@ func StartBackupScheduler() {
 		sugar.Error("BACKUP_ENABLED is true but AWS_REGION is not set")
 		return
 	}
-	if len(backupConfig.EncryptionPassword) == 0 {
+	if backupConfig.EncryptionPassword.IsEmpty() {
 		sugar.Error("BACKUP_ENABLED is true but ENCRYPTION_PASSWORD is not set")
 		return
 	}
@@ -85,58 +93,17 @@ func StartBackupScheduler() {
 	sugar.Info("Backup scheduler started with schedule: ", backupConfig.Schedule)
 }
 
-func runBackup() {
-	sugar.Info("Starting workspace backup")
-	timestamp := time.Now().UTC().Format("20060102-150405")
-	tarFile := "/tmp/workspace-backup-" + timestamp + ".tar.gz"
-	encFile := tarFile + ".enc"
+// archivePasswordVariable is the variable of the one openssl process that
+// holds the archive password. Its name is visible in the process list, its
+// value is not.
+const archivePasswordVariable = "BACKUP_ARCHIVE_PASSWORD"
 
-	res, err := run(newCommand(TarApp, "-czf").plain(tarFile).words("-C", "/app", "workspace").build())
-	if err != nil {
-		sugar.Error("Failed to create tar.gz of workspace: ", err, " stderr: ", res.Stderr)
-		cleanup(tarFile, encFile)
-		return
-	}
-	sugar.Info("Created backup archive: ", tarFile)
-
-	// The password stands on the argument list: kept unchanged by this change.
-	res, err = run(newCommand(OpensslApp, "enc", "-aes-256-cbc", "-a", "-pbkdf2", "-iter", "600000", "-salt", "-pass").
-		plain("pass:" + backupConfig.EncryptionPassword).
-		words("-in").plain(tarFile).
-		words("-out").plain(encFile).
-		build())
-	if err != nil {
-		sugar.Error("Failed to encrypt backup: ", err, " stderr: ", res.Stderr)
-		cleanup(tarFile, encFile)
-		return
-	}
-	sugar.Info("Encrypted backup: ", encFile)
-
-	s3Key := backupConfig.Prefix + "rearmcd-workspace-backup-" + timestamp + ".tar.gz.enc"
-	if len(backupConfig.Prefix) > 0 && !strings.HasSuffix(backupConfig.Prefix, "/") {
-		s3Key = backupConfig.Prefix + "-rearmcd-workspace-backup-" + timestamp + ".tar.gz.enc"
-	}
-
-	err = uploadToS3(encFile, s3Key)
-	if err != nil {
-		sugar.Error("Failed to upload backup to S3: ", err)
-		cleanup(tarFile, encFile)
-		return
-	}
-	sugar.Info("Backup uploaded to s3://", backupConfig.AwsBucket, "/", s3Key)
-
-	cleanup(tarFile, encFile)
-	sugar.Info("Backup completed successfully")
-}
-
-func uploadToS3(filePath string, key string) error {
-	cfg, err := config.LoadDefaultConfig(context.TODO(),
-		config.WithRegion(backupConfig.AwsRegion),
-		config.WithCredentialsProvider(
-			credentials.NewStaticCredentialsProvider(
-				backupConfig.AwsAccessKeyId,
-				backupConfig.AwsSecretAccessKey,
-				"")))
+// putBackupObject sends the file to the bucket. It is a variable so that a
+// test can put a recorder in its place.
+var putBackupObject = func(ctx context.Context, provider aws.CredentialsProvider, region, bucket, key, filePath string) error {
+	cfg, err := config.LoadDefaultConfig(ctx,
+		config.WithRegion(region),
+		config.WithCredentialsProvider(provider))
 	if err != nil {
 		return err
 	}
@@ -149,16 +116,64 @@ func uploadToS3(filePath string, key string) error {
 	}
 	defer file.Close()
 
-	_, err = client.PutObject(context.TODO(), &s3.PutObjectInput{
-		Bucket: &backupConfig.AwsBucket,
+	_, err = client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket: &bucket,
 		Key:    &key,
 		Body:   file,
 	})
 	return err
 }
 
-func cleanup(files ...string) {
-	for _, f := range files {
-		os.Remove(f)
+func runBackup() {
+	sugar.Info("Starting workspace backup")
+	timestamp := time.Now().UTC().Format("20060102-150405")
+	// Each run stages its two files in a directory of its own (mode 0700),
+	// removed on every way out.
+	stagingDir, err := os.MkdirTemp("", "rearm-cd-backup-")
+	if err != nil {
+		sugar.Error("Failed to create the staging directory for the backup: ", shown(err.Error()))
+		return
 	}
+	defer os.RemoveAll(stagingDir)
+	tarFile := filepath.Join(stagingDir, "workspace.tar.gz")
+	encFile := tarFile + ".enc"
+
+	res, err := run(newCommand(TarApp, "-czf").plain(tarFile).words("-C", "/app", "workspace").build())
+	if err != nil {
+		sugar.Error("Failed to create tar.gz of workspace: ", err, " stderr: ", res.Stderr)
+		return
+	}
+	sugar.Info("Created backup archive")
+
+	// The password reaches openssl through the environment of this one
+	// process, with exactly the bytes configured.
+	res, err = run(newCommand(OpensslApp, "enc", "-aes-256-cbc", "-a", "-pbkdf2", "-iter", "600000", "-salt", "-pass", "env:"+archivePasswordVariable).
+		words("-in").plain(tarFile).
+		words("-out").plain(encFile).
+		secretEnv(archivePasswordVariable, backupConfig.EncryptionPassword).
+		build())
+	if err != nil {
+		sugar.Error("Failed to encrypt backup: ", err, " stderr: ", res.Stderr)
+		return
+	}
+	sugar.Info("Encrypted backup")
+
+	s3Key := backupConfig.Prefix + "rearmcd-workspace-backup-" + timestamp + ".tar.gz.enc"
+	if len(backupConfig.Prefix) > 0 && !strings.HasSuffix(backupConfig.Prefix, "/") {
+		s3Key = backupConfig.Prefix + "-rearmcd-workspace-backup-" + timestamp + ".tar.gz.enc"
+	}
+
+	err = uploadToS3(encFile, s3Key)
+	if err != nil {
+		sugar.Error("Failed to upload backup to S3: ", shown(err.Error()))
+		return
+	}
+	sugar.Info("Backup uploaded to s3://", backupConfig.AwsBucket, "/", s3Key)
+	sugar.Info("Backup completed successfully")
+}
+
+func uploadToS3(filePath string, key string) error {
+	return putBackupObject(context.TODO(),
+		AWSCredentials(backupConfig.AwsAccessKeyId, backupConfig.AwsSecretAccessKey),
+		backupConfig.AwsRegion, backupConfig.AwsBucket, key, filePath)
 }

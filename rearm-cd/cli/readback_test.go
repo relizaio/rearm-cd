@@ -43,12 +43,12 @@ func TestAGoodRecordIsUninstalledAsBefore(t *testing.T) {
 		t.Chdir(t.TempDir())
 		r := recordCommands(t)
 		writeFile(t, "workspace/ns-a---shop/"+RecordedDeloyedData, record)
-		DeleteObsoleteDeployment(obsoleteName(t))
+		DeleteObsoleteDeployment(obsoleteName(t), ReleaseOwners{})
 		assertCommands(t, r,
-			cmdOf(HelmApp, "uninstall", "--namespace=ns-a", "--", "shop"),
-			cmdOf(KubectlApp, "delete", "sealedsecret", "--selector=reliza.io/type=cdresource", "--selector=reliza.io/name=ns-a---shop", "--namespace=rearm-cd"),
-			cmdOf(KubectlApp, "delete", "sealedsecret", "--selector=reliza.io/type=cdresource", "--selector=reliza.io/name=ecr-ns-a---shop", "--namespace=rearm-cd"),
-			cmdOf(KubectlApp, "delete", "secret", "--selector=reliza.io/type=cdresource", "--selector=reliza.io/name=ns-a---shop", "--namespace=rearm-cd"),
+			cmdOf(HelmApp, "uninstall", "--namespace=ns-a", "--ignore-not-found", "--", "shop"),
+			cmdOf(KubectlApp, "delete", "sealedsecret", "--selector=reliza.io/type=cdresource,reliza.io/name=ns-a---shop", "--namespace=rearm-cd"),
+			cmdOf(KubectlApp, "delete", "sealedsecret", "--selector=reliza.io/type=cdresource,reliza.io/name=ecr-ns-a---shop", "--namespace=rearm-cd"),
+			cmdOf(KubectlApp, "delete", "secret", "--selector=reliza.io/type=cdresource,reliza.io/name=ns-a---shop", "--namespace=rearm-cd"),
 		)
 		if exists("workspace/ns-a---shop") {
 			t.Fatal("the directory is still there")
@@ -73,7 +73,7 @@ func assertRecordRefused(t *testing.T, record string) {
 	DrainDeployFailures()
 	r := recordCommands(t)
 	writeFile(t, "workspace/ns-a---shop/"+RecordedDeloyedData, record)
-	DeleteObsoleteDeployment(obsoleteName(t))
+	DeleteObsoleteDeployment(obsoleteName(t), ReleaseOwners{})
 	assertCommands(t, r)
 	if got := readFile(t, "workspace/ns-a---shop/"+RecordedDeloyedData); got != record {
 		t.Fatal("the record was changed")
