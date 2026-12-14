@@ -203,6 +203,12 @@ func ReportDeployFailures() {
 	if len(failures) == 0 {
 		return
 	}
+	if DryRun {
+		// Nothing reaches ReARM and no temporary file is made; the buffer is
+		// drained so that it does not grow.
+		sugar.Infow("DRY_RUN: would report", "count", len(failures))
+		return
+	}
 	payload, err := json.Marshal(failures)
 	if err != nil {
 		sugar.Errorw("Unable to serialize deployment failures for reporting", "error", err)
