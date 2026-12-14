@@ -443,14 +443,6 @@ func TestTheAnswerIsTheFirstLineOfErrorOutputElseOutputAndIsBounded(t *testing.T
 	}
 }
 
-func TestTheRegistrationRunsWithDryRunSetAsToday(t *testing.T) {
-	g := newCertRig(t)
-	DryRun = true
-	g.sealOut, g.cli = "PEM-A", ok("true")
-	CheckSealingCertificate(t0)
-	assertCommands(t, g.r, cmdOf(KubesealApp, "--fetch-cert"), cmdOf(RearmCliApp, "devops", "setsecretcert", "--cert="+b64PemA))
-}
-
 func TestTheCopyIsWrittenWholeThroughATemporaryFile(t *testing.T) {
 	g := newCertRig(t)
 	writeCopy(t, "old text that is longer than the new one........")

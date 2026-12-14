@@ -537,7 +537,13 @@ type ComponentAuth struct {
 	Login    string `json:"login"`
 	Password string `json:"password"`
 	Type     string `json:"type"`
-	Url      string
+	// RegistryHost is the host the hub names for these credentials: the host,
+	// with its port when there is one, of the deliverable it resolved. The key
+	// has three cases that stay apart (cli/credhost.go): absent (an older hub
+	// or CLI was never asked), null (the hub knows the field and names no
+	// host) and a text.
+	RegistryHost NamedHost `json:"registryHost"`
+	Url          string
 }
 
 // RegistryCredentials are the plain credentials of a chart registry, read
@@ -585,7 +591,8 @@ func ResolveEcrCredentials(rd *RearmDeployment, sealed ComponentAuth, helmInfo H
 	ecrToken := token(ecrAuth.Login, ecrAuth.Password, ecrAuth.Url)
 
 	// An earlier version wrote the token into this file: removed on every
-	// pass, under dry run too.
+	// pass that is not a dry run. A dry run does not enter the deployment
+	// step, so it removes nothing on the volume.
 	if err := os.Remove(groupPath + RepositorySecretManifest); err != nil && !os.IsNotExist(err) {
 		sugar.Error("Failed to remove the old repository Secret file: ", err)
 	}

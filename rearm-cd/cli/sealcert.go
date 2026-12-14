@@ -57,6 +57,9 @@ const (
 	CertNotConfirmed
 	// CertFetchFailed: the controller gave no certificate; the hub was not asked.
 	CertFetchFailed
+	// CertDryRun: DRY_RUN is set; the certificate was read, nothing was sent
+	// to the hub and nothing was written.
+	CertDryRun
 )
 
 // certCheckState is what the checks remember of each other, for the schedule
@@ -107,6 +110,14 @@ func CheckSealingCertificate(now time.Time) CertOutcome {
 		held = certFingerprint(string(existing))
 	}
 	fp := certFingerprint(cert)
+
+	if DryRun {
+		// The fetch is a read and ran. The registration goes through
+		// runMutating: one DRY_RUN line, no command, and no copy written.
+		_, _ = runMutating(newCommand(RearmCliApp, "devops", "setsecretcert").opt("--cert", cert).quiet().build())
+		sealedCertState = certCheckState{checked: true, lastAt: now, lastOutcome: CertDryRun, lastCert: cert}
+		return CertDryRun
+	}
 
 	res, err := run(newCommand(RearmCliApp, "devops", "setsecretcert").opt("--cert", cert).quiet().build())
 	if hubConfirmed(res, err) {

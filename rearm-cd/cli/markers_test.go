@@ -273,7 +273,7 @@ var markerRows = []markerRow{
 	{"cli/helm.go", "CreateNamespaceIfMissing", 2, func(t *testing.T, _ *markerRun) { CreateNamespaceIfMissing(goldenNs) }},
 	{"cli/helm.go", "DeleteObsoleteDeployment", 1, driveObsoleteDeployment},
 	{"cli/helm.go", "deleteCdResources", 1, driveObsoleteDeployment},
-	{"cli/sealcert.go", "CheckSealingCertificate", 1, func(t *testing.T, _ *markerRun) {
+	{"cli/sealcert.go", "CheckSealingCertificate", 2, func(t *testing.T, _ *markerRun) {
 		os.MkdirAll("workspace", 0o755)
 		sealedCertState = certCheckState{}
 		CheckSealingCertificate(time.Now())
