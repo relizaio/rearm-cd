@@ -152,7 +152,7 @@ func TestTheCleanupSkippedBecauseADeploymentFailedIsOneWarningAndOnlyThen(t *tes
 		want    int
 	}{
 		{"one deployment fails", []cli.TestEntry{entry("ns-a---shop", chartAddress)}, true, 1},
-		{"two deployments, both fail", []cli.TestEntry{entry("ns-a---one", chartAddress), entry("ns-a---two", chartAddress)}, true, 1},
+		{"two deployments, both fail", []cli.TestEntry{entry("ns-a---one", chartAddress), entry("ns-a---two", "registry.example.com/charts/two")}, true, 1},
 		{"nothing fails", []cli.TestEntry{entry("ns-a---shop", chartAddress)}, false, 0},
 		{"only a refused entry", []cli.TestEntry{refusedVersion("ns-a---shop")}, true, 0},
 	} {

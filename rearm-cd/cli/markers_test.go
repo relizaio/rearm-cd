@@ -273,12 +273,13 @@ var markerRows = []markerRow{
 	{"cli/helm.go", "CreateNamespaceIfMissing", 2, func(t *testing.T, _ *markerRun) { CreateNamespaceIfMissing(goldenNs) }},
 	{"cli/helm.go", "DeleteObsoleteDeployment", 1, driveObsoleteDeployment},
 	{"cli/helm.go", "deleteCdResources", 1, driveObsoleteDeployment},
-	{"cli/cli.go", "SetSealedCertificateOnTheHub", 1, func(t *testing.T, _ *markerRun) {
+	{"cli/sealcert.go", "CheckSealingCertificate", 2, func(t *testing.T, _ *markerRun) {
 		os.MkdirAll("workspace", 0o755)
-		SetSealedCertificateOnTheHub("PEM-CERT")
+		sealedCertState = certCheckState{}
+		CheckSealingCertificate(time.Now())
 	}},
 	{"cli/cli.go", "GetInstanceCycloneDX", 1, func(t *testing.T, _ *markerRun) { GetInstanceCycloneDX() }},
-	{"cli/cli.go", "GetSealedCert", 1, func(t *testing.T, _ *markerRun) { GetSealedCert() }},
+	{"cli/sealcert.go", "fetchSealingCertificate", 1, func(t *testing.T, _ *markerRun) { fetchSealingCertificate() }},
 	{"cli/cli.go", "GetComponentAuthByDeliverableDigest", 1, func(t *testing.T, _ *markerRun) {
 		GetComponentAuthByDeliverableDigest(goldenDigest, goldenNs)
 	}},

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ func TestSealedCertificateIsFetchedEncodedAndSetAsOneArgument(t *testing.T) {
 	withAgentState(t)
 	t.Chdir(t.TempDir())
 	os.MkdirAll("workspace", 0755)
+	sealedCertState = certCheckState{}
 	r := record(t, func(c command, _ int) (runResult, error) {
 		if c.program == KubesealApp {
 			return runResult{Stdout: "PEM"}, nil
@@ -20,13 +22,12 @@ func TestSealedCertificateIsFetchedEncodedAndSetAsOneArgument(t *testing.T) {
 		if c.args[1] == "exportinst" {
 			return runResult{Stdout: "{}"}, nil
 		}
-		return runResult{}, nil
+		return runResult{Stdout: "true\n"}, nil
 	})
-	cert := GetSealedCert()
-	if cert != encodeBase64([]byte("PEM")) {
-		t.Fatalf("cert %q", cert)
+	cert := encodeBase64([]byte("PEM"))
+	if got := CheckSealingCertificate(time.Now()); got != CertConfirmed {
+		t.Fatalf("outcome %v", got)
 	}
-	SetSealedCertificateOnTheHub(cert)
 	manifest, err := GetInstanceCycloneDX()
 	if err != nil || manifest != "{}" {
 		t.Fatalf("export %v %q", err, manifest)
@@ -36,21 +37,35 @@ func TestSealedCertificateIsFetchedEncodedAndSetAsOneArgument(t *testing.T) {
 		cmdOf(RearmCliApp, "devops", "setsecretcert", "--cert="+cert),
 		cmdOf(RearmCliApp, "devops", "exportinst"))
 
-	forShapes(t, func(t *testing.T, s string) {
-		os.Remove("workspace/sealedCert.pem")
-		r.reset()
-		SetSealedCertificateOnTheHub(s)
-		assertCommands(t, r, cmdOf(RearmCliApp, "devops", "setsecretcert", "--cert="+s))
-	})
+	// A certificate is one argument whatever it holds: the stand-in prints
+	// the shape, the agent sends its base64.
+	for _, s := range shapes {
+		t.Run(fmt.Sprintf("%q", s), func(t *testing.T) {
+			sealedCertState = certCheckState{}
+			r.reset()
+			r.answer = func(c command, _ int) (runResult, error) {
+				if c.program == KubesealApp {
+					return runResult{Stdout: s}, nil
+				}
+				return runResult{Stdout: "true"}, nil
+			}
+			CheckSealingCertificate(time.Now())
+			assertCommands(t, r, cmdOf(KubesealApp, "--fetch-cert"), cmdOf(RearmCliApp, "devops", "setsecretcert", "--cert="+encodeBase64([]byte(s))))
+		})
+	}
 
+	// A failed fetch is no certificate: the hub is not asked, and the caller
+	// of the check logs, not the runner.
+	sealedCertState = certCheckState{}
+	r.reset()
 	r.answer = func(command, int) (runResult, error) { return failWith("", "no controller") }
 	logs := observeLog(t)
-	if got := GetSealedCert(); got != "" {
-		t.Fatalf("on failure the cert is %q", got)
+	if got := CheckSealingCertificate(time.Now()); got != CertFetchFailed {
+		t.Fatalf("on failure the outcome is %v", got)
 	}
-	errs := logs.FilterLevelExact(zapcore.ErrorLevel).All()
-	if len(errs) != 1 || !strings.Contains(errs[0].Message, "Error fetching sealed cert") {
-		t.Fatalf("expected the caller's error line only, got %v", logs.All())
+	assertCommands(t, r, cmdOf(KubesealApp, "--fetch-cert"))
+	if errs := logs.FilterLevelExact(zapcore.ErrorLevel).All(); len(errs) != 0 {
+		t.Fatalf("expected no error line, got %v", logs.All())
 	}
 }
 

@@ -47,6 +47,7 @@ func TestOneBadEntryDoesNotStopTheOthers(t *testing.T) {
 	withAgentState(t)
 	first, second, third := goldenEntry(), goldenEntry(), goldenEntry()
 	first.Group, second.Group, third.Group = "ns-a---one", "ns-a---two", "ns-a---three"
+	first.Address, third.Address = "registry.example.com/charts/one", "registry.example.com/charts/three"
 	second.Address = "registry.example.com/../two"
 	d, err := DecodeExport(exportJSON(first, second, third))
 	if err != nil {
