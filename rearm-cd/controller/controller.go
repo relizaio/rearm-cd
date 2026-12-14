@@ -109,6 +109,13 @@ func singleLoopRun() {
 				continue
 			}
 			existingDeployments[rd.Name] = true
+			if cli.DryRun {
+				// A dry run does not enter the deployment step: it reads and
+				// logs, so nothing under workspace/ changes.
+				cli.PreviewDeployment(&rd)
+				namespacesForWatcher[rd.Namespace.String()] = true
+				continue
+			}
 			deployed, err := processSingleDeployment(&rd)
 			if err != nil {
 				failed = append(failed, rd.Name)
