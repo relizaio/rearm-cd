@@ -218,9 +218,10 @@ func TestTheBulletSaysTheReleaseOfTheWatcherIsRepairedByHandAndTheAgentNeverRepa
 	mustHold(t, s, "A watcher upgrade that was cut short by a missing `update` leaves its release in `pending-upgrade`, and later upgrades fail with \"another operation is in progress\" until it is repaired by hand (`helm rollback`)")
 }
 
-// The start (TPF-372): Argo CD's ConfigMap is read by name once at the start
-// (never in a pass); without argoNamespace the ConfigMaps are listed in all
-// namespaces at the start; no pass lists anything in all namespaces.
+// The start (TPF-372): Argo CD is looked for only at the start (never in a
+// pass): by the read of its ConfigMap by name with argoNamespace set or in
+// NEW_ARGO, by the listing in all namespaces alone in EXISTING_ARGO without
+// argoNamespace; no pass lists anything in all namespaces.
 func TestTheBulletSaysTheStartReadsTheConfigMapOnceAndListsOnlyWithoutAValue(t *testing.T) {
 	bullet := rolesBullet(t)
 	for _, argo := range []bool{false, true} {
@@ -233,10 +234,15 @@ func TestTheBulletSaysTheStartReadsTheConfigMapOnceAndListsOnlyWithoutAValue(t *
 			}
 		}
 	}
-	for _, c := range []struct{ mode, value, want string }{
-		{"NEW_ARGO", "", "get ConfigMap in argocd"},
-		{"EXISTING_ARGO", "argo-ns", "get ConfigMap in argo-ns"},
-		{"EXISTING_ARGO", "", "list ConfigMap in *"},
+	// Each way of starting, the requests it sends and the words of the
+	// sentence that say so (TPF-372 F-1: in EXISTING_ARGO without a value
+	// nothing is read by name, the listing is the whole start).
+	s := sentenceOf(t, bullet, "`argocd-cm`")
+	for _, c := range []struct{ mode, value, want, says string }{
+		{"NEW_ARGO", "", "get ConfigMap in argocd", "in `NEW_ARGO` it reads `argocd-cm` by name in the namespace `argocd` (`get` on ConfigMaps there) and lists ConfigMaps in all namespaces only when `argocd` holds no `argocd-cm`"},
+		{"NEW_ARGO", "argo-ns", "get ConfigMap in argo-ns", "when `argoNamespace` is set it reads the ConfigMap `argocd-cm` there by name (`get` on ConfigMaps there)"},
+		{"EXISTING_ARGO", "argo-ns", "get ConfigMap in argo-ns", "when `argoNamespace` is set it reads the ConfigMap `argocd-cm` there by name (`get` on ConfigMaps there)"},
+		{"EXISTING_ARGO", "", "list ConfigMap in *", "when `argoNamespace` is empty, in `EXISTING_ARGO` it reads nothing by name and only lists ConfigMaps in all namespaces"},
 	} {
 		t.Setenv("ARGO_NAMESPACE", c.value)
 		seen := roleFacts{}
@@ -255,7 +261,10 @@ func TestTheBulletSaysTheStartReadsTheConfigMapOnceAndListsOnlyWithoutAValue(t *
 		if got := strings.Join(seen.sorted(), ","); got != c.want {
 			t.Errorf("%s %q: the start's requests: %v", c.mode, c.value, got)
 		}
+		mustHold(t, s, c.says)
 	}
-	s := sentenceOf(t, bullet, "`argocd-cm`")
-	mustHold(t, s, "With Argo CD the agent reads the ConfigMap `argocd-cm` in Argo CD's namespace once at start (`get` on ConfigMaps there); when `argoNamespace` is empty it also lists ConfigMaps in all namespaces at start (`EXISTING_ARGO` always, `NEW_ARGO` only when the namespace `argocd` holds no `argocd-cm`)")
+	mustHold(t, s, "With Argo CD the agent looks for Argo CD only at start")
+	if strings.Contains(s, "also lists") {
+		t.Errorf("in EXISTING_ARGO without argoNamespace the listing is the whole start and the sentence is %q", s)
+	}
 }
