@@ -25,9 +25,6 @@ const (
 	// otherFixtureSha256 is what sha256sum prints for
 	// testdata/shop-1.2.3-other.tgz.
 	otherFixtureSha256 = "3030fc60cb2c69a36df7a9fd0875218ba1362770eb173a4ae64894d4482238f0"
-	// defaultWatcherDigest is the default of cli.go: what sha256sum prints for
-	// rearm-watcher-0.1.25.tgz as helm pull writes it from the registry.
-	defaultWatcherDigest = "sha256:b456b2fd236cdf0aa0be592922cbf9daee2752f91b2d9a220c9dbc6e92521c8f"
 )
 
 var shopPull = cmdOf(HelmApp, "pull", "--version=1.2.3", "--destination=workspace/watcher/.pull/pad/out", "--", shopChart)
@@ -252,7 +249,7 @@ func TestAWatcherVersionOfOnesOwnNeedsItsDigestAndADigestTextIsNeverNone(t *test
 		}
 		t.Setenv("WATCHER_HELM_VERSION", "")
 		readWatcherSettings()
-		if watcherHelmDigest != defaultWatcherDigest || watcherHelmVersion != "0.1.25" {
+		if watcherHelmDigest != defaultOfCliGo(t, "watcherHelmDigest") || watcherHelmVersion != defaultOfCliGo(t, "watcherHelmVersion") {
 			t.Fatalf("unset %v: digest %q version %q, want the defaults", unset, watcherHelmDigest, watcherHelmVersion)
 		}
 		t.Setenv("WATCHER_HELM_DIGEST", "sha256:"+watcherFixtureSha256)
@@ -263,7 +260,7 @@ func TestAWatcherVersionOfOnesOwnNeedsItsDigestAndADigestTextIsNeverNone(t *test
 	}
 	// The default digest is one the agent compares: sha256 with 64
 	// characters.
-	if _, reason := watcherDigests(defaultWatcherDigest); reason != "" {
+	if _, reason := watcherDigests(defaultOfCliGo(t, "watcherHelmDigest")); reason != "" {
 		t.Fatalf("the default digest cannot be compared: %s", reason)
 	}
 }
@@ -284,8 +281,8 @@ func TestTheWorkflowsExpressionsMatchOneDefaultLineEach(t *testing.T) {
 	if !regexp.MustCompile(`^\t\twatcherHelmDigest = "sha256:[0-9a-f]{64}"$`).Match(digest[0]) {
 		t.Fatalf("the default digest is no sha256 of 64 lower-case characters: %q", digest[0])
 	}
-	if string(digest[0]) != "\t\twatcherHelmDigest = \""+defaultWatcherDigest+"\"" {
-		t.Fatalf("the default digest line is %q", digest[0])
+	if _, reason := watcherDigests(defaultOfCliGo(t, "watcherHelmDigest")); reason != "" {
+		t.Fatalf("the default digest cannot be compared: %s", reason)
 	}
 }
 
@@ -341,10 +338,30 @@ func TestAWatcherChartAddressThatBreaksTheRuleIsNotPulled(t *testing.T) {
 			t.Fatalf("%q: error field %q", chart, text)
 		}
 	}
+	// TPF-371 F-2: the README names the rule of each refusal. A chart
+	// archive's URL, which Helm installs, is refused for its last part
+	// (CHART_PART); a path part `..` breaks CHART_ADDRESS.
+	for chart, rule := range map[string]string{
+		"http://charts.example.com:8080/web/rearm-watcher-0.1.25.tgz": "CHART_PART",
+		"https://charts.example.com/rearm-watcher.tgz":                "CHART_PART",
+		"oci://registry.example.com/charts/../rearm-watcher":          "CHART_ADDRESS",
+	} {
+		_, logs := watcherDueWorld(t, watcherFixtureBytes)
+		watcherHelmChart = chart
+		InstallWatcher(namespaceSet("ns-a"))
+		got := logs.FilterLevelExact(zapcore.ErrorLevel).All()
+		if len(got) != 1 {
+			t.Fatalf("%q: error lines %v", chart, got)
+		}
+		if text, _ := got[0].ContextMap()["error"].(string); !strings.HasPrefix(text, "the value does not pass the rule "+rule) {
+			t.Fatalf("%q: error field %q, want the rule %s", chart, text, rule)
+		}
+	}
 }
 
 // T-4080: the agent's chart carries the digest beside the version and passes
-// it as it passes the version; its values hold the defaults of cli.go. The
+// it as it passes the version; its values hold the defaults of cli.go, read
+// from cli.go (TPF-371 F-1). The
 // chart is outside the image's build context: the test runs in a full
 // checkout.
 func TestTheAgentsChartCarriesTheWatchersDigestBesideItsVersion(t *testing.T) {
@@ -355,7 +372,10 @@ func TestTheAgentsChartCarriesTheWatchersDigestBesideItsVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`watcherHelmVersion: "0.1.25"`, `watcherHelmDigest: "` + defaultWatcherDigest + `"`} {
+	// The chart's defaults are cli.go's, whatever version the workflow last
+	// moved both files to.
+	for _, want := range []string{`watcherHelmVersion: "` + defaultOfCliGo(t, "watcherHelmVersion") + `"`,
+		`watcherHelmDigest: "` + defaultOfCliGo(t, "watcherHelmDigest") + `"`} {
 		if n := len(regexp.MustCompile(`(?m)^`+regexp.QuoteMeta(want)+`$`).FindAll(values, -1)); n != 1 {
 			t.Errorf("values.yaml holds %d lines %q, want 1", n, want)
 		}
@@ -448,7 +468,10 @@ func TestTheReadmePassageOnTheWatchersDigestSaysWhatTheAgentDoes(t *testing.T) {
 		"the reason `not a digest`, `only md5 or sha1` or `wrong length`",
 		"It reports nothing of this to ReARM.",
 		"not pulled again for ten minutes while the chart, the version and the digest stay the same",
-		"(the rule `CHART_ADDRESS`) is not pulled and logs one error line",
+		"`watcherHelmChart` must be a repository or registry address whose last part is the chart's name",
+		"An address that breaks the rule `CHART_ADDRESS`, or whose last part breaks the rule `CHART_PART`, is not pulled and logs one error line",
+		"This includes the URL of a chart archive, whose last part ends in `.tgz` (rule `CHART_PART`)",
+		"but it now refuses it. Point `watcherHelmChart` at the repository or registry that holds the chart instead.",
 		"Under `DRY_RUN` the chart is neither pulled nor compared",
 	} {
 		if !strings.Contains(strings.Join(strings.Fields(passage), " "), phrase) {
