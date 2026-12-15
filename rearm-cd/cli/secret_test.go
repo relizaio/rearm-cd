@@ -71,7 +71,17 @@ func bufferLogger(t *testing.T) (*zap.SugaredLogger, *bytes.Buffer) {
 		delete(maskedSinkTargets, name)
 		maskedSinkMu.Unlock()
 	})
-	return newLoggerTo(name, testLoggerConfig()), buf
+	return builtLogger(t, name, testLoggerConfig()), buf
+}
+
+// builtLogger is newLoggerTo for a test: an error fails the test.
+func builtLogger(t *testing.T, target string, cfg zap.Config) *zap.SugaredLogger {
+	t.Helper()
+	logger, err := newLoggerTo(target, cfg)
+	if err != nil {
+		t.Fatalf("the logger for %s was not built: %v", target, err)
+	}
+	return logger
 }
 
 // plainLogger is a logger that encodes as the agent's does, with no sink in
