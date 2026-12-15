@@ -264,6 +264,9 @@ func TestTheBulletSaysTheStartReadsTheConfigMapOnceAndListsOnlyWithoutAValue(t *
 		mustHold(t, s, c.says)
 	}
 	mustHold(t, s, "With Argo CD the agent looks for Argo CD only at start")
+	// The two ways of an empty value are one list of two: EXISTING_ARGO
+	// first, then NEW_ARGO, joined by "and in".
+	mustHold(t, s, "lists ConfigMaps in all namespaces, and in `NEW_ARGO` it reads")
 	if strings.Contains(s, "also lists") {
 		t.Errorf("in EXISTING_ARGO without argoNamespace the listing is the whole start and the sentence is %q", s)
 	}
