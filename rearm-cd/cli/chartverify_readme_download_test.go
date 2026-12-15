@@ -43,8 +43,12 @@ func TestTheReadmeBulletsOnTheCountsAndOnADryRunSayOnlyThis(t *testing.T) {
 			"The line is written after the deployments of the pass have been processed. After an upgrade of the agent, `refused 0` and `unknownDirectories 0` mean there is nothing to do.",
 		"what reaches ReARM under a dry run": "- Nothing reaches ReARM: no chart report, no failure or refusal report (one line `DRY_RUN: would report` gives the count), no certificate registration. " +
 			"The instance's page in ReARM stands still, as if the agent were stopped. " +
-			fmt.Sprintf("A dry run does not evaluate the chart rules `%s` and `%s`: it pulls no chart, so it logs `%s` for a chart that a real pass would refuse, and no `chart refused` line appears. ",
-				RuleChartNoDigest, RuleChartDigest, previewDownloadAndInstallLine) +
+			fmt.Sprintf("A dry run does not evaluate the chart rules `%s` and `%s`: it pulls no chart and compares none. ", RuleChartNoDigest, RuleChartDigest) +
+			"For a chart that a pass without `DRY_RUN` would refuse it logs the same one of the three lines above as for any other chart: " +
+			fmt.Sprintf("`%s` when the recorded version is not the planned one or the unpacked chart is absent, and otherwise `%s` or the `chart version unchanged` line. ",
+				previewDownloadAndInstallLine, previewInstallLine) +
+			"No `chart refused` line appears, and `withoutDigest` and `digestMismatch` of the line `export checked` are 0 in a dry run whatever the charts are. " +
+			"So a dry run is no preview of these refusals. " +
 			"Read those refusals from a pass without `DRY_RUN`.",
 	} {
 		if !strings.Contains(readme, "\n"+want+"\n") {

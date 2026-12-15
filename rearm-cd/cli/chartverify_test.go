@@ -524,7 +524,7 @@ func TestTheThreeSentencesAreFixedShortAndHoldNoColonOrEqualsSign(t *testing.T) 
 	}
 	sentences := map[string][2]string{
 		"CHART_DIGEST": {chartDigestMessage(&digestMismatchError{algorithm: "sha512", computed: abcSha512, named: named}),
-			"refused by rearm-cd before install, rule CHART_DIGEST. The chart archive that was pulled has sha512 ddaf35a193617aba. ReARM names sha512 0000000000000000 for it (first of 16 usable). The deployment is left as it runs and nothing of this archive was installed. Put a release on the plan that was registered with the sha256 of the chart tgz file, or publish the chart again."},
+			"refused by rearm-cd before install, rule CHART_DIGEST. The chart archive that was pulled has sha512 ddaf35a1...a54ca49f. ReARM names sha512 00000000...00000000 for it (first of 16 usable). The deployment is left as it runs and nothing of this archive was installed. Put a release on the plan that was registered with the sha256 of the chart tgz file, or publish the chart again."},
 		"CHART_NO_DIGEST": {refusalMessage([]Rule{RuleChartNoDigest}),
 			"refused by rearm-cd before any download, rule CHART_NO_DIGEST. ReARM names no sha256, sha384 or sha512 digest of the right length for this chart, and rearm-cd installs only charts that have one. The deployment is left as it runs, with no upgrade and no values change. It can still be uninstalled. Put a release of this chart on the plan that was registered with the sha256 of the chart tgz file."},
 		"CREDENTIAL_HOST": {refusalMessage([]Rule{RuleCredentialHost}),

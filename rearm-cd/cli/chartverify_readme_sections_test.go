@@ -60,9 +60,15 @@ func TestTheReadmeSectionOnHowTheAgentVerifiesAChartSaysOnlyThis(t *testing.T) {
 			"The chart directory is only ever what the running agent unpacked from compared bytes: a new agent process unpacks every chart afresh from its stored archive, and a chart directory that was changed is unpacked again. " +
 			"None of this installs anything by itself: an install is due when the version changed, when other bytes replaced the stored archive, when the values changed or when the first install is not done.",
 		"- **A refusal.** A chart whose pulled archive matches no named digest is refused with the rule `" + string(RuleChartDigest) + "`. " +
-			"It keeps running and is not uninstalled; it is not upgraded and takes no values change; it is not cleaned up; it shows as a failed deployment on the instance's page with the first characters of both digests. " +
+			"It keeps running and is not uninstalled; it is not upgraded and takes no values change; it is not cleaned up; it shows as a failed deployment on the instance's page with the first eight and the last eight characters of both digests (when the two agree in those, the row says that the named digest differs between these ends). " +
 			"The agent logs one line `chart refused` with the name, the namespace, the rule and both digests in full. The refusal is not an error of the pass.",
-		"- **To check one chart by hand**, pull it at the planned version (`helm pull <chart address> --version <version>`), run `sha256sum` on the `.tgz` and compare the output with the digest registered for the release on ReARM.",
+		"- **To check one chart by hand**, pull it at the planned version as the agent does. " +
+			"An address that starts with `http://` or `https://`, or that holds `/chartrepo/`, is a classic repository: `helm repo add <name> <the address without its last part>` (with `https://` in front if it has no scheme), then `helm pull <name>/<chart> --version <version>`. " +
+			"Any other address without a scheme gets `oci://` in front: `helm pull oci://<chart address> --version <version>`; an address that starts with `oci://` is used as it is. " +
+			"Log in first where the registry needs it (`helm registry login <host>`; a classic repository takes `--username` with `helm repo add`). " +
+			"When the pull fails in one form the agent tries the other, and so can you. " +
+			"Then run `sha256sum`, `sha384sum` or `sha512sum` on the `.tgz`, the one of an algorithm the release is registered with on ReARM, and compare the output with that digest without regard to letter case. " +
+			"One usable digest that is equal is enough: the agent accepts the chart, and it refuses the chart only when none of them is equal.",
 		"- **With Argo CD** (the modes `" + ExistingArgoMode + "` and `" + NewArgoMode + "`) the agent applies these rules to its own copy of the chart, which it pulls for the values, and it does not create or change the Application of a refused chart. " +
 			"Argo CD then pulls the chart itself, by version; the agent does not compare that pull with the digest.",
 	})
@@ -81,8 +87,12 @@ func TestTheReadmeSectionOnAChartWithoutADigestSaysOnlyThis(t *testing.T) {
 }
 
 func TestTheReadmeSaysInFullWhatADryRunLeavesOfTheDigestRules(t *testing.T) {
-	want := "A dry run does not evaluate the chart rules `" + string(RuleChartNoDigest) + "` and `" + string(RuleChartDigest) + "`: " +
-		"it pulls no chart, so it logs `" + previewDownloadAndInstallLine + "` for a chart that a real pass would refuse, and no `chart refused` line appears. " +
+	want := "A dry run does not evaluate the chart rules `" + string(RuleChartNoDigest) + "` and `" + string(RuleChartDigest) + "`: it pulls no chart and compares none. " +
+		"For a chart that a pass without `DRY_RUN` would refuse it logs the same one of the three lines above as for any other chart: " +
+		"`" + previewDownloadAndInstallLine + "` when the recorded version is not the planned one or the unpacked chart is absent, " +
+		"and otherwise `" + previewInstallLine + "` or the `chart version unchanged` line. " +
+		"No `chart refused` line appears, and `withoutDigest` and `digestMismatch` of the line `export checked` are 0 in a dry run whatever the charts are. " +
+		"So a dry run is no preview of these refusals. " +
 		"Read those refusals from a pass without `DRY_RUN`."
 	// The sentences end the bullet, so one added after them fails too.
 	if !strings.Contains(readmeSection(t, "Dry Run Mode"), " "+want+"\n") {

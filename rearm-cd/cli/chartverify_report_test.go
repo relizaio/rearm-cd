@@ -41,6 +41,14 @@ func distinctNamed(n int) []string {
 	return pairs
 }
 
+// cutEnds is what the sentence of CHART_DIGEST shows of a whole digest: the
+// first eight characters, three full stops and the last eight, in lower case.
+// It builds only the expected text of a test.
+func cutEnds(digest string) string {
+	digest = strings.ToLower(digest)
+	return digest[:8] + "..." + digest[len(digest)-8:]
+}
+
 func TestTheRefusalNamesTheFirstOfNDigestsInTheSentenceAndAllOfThemInTheLine(t *testing.T) {
 	archive := positionArchive(t)
 	for _, n := range positionSizes {
@@ -71,7 +79,7 @@ func TestTheRefusalNamesTheFirstOfNDigestsInTheSentenceAndAllOfThemInTheLine(t *
 			}
 			events := DrainDeployFailures()
 			wantSentence := fmt.Sprintf("refused by rearm-cd before install, rule CHART_DIGEST. The chart archive that was pulled has %s %s. ReARM names %s %s for it (first of %d usable). The deployment is left as it runs and nothing of this archive was installed. Put a release on the plan that was registered with the sha256 of the chart tgz file, or publish the chart again.",
-				pairs[0], stdDigest(pairs[0], archive)[:16], pairs[0], strings.ToLower(pairs[1])[:16], n)
+				pairs[0], cutEnds(stdDigest(pairs[0], archive)), pairs[0], cutEnds(pairs[1]), n)
 			if len(events) != 1 || events[0].Message != wantSentence {
 				t.Errorf("the events are %+v\nwant the sentence %q", events, wantSentence)
 			}

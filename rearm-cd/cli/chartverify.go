@@ -583,18 +583,33 @@ func reportChartDigestRefusal(name DeploymentName, namespace Namespace, e *diges
 		"named", named)
 }
 
-// digestShown is how many characters of a digest the sentence shows.
-const digestShown = 16
+// digestEnd is how many characters of each end of a digest the sentence shows.
+const digestEnd = 8
 
-// chartDigestMessage is the sentence of rule CHART_DIGEST: the first sixteen
-// characters of the archive's digest and of the first usable named digest, in
-// the algorithm of that digest, and how many usable digests ReARM names.
+// digestCut is what the sentence shows of a digest: its first eight
+// characters, three full stops and its last eight, in lower case. Both texts
+// it is given are whole digests of 64, 96 or 128 characters.
+func digestCut(digest string) string {
+	digest = strings.ToLower(digest)
+	return digest[:digestEnd] + "..." + digest[len(digest)-digestEnd:]
+}
+
+// chartDigestMessage is the sentence of rule CHART_DIGEST: the first eight
+// and the last eight characters of the archive's digest and of the first
+// usable named digest, in the algorithm of that digest, and how many usable
+// digests ReARM names. When the two cuts are equal the named digest differs
+// between these ends, and the sentence says so instead of showing the same
+// text twice; the choice decides only the wording.
 func chartDigestMessage(e *digestMismatchError) string {
-	first := strings.ToLower(e.named[0].Hex())
+	computed, named := digestCut(e.computed), digestCut(e.named[0].Hex())
+	namedText := e.algorithm + " " + named
+	if named == computed {
+		namedText = "a " + e.algorithm + " that differs between these ends"
+	}
 	return fmt.Sprintf("refused by rearm-cd before install, rule CHART_DIGEST."+
 		" The chart archive that was pulled has %s %s."+
-		" ReARM names %s %s for it (first of %d usable)."+
+		" ReARM names %s for it (first of %d usable)."+
 		" The deployment is left as it runs and nothing of this archive was installed."+
 		" Put a release on the plan that was registered with the sha256 of the chart tgz file, or publish the chart again.",
-		e.algorithm, e.computed[:digestShown], e.algorithm, first[:digestShown], len(e.named))
+		e.algorithm, computed, namedText, len(e.named))
 }

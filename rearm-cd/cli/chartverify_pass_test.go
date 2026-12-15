@@ -41,7 +41,7 @@ const (
 	cvOtherSha256 = "3030fc60cb2c69a36df7a9fd0875218ba1362770eb173a4ae64894d4482238f0"
 	cvDir         = "workspace/ns-a---shop/"
 	// The sentence of a refusal of the other fixture where the first is named.
-	cvDigestSentence   = "refused by rearm-cd before install, rule CHART_DIGEST. The chart archive that was pulled has sha256 3030fc60cb2c69a3. ReARM names sha256 de7066b94a3dfa10 for it (first of 1 usable). The deployment is left as it runs and nothing of this archive was installed. Put a release on the plan that was registered with the sha256 of the chart tgz file, or publish the chart again."
+	cvDigestSentence   = "refused by rearm-cd before install, rule CHART_DIGEST. The chart archive that was pulled has sha256 3030fc60...482238f0. ReARM names sha256 de7066b9...7bdc12e9 for it (first of 1 usable). The deployment is left as it runs and nothing of this archive was installed. Put a release on the plan that was registered with the sha256 of the chart tgz file, or publish the chart again."
 	cvNoDigestSentence = "refused by rearm-cd before any download, rule CHART_NO_DIGEST. ReARM names no sha256, sha384 or sha512 digest of the right length for this chart, and rearm-cd installs only charts that have one. The deployment is left as it runs, with no upgrade and no values change. It can still be uninstalled. Put a release of this chart on the plan that was registered with the sha256 of the chart tgz file."
 	// The values of the last install, and a changed value.
 	cvValues        = "replicaCount: 1\n"

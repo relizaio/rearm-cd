@@ -70,7 +70,15 @@ func cvDigestEntry(pairs ...string) cli.TestEntry {
 // the count of usable digests named.
 func cvMismatchSentence(algorithm, named string, usable int) string {
 	return fmt.Sprintf("refused by rearm-cd before install, rule CHART_DIGEST. The chart archive that was pulled has %s %s. ReARM names %s %s for it (first of %d usable). The deployment is left as it runs and nothing of this archive was installed. Put a release on the plan that was registered with the sha256 of the chart tgz file, or publish the chart again.",
-		algorithm, cvStd(algorithm, cvFixtureBytes)[:16], algorithm, strings.ToLower(named)[:16], usable)
+		algorithm, cvEnds(cvStd(algorithm, cvFixtureBytes)), algorithm, cvEnds(named), usable)
+}
+
+// cvEnds is what the sentence of CHART_DIGEST shows of a whole digest: the
+// first eight characters, three full stops and the last eight, in lower case.
+// It builds only the expected text of a test.
+func cvEnds(digest string) string {
+	digest = strings.ToLower(digest)
+	return digest[:8] + "..." + digest[len(digest)-8:]
 }
 
 var cvFixtureBytes = func() []byte {
