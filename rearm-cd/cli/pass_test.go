@@ -38,6 +38,7 @@ const (
 	// ecrChartAddress is the chart address of a component with ECR credentials.
 	ecrChartAddress = "123456789012.dkr.ecr.us-east-1.amazonaws.com/charts/shop"
 	refusedEcr      = `{"deliverableDownloadSecrets":{"login":"AWS","password":"x","type":"ECR"}}`
+	noCredsAnswer   = `{"deliverableDownloadSecrets":{"type":"NOCREDS"}}`
 )
 
 // world answers the commands of a pass. Every command not named here
@@ -46,6 +47,9 @@ type world struct {
 	export     string
 	namespaces string // the listing of kubectl get namespaces; empty fails it
 	delsecrets string
+	// byDigest answers the request for credentials by the digest asked with
+	// (sha256:<hex>), before delsecrets.
+	byDigest map[string]string
 }
 
 // pull stands in for helm pull: it writes a good archive of the chart named
@@ -77,6 +81,17 @@ func (w world) answer(program string, args []string) (string, bool) {
 	case program == string(cli.RearmCliApp) && strings.HasPrefix(joined, "devops instprops"):
 		return `{"properties":[]}`, false
 	case program == string(cli.RearmCliApp) && strings.HasPrefix(joined, "devops delsecrets"):
+		for _, a := range args {
+			if d, ok := strings.CutPrefix(a, "--deldigest="); ok {
+				if answer, set := w.byDigest[d]; set {
+					return answer, false
+				}
+			}
+		}
+		if w.delsecrets == "" {
+			// No answer set: the hub names no credentials for the digest.
+			return noCredsAnswer, false
+		}
 		return w.delsecrets, false
 	case program == string(cli.HelmApp) && len(args) > 0 && args[0] == "pull":
 		// A pull that works: a good archive of the chart in the destination.
@@ -127,12 +142,19 @@ func installed(t *testing.T, dir, chart, version string) {
 	if err := os.WriteFile(filepath.Join("workspace", dir, chart, "Chart.yaml"), []byte(chartYaml), 0644); err != nil {
 		t.Fatal(err)
 	}
+	// The stored archive is the one the entry names, so that nothing is pulled.
+	if err := os.WriteFile(filepath.Join("workspace", dir, chart+".tgz"), cli.GoodChartArchive(t, chart), 0644); err != nil {
+		t.Fatal(err)
+	}
 }
 
-// entry is a deployment without credentials, so the pass asks for none.
+// entry is a deployment whose hub answer names no credentials. It names the
+// SHA-256 of the archive the rig's pull leaves for its chart (TPF-343: an
+// entry without a usable digest is refused before any program).
 func entry(group, address string) cli.TestEntry {
 	e := cli.GoldenEntry()
-	e.Group, e.Address, e.HashAlg, e.Hash, e.HelmAppVer, e.AppVersion = group, address, "", "", "", ""
+	e.Group, e.Address, e.HelmAppVer, e.AppVersion = group, address, "", ""
+	e.HashAlg, e.Hash = "SHA-256", cli.DigestOfGoodChart(path.Base(address))
 	return e
 }
 
@@ -361,7 +383,7 @@ func TestTheEcrNameIsCheckedWhereItIsMade(t *testing.T) {
 		t.Fatal(len(group))
 	}
 	e := entry(group, chartAddress)
-	e.HashAlg, e.Hash = "SHA-256", "abc123"
+	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 	p := pass(t, world{export: cli.ExportJSON(e), delsecrets: refusedEcr})
 	if got := naming(p.Commands(), "--filename=workspace/"); len(got) != 0 {
 		t.Fatalf("applied: %v", got)

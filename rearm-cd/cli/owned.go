@@ -794,6 +794,6 @@ func ReportObjectRefusal(key, namespace, phase string, err error) bool {
 		message = objectNotOwnMessage(r.Kind)
 	}
 	sugar.Warnw("object refused", fields...)
-	recordRefusalMessage(key, namespace, phase, message)
+	recordRefusalSentence(key, namespace, phase, message)
 	return true
 }

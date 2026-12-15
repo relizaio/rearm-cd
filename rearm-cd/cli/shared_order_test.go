@@ -30,7 +30,8 @@ import (
 func TestTheSharedRulesStandLastInTheFixedOrderAfterTheRulesOfTheHost(t *testing.T) {
 	want := []Rule{"GROUP", "NAMESPACE", "PRODUCT", "NAME", "CHART_ADDRESS", "CHART_PART", "VERSION", "DIGEST",
 		"VALUES_FILE", "APP_VERSION", "DIRECTORY_NAME", "RECORD", "LAST_VERSION", "CHART_ARCHIVE",
-		"CREDENTIAL_HOST", "CREDENTIAL_NO_HOST", "SHARED_NAME", "SHARED_RELEASE"}
+		"CREDENTIAL_HOST", "CREDENTIAL_NO_HOST", "CHART_DIGEST", "CHART_NO_DIGEST",
+		"SHARED_NAME", "SHARED_RELEASE"}
 	if !reflect.DeepEqual(ruleOrder, want) {
 		t.Fatalf("the order of the rules is %q", ruleOrder)
 	}

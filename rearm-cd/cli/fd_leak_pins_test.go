@@ -136,7 +136,6 @@ func TestEveryFunctionOfTheHelperClosesTheDirectoriesAndFilesItOpens(t *testing.
 	noLeak(t, "the values diff", func(int) { IsValuesDiff(group) })
 	noLeak(t, "the values diff of a link", func(int) { IsValuesDiff("workspace/link/") })
 	noLeak(t, "the record", func(int) { RecordDeployedData(group, rd) })
-	noLeak(t, "the chart version record", func(int) { RecordHelmChartVersion(group, rd) })
 	noLeak(t, "the last version", func(int) { GetLastHelmVersion(group) })
 	noLeak(t, "the app version", func(int) { SetHelmChartAppVersion(group, rd) })
 	noLeak(t, "a manifest", func(int) { writeManifest(group+"m.json", map[string]string{"a": "b"}) })

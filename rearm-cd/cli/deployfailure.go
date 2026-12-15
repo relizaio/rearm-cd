@@ -271,18 +271,19 @@ const maxReportNameBytes = 253
 // sentence with the rule names, so the same refusal sends the same bytes on
 // every pass. The phase and the class are words ReARM already knows.
 func RecordRefusal(key string, namespace string, phase string, rules []Rule) {
-	recordRefusalMessage(key, namespace, phase, refusalMessage(rules))
+	recordRefusalSentence(key, namespace, phase, refusalMessage(rules))
 }
 
-// recordRefusalMessage buffers the report of a refusal with its fixed
-// sentence, as RecordRefusal describes.
-func recordRefusalMessage(key string, namespace string, phase string, message string) {
+// recordRefusalSentence buffers a refusal with its sentence, as RecordRefusal
+// does; the sentence of a refusal by the digest of an archive is built from
+// cut digests (cli/chartverify.go).
+func recordRefusalSentence(key string, namespace string, phase string, sentence string) {
 	f := DeployFailure{
 		DeploymentName: cutEscaped(escapeText(key), maxReportNameBytes),
 		Namespace:      asWrittenText(namespace, maxReportNameBytes),
 		Phase:          phase,
 		FailureClass:   ClassUnknown,
-		Message:        firstLine(message),
+		Message:        firstLine(sentence),
 	}
 	failureMu.Lock()
 	defer failureMu.Unlock()
@@ -336,6 +337,12 @@ const credentialNoHostMessage = "refused by rearm-cd before any download, rule C
 	" No credentials were sent anywhere. The deployment is left as it runs." +
 	" The deliverable that ReARM finds for this digest needs an identifier that starts with its registry host, as in registry.example.com/charts/name."
 
+// chartNoDigestMessage is the fixed sentence of rule CHART_NO_DIGEST.
+const chartNoDigestMessage = "refused by rearm-cd before any download, rule CHART_NO_DIGEST." +
+	" ReARM names no sha256, sha384 or sha512 digest of the right length for this chart, and rearm-cd installs only charts that have one." +
+	" The deployment is left as it runs, with no upgrade and no values change. It can still be uninstalled." +
+	" Put a release of this chart on the plan that was registered with the sha256 of the chart tgz file."
+
 // refusalMessage is the fixed sentence of a refusal. It holds no colon and no
 // equals sign, which the CLI would mask. The rules of the integration type
 // have sentences of their own.
@@ -357,6 +364,9 @@ func refusalMessage(rules []Rule) string {
 	}
 	if len(rules) == 1 && rules[0] == RuleCredentialNoHost {
 		return credentialNoHostMessage
+	}
+	if len(rules) == 1 && rules[0] == RuleChartNoDigest {
+		return chartNoDigestMessage
 	}
 	if len(rules) == 1 && rules[0] == RuleEcrAddress {
 		return ecrAddressMessage
@@ -455,6 +465,7 @@ const maxUnknownDirectoryNames = 10
 type exportCounts struct {
 	entries, accepted, skipped, refused, unknownDirectories int
 	credentialsWithoutNamedHost                             int
+	withoutDigest, digestMismatch                           int
 }
 
 var (
@@ -474,6 +485,7 @@ func LogExportChecked(d DecodedExport, unknownDirectories []string) {
 
 		credentialsWithoutNamedHost: countWithoutNamedHost(),
 	}
+	counts.withoutDigest, counts.digestMismatch = chartRefusalCounts()
 	exportCountsMu.Lock()
 	unchanged := lastExportCounts != nil && *lastExportCounts == counts
 	lastExportCounts = &counts
@@ -495,5 +507,7 @@ func LogExportChecked(d DecodedExport, unknownDirectories []string) {
 		"refused", counts.refused,
 		"unknownDirectories", counts.unknownDirectories,
 		"unknownDirectoryNames", names,
-		"credentialsWithoutNamedHost", counts.credentialsWithoutNamedHost)
+		"credentialsWithoutNamedHost", counts.credentialsWithoutNamedHost,
+		"withoutDigest", counts.withoutDigest,
+		"digestMismatch", counts.digestMismatch)
 }

@@ -8,6 +8,7 @@ package cli_test
 
 import (
 	"os"
+	"path"
 	"strings"
 	"testing"
 
@@ -22,7 +23,7 @@ const (
 
 func credsEntry(group, address string) cli.TestEntry {
 	e := entry(group, address)
-	e.HashAlg, e.Hash = "SHA-256", "abc123"
+	e.HashAlg, e.Hash = "SHA-256", cli.DigestOfGoodChart(path.Base(address))
 	return e
 }
 
@@ -214,7 +215,8 @@ func TestAnEcrTypeWithAnAddressThatIsNotEcrsIsRefusedAndThePassGoesOn(t *testing
 	cli.WriteRecord(t, "ns-a---gone", "ns-a", "gone", "registry.example.com/charts/gone")
 	bad := credsEntry("ns-a---shop", chartAddress)
 	next := entry("ns-a---cart", "registry.example.com/charts/cart")
-	p := pass(t, world{export: cli.ExportJSON(bad, next), delsecrets: refusedEcr, namespaces: "ns-a"})
+	p := pass(t, world{export: cli.ExportJSON(bad, next), delsecrets: refusedEcr, namespaces: "ns-a",
+		byDigest: map[string]string{"sha256:" + cli.DigestOfGoodChart("cart"): noCredsAnswer}})
 	if got := naming(p.Commands(), "ns-a---shop"); len(got) != 0 {
 		t.Errorf("commands for the refused entry: %v", got)
 	}

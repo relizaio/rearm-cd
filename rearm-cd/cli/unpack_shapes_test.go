@@ -123,8 +123,8 @@ func TestEveryShapeOfEntryNameThatStaysInTheChartIsUnpacked(t *testing.T) {
 		"the shortest name":        {"shop/a", []string{"shop/", "shop/a"}},
 		"a directory with a slash": {"shop/x/", []string{"shop/", "shop/x/"}},
 		"the chart itself":         {"shop/", []string{"shop/"}},
-		"the dot entry":            {"./", []string{}},
-		"the bare dot":             {".", []string{}},
+		"the dot entry":            {"./", []string{"shop/"}},
+		"the bare dot":             {".", []string{"shop/"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir, d := storedIn(t, buildArchive(t, tarEntry{name: c.entry, body: "x"}))
@@ -314,8 +314,10 @@ func TestAFileAndADirectoryOfTheSameNameRefuseTheArchive(t *testing.T) {
 	}
 }
 
-// A damaged archive is refused, the chart directory that was there is gone, and the stored archive stays.
-func TestADamagedArchiveRefusesAndRemovesWhatWasThere(t *testing.T) {
+// A damaged archive is refused, and the chart directory that was there, the
+// stored archive and what is known of the directory stay as they were
+// (TPF-343: the archive is unpacked beside and swapped in only when it passed).
+func TestADamagedArchiveRefusesAndLeavesWhatWasThere(t *testing.T) {
 	good := goodArchive(t, "shop")
 	for name, archive := range map[string][]byte{
 		"not gzip":           []byte("this is not an archive at all"),
@@ -335,17 +337,16 @@ func TestADamagedArchiveRefusesAndRemovesWhatWasThere(t *testing.T) {
 			if err == nil || err.Error() != fixedRefusal {
 				t.Errorf("the error is %v, want %q", err, fixedRefusal)
 			}
-			if got := dirTreeOf(t, dir); strings.Join(got, "|") != "shop.tgz" {
+			if got := dirTreeOf(t, dir); strings.Join(got, "|") != "shop.tgz|shop/|shop/old/" {
 				t.Errorf("below the directory: %q", got)
 			}
 			if lines := logs.FilterMessage("A chart archive was refused").All(); len(lines) != 1 {
 				t.Errorf("the log has %d lines of the refusal", len(lines))
 			}
-			// The walk of the chart directory is forgotten: a chart directory made
-			// by hand is looked at again.
-			if err := os.MkdirAll(dir+"shop", 0700); err != nil {
-				t.Fatal(err)
+			if !d.chartDirectoryUsable("shop") {
+				t.Error("the chart directory as it was is not usable")
 			}
+			// A link put in it by hand is seen.
 			if err := os.Symlink("/etc", dir+"shop/Chart.yaml"); err != nil {
 				t.Fatal(err)
 			}

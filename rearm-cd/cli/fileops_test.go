@@ -36,11 +36,25 @@ func exists(path string) bool {
 	return err == nil
 }
 
+// writeVersion writes last_version as the download does (TPF-343: the chart
+// step writes it after the swap).
+func writeVersion(t *testing.T, dir, version string) {
+	t.Helper()
+	d, err := openDeployment(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if err := writeLastVersion(d, version); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLastVersionIsWrittenAndReadAsBefore(t *testing.T) {
 	r := record(t, nil)
 	dir := t.TempDir() + "/"
 	rd := goldenDeployment()
-	RecordHelmChartVersion(dir, rd)
+	writeVersion(t, dir, rd.ArtVersion.String())
 	if got := readFile(t, dir+LastVersionFile); got != "1.2.3\n" {
 		t.Fatalf("written %q", got)
 	}
@@ -58,8 +72,7 @@ func TestLastVersionIsWrittenAndReadAsBefore(t *testing.T) {
 	}
 	// A content that does not pass VERSION reads as none: every shape does.
 	forShapes(t, func(t *testing.T, s string) {
-		rd.ArtVersion = uncheckedVersion(s)
-		RecordHelmChartVersion(dir, rd)
+		writeVersion(t, dir, s)
 		if got := GetLastHelmVersion(dir); got != "none" {
 			t.Fatalf("read %q", got)
 		}

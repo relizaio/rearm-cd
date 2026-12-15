@@ -36,9 +36,10 @@ func TestTheHubIsAskedInTheNamespaceOfTheRegistryObjectsOfEveryDeployment(t *tes
 		rig := newRolesRig(t, argo, false)
 		cmds := rig.pass(nil).Full()
 		got := namespacesOf(cmds, "devops delsecrets")
-		// The CREDS and the ECR deployment have a hash; the third has none.
-		if len(got) != 2 {
-			t.Errorf("argo %v: %d questions to the hub for 2 deployments with a hash (%v)", argo, len(got), got)
+		// Every deployment names the digest of its chart, so the hub is asked
+		// for each of the three: the CREDS, the NOCREDS and the ECR one.
+		if len(got) != 3 {
+			t.Errorf("argo %v: %d questions to the hub for 3 deployments (%v)", argo, len(got), got)
 		}
 		for _, ns := range got {
 			if ns != want {

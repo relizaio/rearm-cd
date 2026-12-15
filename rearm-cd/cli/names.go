@@ -51,6 +51,8 @@ const (
 	RuleChartArchive     Rule = "CHART_ARCHIVE"
 	RuleCredentialHost   Rule = "CREDENTIAL_HOST"
 	RuleCredentialNoHost Rule = "CREDENTIAL_NO_HOST"
+	RuleChartDigest      Rule = "CHART_DIGEST"
+	RuleChartNoDigest    Rule = "CHART_NO_DIGEST"
 	// RuleEcrAddress is the rule of the chart address of a component with
 	// credentials of the type ECR; it is not one of the rules of a value of
 	// the export and is never reported with another rule.
@@ -61,7 +63,7 @@ const (
 var ruleOrder = []Rule{
 	RuleGroup, RuleNamespace, RuleProduct, RuleName, RuleChartAddress, RuleChartPart, RuleVersion,
 	RuleDigest, RuleValuesFile, RuleAppVersion, RuleDirectoryName, RuleRecord, RuleLastVersion, RuleChartArchive, RuleCredentialHost, RuleCredentialNoHost,
-	RuleSharedName, RuleSharedRelease,
+	RuleChartDigest, RuleChartNoDigest, RuleSharedName, RuleSharedRelease,
 }
 
 // sortRules puts rule names into the fixed order and drops repeats.
@@ -387,6 +389,43 @@ func (d Digest) String() string {
 		return ""
 	}
 	return d.algorithm + ":" + d.hex
+}
+
+// maxDigests is how many hashes of an entry are kept.
+const maxDigests = 16
+
+// Digests are the hashes of a chart's deliverable that pass DIGEST, in the
+// export's order, at most maxDigests. The first is the hash the hub is asked
+// with; an entry whose first hash does not pass DIGEST is refused, a later one
+// that does not pass is left out.
+type Digests struct {
+	kept []Digest
+}
+
+// All are the digests in the export's order.
+func (ds Digests) All() []Digest { return append([]Digest(nil), ds.kept...) }
+
+// Len is how many digests are kept.
+func (ds Digests) Len() int { return len(ds.kept) }
+
+// parseDigests checks the hashes of an entry, given as pairs of algorithm and
+// value in the export's order. The first is checked as parseDigest checks it
+// and its refusal is the entry's; the others are kept when they pass.
+func parseDigests(algorithms []string, values []string) (Digests, error) {
+	var ds Digests
+	for i := range algorithms {
+		if i >= len(values) || len(ds.kept) == maxDigests {
+			break
+		}
+		d, err := parseDigest(algorithms[i], values[i])
+		if i == 0 && err != nil {
+			return Digests{}, err
+		}
+		if err == nil && !d.IsZero() {
+			ds.kept = append(ds.kept, d)
+		}
+	}
+	return ds, nil
 }
 
 // ValuesFiles is a values file setting: one to eight paths inside the chart,

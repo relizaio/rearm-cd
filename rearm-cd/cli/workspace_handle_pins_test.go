@@ -215,12 +215,11 @@ func TestTheChartDirectoryThatIsLookedAtIsTheOneOfTheOpenedDirectory(t *testing.
 			s := swapDeployment(t, c.opened, c.other)
 			before := entriesOf(t, s.other)
 			opened := entriesOf(t, s.opened)
+			// What is known of the chart is taken from the opened directory, and
+			// the comparison looks at the opened directory only (TPF-343).
+			s.d.markChartUnpacked("c")
 			if got := s.d.chartDirectoryUsable("c"); got != c.usable {
 				t.Errorf("usable %v, want %v", got, c.usable)
-			}
-			if c.opened["c"] != "" {
-				// A file where the chart directory belongs is removed.
-				opened = map[string]string{}
 			}
 			wantTree(t, "the opened directory", s.opened, opened)
 			wantTree(t, "the other directory", s.other, before)
@@ -293,7 +292,7 @@ func TestASecondEntryOfTheSameNameReplacesTheFirstInTheOpenedDirectory(t *testin
 	for _, other := range []map[string]string{{"shop/f": "theirs"}, nil} {
 		s := swapDeployment(t, map[string]string{"shop.tgz": archive}, other)
 		before := entriesOf(t, s.other)
-		if err := s.d.unpackInto("shop"); err != nil {
+		if err := s.d.unpackChartArchive("shop"); err != nil {
 			t.Errorf("the unpacking failed: %v", err)
 		}
 		wantTree(t, "the opened directory", s.opened,

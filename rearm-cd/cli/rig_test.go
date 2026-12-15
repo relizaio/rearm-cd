@@ -307,7 +307,10 @@ const (
 	goldenChart     = "shop"
 	goldenDir       = "workspace/ns-a---shop/"
 	goldenDigestAlg = "sha256"
-	goldenDigest    = "sha256:abc123"
+	goldenDigest    = "sha256:" + goodShopSha256
+	// goodShopSha256 is the SHA-256 of goodArchive(t, "shop"), the archive the
+	// pass rig pulls for the chart shop, as sha256sum prints it.
+	goodShopSha256 = "93fe2885bcdc703ec8f350225d9589f236595b833a06e32b81d42f6a390e45c9"
 )
 
 // withAgentState sets the agent's namespaces, dry run, force conflicts and
@@ -326,6 +329,7 @@ func withAgentState(t *testing.T) {
 	})
 }
 
+// goldenDeployment names the SHA-256 of the good archive of its chart.
 func goldenDeployment() *RearmDeployment {
-	return uncheckedDeployment(goldenName, goldenNs, goldenProduct, goldenChartUri, goldenVersion, goldenValues, goldenAppVer)
+	return withDigestOf(uncheckedDeployment(goldenName, goldenNs, goldenProduct, goldenChartUri, goldenVersion, goldenValues, goldenAppVer), goodArchive(nil, goldenProduct))
 }

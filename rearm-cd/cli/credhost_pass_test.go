@@ -127,7 +127,7 @@ func checkRefusedWith(t *testing.T, p *cli.PassRecorder, sentence string) {
 func TestACredentialForAnotherHostThanTheEntrysIsRefusedBeforeAnythingIsDone(t *testing.T) {
 	inWorkspace(t)
 	e := entry("ns-a---shop", otherAddress)
-	e.HashAlg, e.Hash = "SHA-256", "abc123"
+	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 	p := recordCreds(t, cli.ExportJSON(e), credsAnswer("CREDS", hostField("registry.example.com")))
 	controller.RunPass()
 	checkRefusedBeforeAnything(t, p)
@@ -137,7 +137,7 @@ func TestARefusedHostIsNoErrorOfThePassAndLogsOneWarning(t *testing.T) {
 	inWorkspace(t)
 	logs := cli.ObserveLog(t)
 	e := entry("ns-a---shop", otherAddress)
-	e.HashAlg, e.Hash = "SHA-256", "abc123"
+	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 	recordCreds(t, cli.ExportJSON(e), credsAnswer("CREDS", hostField("registry.example.com")))
 	controller.RunPass()
 	refused, skipped := 0, 0
@@ -162,7 +162,7 @@ func TestTheHostThatMatchesLetsTheCredentialsBeUsed(t *testing.T) {
 	inWorkspace(t)
 	logs := cli.ObserveLog(t)
 	e := entry("ns-a---shop", chartAddress)
-	e.HashAlg, e.Hash = "SHA-256", "abc123"
+	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 	p := recordCreds(t, cli.ExportJSON(e), credsAnswer("CREDS", hostField("registry.example.com")))
 	controller.RunPass()
 	if len(refusalEvents(p)) != 0 {
@@ -211,7 +211,7 @@ func TestAnAnswerWithoutTheHostKeyWorksAsBeforeAndIsCounted(t *testing.T) {
 			inWorkspace(t)
 			logs := cli.ObserveLog(t)
 			e := entry("ns-a---shop", chartAddress)
-			e.HashAlg, e.Hash = "SHA-256", "abc123"
+			e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 			p := recordCreds(t, cli.ExportJSON(e), answer)
 			controller.RunPass()
 			if len(refusalEvents(p)) != 0 || !exists(t, "workspace/ns-a---shop/reposecret.yaml") {
@@ -239,7 +239,7 @@ func TestANamedHostThatIsMalformedIsRefusedAndNeverReadAsNotNamed(t *testing.T) 
 		t.Run(named, func(t *testing.T) {
 			inWorkspace(t)
 			e := entry("ns-a---shop", chartAddress)
-			e.HashAlg, e.Hash = "SHA-256", "abc123"
+			e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 			p := recordCreds(t, cli.ExportJSON(e), credsAnswer("CREDS", hostField(named)))
 			controller.RunPass()
 			checkRefusedBeforeAnything(t, p)
@@ -292,7 +292,7 @@ func TestInAnArgoModeAHostThatDiffersWritesNoRepositorySecretAndNoApplication(t 
 	inWorkspace(t)
 	cli.WithArgo(t)
 	e := entry("ns-a---shop", otherAddress)
-	e.HashAlg, e.Hash = "SHA-256", "abc123"
+	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 	p := recordCreds(t, cli.ExportJSON(e), credsAnswer("CREDS", hostField("registry.example.com")))
 	controller.RunPass()
 	checkRefusedBeforeAnything(t, p)
@@ -307,7 +307,7 @@ func TestAnAnswerWithNoCredentialsIsNotRefusedWhateverHostItNames(t *testing.T) 
 	inWorkspace(t)
 	logs := cli.ObserveLog(t)
 	e := entry("ns-a---shop", chartAddress)
-	e.HashAlg, e.Hash = "SHA-256", "abc123"
+	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 	p := recordCreds(t, cli.ExportJSON(e), `{"deliverableDownloadSecrets":{"type":"NOCREDS","registryHost":"elsewhere.example.net"}}`)
 	controller.RunPass()
 	if len(refusalEvents(p)) != 0 || !exists(t, "workspace/ns-a---shop/reposecret.yaml") {
@@ -325,7 +325,7 @@ func TestARefusedHostIsReportedAndLoggedInFullAndDeploysNothing(t *testing.T) {
 	inWorkspace(t)
 	logs := cli.ObserveLog(t)
 	e := entry("ns-a---shop", otherAddress)
-	e.HashAlg, e.Hash = "SHA-256", "abc123"
+	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 	p := recordCreds(t, cli.ExportJSON(e), credsAnswer("CREDS", hostField("registry.example.com")))
 	controller.RunPass()
 
@@ -356,7 +356,7 @@ func TestTheCountOfAnswersWithoutAHostIsOfOnePass(t *testing.T) {
 	logs := cli.ObserveLog(t)
 	cli.ResetExportSummary()
 	e := entry("ns-a---shop", chartAddress)
-	e.HashAlg, e.Hash = "SHA-256", "abc123"
+	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 	answer := credsAnswer("CREDS", "")
 	cli.RecordPass(t, func(program string, args []string) (string, bool) {
 		return credsWorld(cli.ExportJSON(e), answer)(program, args)
@@ -391,7 +391,7 @@ func TestARefusedHostLeavesTheDeploymentAndTheCleanupRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := entry("ns-a---shop", otherAddress)
-	e.HashAlg, e.Hash = "SHA-256", "abc123"
+	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 	p := recordCreds(t, cli.ExportJSON(e), credsAnswer("CREDS", hostField("registry.example.com")))
 	controller.RunPass()
 	if !holds(p.Commands(), uninstallGone) {
@@ -440,7 +440,7 @@ func TestAnAnswerWithCredentialsAndANullHostIsRefusedBeforeAnythingIsDone(t *tes
 	inWorkspace(t)
 	logs := cli.ObserveLog(t)
 	e := entry("ns-a---shop", chartAddress)
-	e.HashAlg, e.Hash = "SHA-256", "abc123"
+	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 	p := recordCreds(t, cli.ExportJSON(e), credsAnswer("CREDS", nullHost))
 	controller.RunPass()
 	checkRefusedWith(t, p, noHostSentence)
@@ -515,7 +515,7 @@ func TestAnEmptyOrNonTextHostIsRefusedAndNeverReadAsNotNamed(t *testing.T) {
 				}
 			} else {
 				e := entry("ns-a---shop", chartAddress)
-				e.HashAlg, e.Hash = "SHA-256", "abc123"
+				e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 				p = recordCreds(t, cli.ExportJSON(e), credsAnswer(c.typ, c.field))
 				controller.RunPass()
 			}
@@ -541,7 +541,7 @@ func TestAnAnswerWithoutCredentialsIsNotRefusedForANullHost(t *testing.T) {
 			inWorkspace(t)
 			logs := cli.ObserveLog(t)
 			e := entry("ns-a---shop", chartAddress)
-			e.HashAlg, e.Hash = "SHA-256", "abc123"
+			e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 			p := recordCreds(t, cli.ExportJSON(e), answer)
 			controller.RunPass()
 			if len(refusalEvents(p)) != 0 || len(logs.FilterMessage("chart refused").All()) != 0 {
@@ -575,13 +575,13 @@ func TestARefusedNullHostLeavesTheOtherDeploymentsAndTheCleanupRunning(t *testin
 	logs := cli.ObserveLog(t)
 	before := snapshotDirectory(t, "workspace/ns-a---shop")
 	a := entry("ns-a---shop", chartAddress)
-	a.HashAlg, a.Hash = "SHA-256", "abc123"
+	a.HashAlg, a.Hash = "SHA-256", cli.GoodShopSha256
 	a.Version = "1.2.4"
 	b := entry("ns-a---ok", "registry.example.com/charts/ok")
-	b.HashAlg, b.Hash = "SHA-256", "def456"
+	b.HashAlg, b.Hash = "SHA-256", cli.DigestOfGoodChart("ok")
 	p := cli.RecordPass(t, credsWorldByDigest(cli.ExportJSON(a, b), map[string]string{
-		"sha256:abc123": credsAnswer("CREDS", nullHost),
-		"sha256:def456": credsAnswer("CREDS", hostField("registry.example.com")),
+		"sha256:" + cli.GoodShopSha256:          credsAnswer("CREDS", nullHost),
+		"sha256:" + cli.DigestOfGoodChart("ok"): credsAnswer("CREDS", hostField("registry.example.com")),
 	}))
 	controller.RunPass()
 	if got := noHostEvents(p); len(got) != 1 || got[0].DeploymentName != "ns-a---shop" || got[0].Message != noHostSentence {

@@ -15,13 +15,17 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN 
 */
 package cli
 
-// The chart archive is unpacked in Go, into the chart's own directory, and
-// nowhere else. The archive is the stored archive <chart>.tgz of the
-// deployment directory, read as a regular file of at most maxArchiveBytes.
+// The chart archive is unpacked in Go, into <dir>.unpack/<chart>/ beside the
+// chart directory, and nowhere else. The archive is the bytes that were
+// compared with a digest ReARM names (cli/chartverify.go), at most
+// maxArchiveBytes; the chart directory is swapped in afterwards.
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -77,42 +81,98 @@ func (b *boundedStream) Read(p []byte) (int, error) {
 	return k, err
 }
 
-// unpackChartArchive unpacks <chart>.tgz of the deployment directory into
-// <chart>/. On any refusal the chart directory is removed and the error
+// unpackChart unpacks a checked archive into <dir>.unpack/<chart>/, after
+// .unpack was emptied (mode 0700), and gives what it unpacked: every file with
+// the SHA-256 of the bytes written, and every directory. It takes the archive
+// only as a checkedArchive, which only the comparison makes, so what is
+// unpacked is what was compared. On a refusal .unpack is removed and the error
 // carries the rule CHART_ARCHIVE and nothing of the archive.
-func (d *deploymentDir) unpackChartArchive(chart string) error {
-	err := d.unpackInto(chart)
-	if err != nil {
-		d.removeAll(chart)
-		d.forgetChart(chart)
-		sugar.Errorw("A chart archive was refused", "rule", string(RuleChartArchive), "reason", err.Error())
-		return refused(RuleChartArchive)
+func (d *deploymentDir) unpackChart(archive checkedArchive, chart string) (chartManifest, error) {
+	if err := d.removeAll(unpackDirName); err != nil {
+		return chartManifest{}, err
 	}
-	d.markChartUnpacked(chart)
-	return nil
+	if err := d.root.Mkdir(unpackDirName, 0700); err != nil {
+		return chartManifest{}, err
+	}
+	m, err := d.unpackInto(archive, chart)
+	if err != nil {
+		d.removeAll(unpackDirName)
+		sugar.Errorw("A chart archive was refused", "rule", string(RuleChartArchive), "reason", err.Error())
+		return chartManifest{}, refused(RuleChartArchive)
+	}
+	return m, nil
 }
 
-func (d *deploymentDir) unpackInto(chart string) error {
-	stored := chart + ".tgz"
-	info, err := d.regularInfo(stored)
+// readArchive reads an archive file of the deployment directory into memory,
+// once: a regular file of at most maxArchiveBytes. A file that cannot be read
+// so is refused like an archive that cannot be unpacked: the reason is logged
+// and the error carries the rule CHART_ARCHIVE only.
+func (d *deploymentDir) readArchive(name string) ([]byte, error) {
+	data, err := d.readArchiveData(name)
 	if err != nil {
-		return err
+		sugar.Errorw("A chart archive was refused", "rule", string(RuleChartArchive), "reason", err.Error())
+		return nil, refused(RuleChartArchive)
+	}
+	return data, nil
+}
+
+func (d *deploymentDir) readArchiveData(name string) ([]byte, error) {
+	info, err := d.regularInfo(name)
+	if err != nil {
+		return nil, err
 	}
 	if info.Size() > maxArchiveBytes {
-		return errors.New("the archive is larger than the limit")
+		return nil, errors.New("the archive is larger than the limit")
 	}
-	f, err := d.root.Open(stored)
+	f, err := d.root.Open(name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer f.Close()
-	gz, err := gzip.NewReader(io.LimitReader(f, maxArchiveBytes))
+	data, err := io.ReadAll(io.LimitReader(f, maxArchiveBytes+1))
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if int64(len(data)) > maxArchiveBytes {
+		return nil, errors.New("the archive is larger than the limit")
+	}
+	return data, nil
+}
+
+func (d *deploymentDir) unpackInto(archive checkedArchive, chart string) (chartManifest, error) {
+	m := newChartManifest()
+	root, err := d.root.OpenRoot(unpackDirName)
+	if err != nil {
+		return m, err
+	}
+	defer root.Close()
+	if int64(len(archive.checkedBytes)) > maxArchiveBytes {
+		return m, errors.New("the archive is larger than the limit")
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(archive.checkedBytes))
+	if err != nil {
+		return m, err
 	}
 	defer gz.Close()
 	tr := tar.NewReader(&boundedStream{r: gz, n: maxStreamBytes()})
+	// The chart directory is there even for an archive without entries, so
+	// that it can be swapped in.
+	if err := root.Mkdir(chart, 0700); err != nil {
+		return m, err
+	}
+	m.dirs[chart] = true
 
+	// addDirs records a directory and every directory above it up to the
+	// chart directory.
+	addDirs := func(dir string) {
+		for dir != "." && dir != "/" && dir != "" {
+			m.dirs[dir] = true
+			if dir == chart {
+				return
+			}
+			dir = path.Dir(dir)
+		}
+	}
 	var total int64
 	entries := 0
 	for {
@@ -121,33 +181,33 @@ func (d *deploymentDir) unpackInto(chart string) error {
 			break
 		}
 		if err != nil {
-			return err
+			return m, err
 		}
 		entries++
 		if entries > maxArchiveEntries {
-			return errors.New("too many entries")
+			return m, errors.New("too many entries")
 		}
 		total += entryHeaderBytes
 		if total > maxUnpackedBytes {
-			return errors.New("the unpacked size is over the limit")
+			return m, errors.New("the unpacked size is over the limit")
 		}
 		switch hdr.Typeflag {
 		case tar.TypeXGlobalHeader:
 			continue
 		case tar.TypeDir, tar.TypeReg, tar.TypeRegA:
 		default:
-			return fmt.Errorf("an entry of a kind that is not allowed (%c)", hdr.Typeflag)
+			return m, fmt.Errorf("an entry of a kind that is not allowed (%c)", hdr.Typeflag)
 		}
 		name, skip, err := entryName(hdr.Name, chart)
 		if err != nil {
-			return err
+			return m, err
 		}
 		if skip {
 			// A skipped entry (a regular file named . or ./) is still read to
 			// reach the next header, so its data counts toward the limit.
 			if hdr.Typeflag != tar.TypeDir {
 				if hdr.Size < 0 || total+hdr.Size > maxUnpackedBytes {
-					return errors.New("the unpacked size is over the limit")
+					return m, errors.New("the unpacked size is over the limit")
 				}
 				total += hdr.Size
 			}
@@ -155,40 +215,44 @@ func (d *deploymentDir) unpackInto(chart string) error {
 		}
 		isDir := hdr.Typeflag == tar.TypeDir || (hdr.Typeflag == tar.TypeRegA && strings.HasSuffix(hdr.Name, "/"))
 		if isDir {
-			if err := d.root.MkdirAll(name, 0700); err != nil {
-				return err
+			if err := root.MkdirAll(name, 0700); err != nil {
+				return m, err
 			}
+			addDirs(name)
 			continue
 		}
 		if hdr.Size < 0 || total+hdr.Size > maxUnpackedBytes {
-			return errors.New("the unpacked size is over the limit")
+			return m, errors.New("the unpacked size is over the limit")
 		}
 		if name == chart {
-			return errors.New("a file where the chart directory belongs")
+			return m, errors.New("a file where the chart directory belongs")
 		}
-		if err := d.root.MkdirAll(path.Dir(name), 0700); err != nil {
-			return err
+		if err := root.MkdirAll(path.Dir(name), 0700); err != nil {
+			return m, err
 		}
+		addDirs(path.Dir(name))
 		// A second entry of the same name replaces the first.
-		d.root.Remove(name)
-		out, err := d.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		root.Remove(name)
+		out, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
-			return err
+			return m, err
 		}
-		n, copyErr := io.Copy(out, io.LimitReader(tr, hdr.Size))
+		h := sha256.New()
+		n, copyErr := io.Copy(io.MultiWriter(out, h), io.LimitReader(tr, hdr.Size))
 		closeErr := out.Close()
 		if copyErr != nil {
-			return copyErr
+			return m, copyErr
 		}
 		if closeErr != nil {
-			return closeErr
+			return m, closeErr
 		}
 		if n != hdr.Size {
-			return errors.New("a truncated entry")
+			return m, errors.New("a truncated entry")
 		}
+		m.files[name] = hex.EncodeToString(h.Sum(nil))
 		total += n
 	}
-	return nil
+	return m, nil
 }
 
 // entryName cleans the name of an entry. An absolute name or one with a ..

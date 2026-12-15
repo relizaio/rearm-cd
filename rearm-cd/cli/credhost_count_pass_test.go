@@ -29,18 +29,18 @@ func TestTheSummaryCountsEveryAnswerWithoutTheHostKeyOfThePass(t *testing.T) {
 	inWorkspace(t)
 	logs := cli.ObserveLog(t)
 	a := entry("ns-a---shop", chartAddress)
-	a.HashAlg, a.Hash = "SHA-256", "abc123"
+	a.HashAlg, a.Hash = "SHA-256", cli.GoodShopSha256
 	b := entry("ns-a---cart", "registry.example.com/charts/cart")
-	b.HashAlg, b.Hash = "SHA-256", "def456"
+	b.HashAlg, b.Hash = "SHA-256", cli.DigestOfGoodChart("cart")
 	c := entry("ns-a---till", "registry.example.com/charts/till")
-	c.HashAlg, c.Hash = "SHA-256", "aaa111"
+	c.HashAlg, c.Hash = "SHA-256", cli.DigestOfGoodChart("till")
 	d := entry("ns-a---bank", "registry.example.com/charts/bank")
-	d.HashAlg, d.Hash = "SHA-256", "bbb222"
+	d.HashAlg, d.Hash = "SHA-256", cli.DigestOfGoodChart("bank")
 	p := cli.RecordPass(t, credsWorldByDigest(cli.ExportJSON(a, b, c, d), map[string]string{
-		"sha256:abc123": credsAnswer("CREDS", ""),
-		"sha256:def456": credsAnswer("CREDS", hostField("registry.example.com")),
-		"sha256:aaa111": credsAnswer("CREDS", ""),
-		"sha256:bbb222": credsAnswer("CREDS", nullHost),
+		"sha256:" + cli.GoodShopSha256:            credsAnswer("CREDS", ""),
+		"sha256:" + cli.DigestOfGoodChart("cart"): credsAnswer("CREDS", hostField("registry.example.com")),
+		"sha256:" + cli.DigestOfGoodChart("till"): credsAnswer("CREDS", ""),
+		"sha256:" + cli.DigestOfGoodChart("bank"): credsAnswer("CREDS", nullHost),
 	}))
 	controller.RunPass()
 	if got := noHostEvents(p); len(got) != 1 || got[0].DeploymentName != "ns-a---bank" {

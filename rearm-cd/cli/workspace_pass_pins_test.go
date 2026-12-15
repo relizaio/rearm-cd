@@ -39,7 +39,9 @@ func pullsOf(p *cli.PassRecorder) int {
 }
 
 // A chart that is there and clean is not pulled again, under the name of its
-// chart and not of the product; a link in it makes the pass pull it.
+// chart and not of the product; a link in it, or a file in its place, makes
+// the pass unpack the stored archive the entry names again, without a pull
+// (TPF-343).
 func TestTheChartDirectoryOfADeploymentIsFoundByTheChartNameAndNotTheProduct(t *testing.T) {
 	t.Run("a clean chart", func(t *testing.T) {
 		inWorkspace(t)
@@ -59,8 +61,8 @@ func TestTheChartDirectoryOfADeploymentIsFoundByTheChartNameAndNotTheProduct(t *
 			putFile(t, destination+"/c.tgz", cli.GoodChartArchive(t, "my-chart.v2"))
 			return false
 		})
-		if pullsOf(p) != 1 {
-			t.Errorf("%d pulls, want one", pullsOf(p))
+		if pullsOf(p) != 0 {
+			t.Errorf("%d pulls, want none", pullsOf(p))
 		}
 		if !exists(t, dlDir+"my-chart.v2.tgz") || !exists(t, dlDir+"my-chart.v2/Chart.yaml") || exists(t, dlDir+"my-chart.v2/link") {
 			t.Error("the chart was not stored and unpacked under its own name")
@@ -78,8 +80,8 @@ func TestTheChartDirectoryOfADeploymentIsFoundByTheChartNameAndNotTheProduct(t *
 			putFile(t, destination+"/c.tgz", cli.GoodChartArchive(t, "my-chart.v2"))
 			return false
 		})
-		if pullsOf(p) != 1 {
-			t.Errorf("%d pulls, want one", pullsOf(p))
+		if pullsOf(p) != 0 {
+			t.Errorf("%d pulls, want none", pullsOf(p))
 		}
 		if !exists(t, dlDir+"my-chart.v2/Chart.yaml") {
 			t.Error("the chart was not unpacked")

@@ -189,7 +189,6 @@ func newRolesRig(t *testing.T, argo, dry bool) *rolesRig {
 	// Three charts of three names: without Argo CD the chart name is the
 	// Helm release name, and two entries of one namespace may not share it.
 	creds, ecr := credsEntry("ns-a---app1", chartAddress), credsEntry("ns-a---app3", ecrChartAddress+"c")
-	creds.Hash, ecr.Hash = "abc111", "abc222"
 	if argo {
 		// An Application needs the values of the pass in its directory.
 		for g, chart := range map[string]string{"ns-a---app1": "shop", "ns-a---app2": "shopb", "ns-a---app3": "shopc"} {
@@ -217,7 +216,7 @@ func (r *rolesRig) pass(deny func(program string, args []string) (string, bool))
 		switch {
 		case program == string(cli.RearmCliApp) && strings.HasPrefix(joined, "devops delsecrets"):
 			typ := "NOCREDS"
-			for hash, answer := range map[string]string{"abc111": "CREDS", "abc222": "ECR"} {
+			for hash, answer := range map[string]string{cli.DigestOfGoodChart("shop"): "CREDS", cli.DigestOfGoodChart("shopc"): "ECR"} {
 				if strings.Contains(joined, hash) {
 					typ = answer
 				}

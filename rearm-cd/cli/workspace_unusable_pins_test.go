@@ -75,7 +75,6 @@ func TestEveryFunctionAnswersADeploymentDirectoryThatIsNotUsableWithoutAPanicAnd
 		try("previousDiff", func() string { return err(ResolvePreviousDiffFile(group)) })
 		try("valuesDiff", func() string { return fmt.Sprint(IsValuesDiff(group)) })
 		try("recordData", func() string { RecordDeployedData(group, rd); return "" })
-		try("recordVersion", func() string { RecordHelmChartVersion(group, rd); return "" })
 		try("lastVersion", func() string { return GetLastHelmVersion(group) })
 		try("digests", func() string { return fmt.Sprintf("%q", chartDigests(group)) })
 		try("archives", func() string { return fmt.Sprintf("%q", chartArchives(group)) })
@@ -130,9 +129,6 @@ func TestEveryFunctionAnswersADeploymentDirectoryThatIsNotUsableWithoutAPanicAnd
 		"recordData|file":          "|cmds=0|error:the deployment directory \"$R/ns-a---web-shop/\" is not a real directory",
 		"recordData|link":          "|cmds=0|error:the deployment directory \"$R/ns-a---web-shop/\" is not a real directory",
 		"recordData|missing":       "|cmds=0|error:statat ns-a---web-shop: no such file or directory",
-		"recordVersion|file":       "|cmds=0|error:Failed to record the chart version: the deployment directory \"$R/ns-a---web-shop/\" is not a real directory",
-		"recordVersion|link":       "|cmds=0|error:Failed to record the chart version: the deployment directory \"$R/ns-a---web-shop/\" is not a real directory",
-		"recordVersion|missing":    "|cmds=0|error:Failed to record the chart version: statat ns-a---web-shop: no such file or directory",
 		"removeChartFiles|file":    "|cmds=0|error:Failed to open the deployment directory: the deployment directory \"$R/ns-a---web-shop/\" is not a real directory",
 		"removeChartFiles|link":    "|cmds=0|error:Failed to open the deployment directory: the deployment directory \"$R/ns-a---web-shop/\" is not a real directory",
 		"removeChartFiles|missing": "|cmds=0|",
