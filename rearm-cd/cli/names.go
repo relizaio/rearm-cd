@@ -53,6 +53,10 @@ const (
 	RuleCredentialNoHost Rule = "CREDENTIAL_NO_HOST"
 	RuleChartDigest      Rule = "CHART_DIGEST"
 	RuleChartNoDigest    Rule = "CHART_NO_DIGEST"
+	// RuleEcrAddress is the rule of the chart address of a component with
+	// credentials of the type ECR; it is not one of the rules of a value of
+	// the export and is never reported with another rule.
+	RuleEcrAddress Rule = "ECR_ADDRESS"
 )
 
 // ruleOrder is the fixed order in which broken rules are reported.

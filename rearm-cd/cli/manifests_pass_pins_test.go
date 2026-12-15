@@ -98,6 +98,9 @@ func blockedPass(t *testing.T, i int, block bool) (*cli.PassRecorder, string) {
 	const group = "ns-a---shop"
 	row := failedWriteRows[i]
 	e := entry(group, chartAddress)
+	if row.delsecrets == refusedEcr {
+		e = entry(group, ecrChartAddress)
+	}
 	if row.credentials {
 		e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 	}
@@ -209,6 +212,9 @@ func r2StderrOfBlockedPass(t *testing.T, i int) []string {
 	const group = "ns-a---shop"
 	row := failedWriteRows[i]
 	e := entry(group, chartAddress)
+	if row.delsecrets == refusedEcr {
+		e = entry(group, ecrChartAddress)
+	}
 	if row.credentials {
 		e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 	}
@@ -254,6 +260,8 @@ func TestEveryManifestIsOnDiskWhenItIsApplied(t *testing.T) {
 	const group = "ns-a---shop"
 	creds := entry(group, chartAddress)
 	creds.HashAlg, creds.Hash = "SHA-256", cli.GoodShopSha256
+	ecrCreds := entry(group, ecrChartAddress)
+	ecrCreds.HashAlg, ecrCreds.Hash = "SHA-256", cli.GoodShopSha256
 	rows := []struct {
 		name       string
 		e          cli.TestEntry
@@ -274,12 +282,12 @@ func TestEveryManifestIsOnDiskWhenItIsApplied(t *testing.T) {
 			checks           map[string]any
 		}{{"reposecret.yaml", "SealedSecret", group, map[string]any{"spec.encryptedData.username": "sealed-u", "spec.encryptedData.password": "sealed-p",
 			"metadata.namespace": "rearm-cd"}}}},
-		{name: "the ECR path", e: creds, delsecrets: refusedEcr, ecr: true, want: []struct {
+		{name: "the ECR path", e: ecrCreds, delsecrets: refusedEcr, ecr: true, want: []struct {
 			file, kind, name string
 			checks           map[string]any
 		}{
 			{"ecrreposecret.yaml", "SealedSecret", "ecr-" + group, map[string]any{"spec.encryptedData.username": "AWS", "spec.encryptedData.password": "x",
-				"metadata.namespace": "rearm-cd", "spec.template.data.url": chartAddress}},
+				"metadata.namespace": "rearm-cd", "spec.template.data.url": ecrChartAddress}},
 		}},
 		{name: "the Argo CD application", e: entry(group, chartAddress), argo: true, want: []struct {
 			file, kind, name string

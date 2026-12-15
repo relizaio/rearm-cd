@@ -33,10 +33,12 @@ import (
 )
 
 const (
-	agentNs       = "rearm-cd"
-	chartAddress  = "registry.example.com/charts/shop"
-	refusedEcr    = `{"deliverableDownloadSecrets":{"login":"AWS","password":"x","type":"ECR"}}`
-	noCredsAnswer = `{"deliverableDownloadSecrets":{"type":"NOCREDS"}}`
+	agentNs      = "rearm-cd"
+	chartAddress = "registry.example.com/charts/shop"
+	// ecrChartAddress is the chart address of a component with ECR credentials.
+	ecrChartAddress = "123456789012.dkr.ecr.us-east-1.amazonaws.com/charts/shop"
+	refusedEcr      = `{"deliverableDownloadSecrets":{"login":"AWS","password":"x","type":"ECR"}}`
+	noCredsAnswer   = `{"deliverableDownloadSecrets":{"type":"NOCREDS"}}`
 )
 
 // world answers the commands of a pass. Every command not named here

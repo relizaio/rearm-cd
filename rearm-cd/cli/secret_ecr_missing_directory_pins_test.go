@@ -21,11 +21,11 @@ func TestADeploymentDirectoryThatIsGoneBeforeTheOldSecretFileIsRemovedIsLoggedAs
 	rd := ecrDeployment()
 	record(t, ecrAnswers("ecr-"+goldenName))
 	logs := observeLog(t)
-	removing := func(keyID string, key Secret, registryURL string) Secret {
+	removing := func(region, keyID string, key Secret) (Secret, error) {
 		if err := os.RemoveAll(goldenDir); err != nil {
 			t.Fatal(err)
 		}
-		return NewSecret("MARKER-07")
+		return NewSecret("MARKER-07"), nil
 	}
 	creds, err := ResolveEcrCredentials(rd, ComponentAuth{Login: "sealed-login", Password: "sealed-password", Type: "ECR"},
 		GetHelmRepoInfoFromDeployment(rd), removing)

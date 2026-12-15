@@ -58,6 +58,16 @@ type PassRecorder struct {
 // output by its program and arguments, and whether it failed.
 func RecordPass(t *testing.T, answer func(program string, args []string) (string, bool)) *PassRecorder {
 	t.Helper()
+	return RecordPassErr(t, func(program string, args []string) (string, string, bool) {
+		out, failed := answer(program, args)
+		return out, "", failed
+	})
+}
+
+// RecordPassErr is RecordPass with the standard error of a command that
+// fails: answer gives the output, the standard error and whether it failed.
+func RecordPassErr(t *testing.T, answer func(program string, args []string) (string, string, bool)) *PassRecorder {
+	t.Helper()
 	DrainDeployFailures()
 	sealingCertificateJustChecked(t)
 	p := &PassRecorder{}
@@ -75,9 +85,9 @@ func RecordPass(t *testing.T, answer func(program string, args []string) (string
 		if c.program == HelmApp && len(c.args) > 2 && c.args[0] == "upgrade" && c.args[len(c.args)-2] == watcherReleaseName {
 			p.watched = append(p.watched, watcherValuesNamespace(t))
 		}
-		out, failed := answer(string(c.program), c.args)
+		out, stderr, failed := answer(string(c.program), c.args)
 		if failed {
-			return failWith(out, "")
+			return failWith(out, stderr)
 		}
 		return runResult{Stdout: out}, nil
 	})

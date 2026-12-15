@@ -1,0 +1,364 @@
+package cli_test
+
+// TPF-365, mutation round 5 (mutant coder): each claim of the README's roles
+// bullet that is about requests to the cluster, held against the requests of
+// whole passes and of the start (readme_roles_derive_test.go). The README lies
+// outside the Docker build context, so every test skips when it is absent.
+
+import (
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/relizaio/rearm-cd/cli"
+)
+
+func rolesBullet(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Skip("README.md is outside the build context")
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.Contains(line, "roles of your own") && strings.Contains(line, "SealedSecrets") {
+			return line
+		}
+	}
+	t.Fatal("the README has no bullet on roles of your own")
+	return ""
+}
+
+// says is true when one sentence of the bullet holds every word and names
+// every verb in backticks.
+func says(bullet string, words []string, verbs []string) bool {
+	for _, s := range strings.Split(bullet, ". ") {
+		ok := true
+		for _, w := range words {
+			ok = ok && strings.Contains(s, w)
+		}
+		for _, v := range verbs {
+			ok = ok && strings.Contains(s, "`"+v+"`")
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
+}
+
+// kindWords are the words of the bullet that name a kind.
+var kindWords = map[string][]string{
+	"Secret":       {"Secrets"},
+	"SealedSecret": {"SealedSecrets"},
+	"Application":  {"Application"},
+	"Deployment":   {"Deployment"},
+	helmStorage:    {"Helm's release storage"},
+}
+
+// applied says whether the commands hold a kubectl apply of the file.
+func applied(cmds []cli.Rec, file string) bool {
+	for _, c := range cmds {
+		if c.Program == cli.KubectlApp && len(c.Args) == 2 && c.Args[0] == "apply" && c.Args[1] == "--filename="+file {
+			return true
+		}
+	}
+	return false
+}
+
+func wantVerbs(t *testing.T, got []string, want ...string) {
+	t.Helper()
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the agent sends the verbs %v, want %v", got, want)
+	}
+}
+
+func TestTheBulletNamesEveryVerbTheAgentSendsForTheRegistryObjectsInTheSecretsNamespace(t *testing.T) {
+	bullet := rolesBullet(t)
+	for _, argo := range []bool{false, true} {
+		ns := rolesSecretsNs
+		if argo {
+			ns = rolesArgoNs
+		}
+		run := runRolesScenario(t, argo, false)
+		kinds := []string{"SealedSecret", "Secret"}
+		if argo {
+			kinds = []string{"Application", "SealedSecret", "Secret"}
+		}
+		// The registry objects are in the secrets namespace and in no other.
+		var inSecrets []string
+		for _, k := range run.facts.kindsIn(ns) {
+			inSecrets = append(inSecrets, k)
+		}
+		wantVerbs(t, inSecrets, kinds...)
+		for _, k := range kinds {
+			verbs := []string{"create", "delete", "get", "list", "patch"}
+			if k == "Application" {
+				verbs = []string{"create", "delete", "get", "list", "patch", "watch"}
+			}
+			wantVerbs(t, run.facts.verbsOf(ns, k), verbs...)
+			for _, v := range run.facts.verbsOf(ns, k) {
+				if !says(bullet, kindWords[k], []string{v}) {
+					t.Errorf("argo %v: the agent sends %s on %s in the secrets namespace and the bullet does not name it", argo, v, k)
+				}
+			}
+		}
+		// No update is sent there, as the bullet says.
+		if !strings.Contains(bullet, "It sends no `update` there.") {
+			t.Error("the bullet does not say that no update is sent")
+		}
+		for _, k := range kinds {
+			for _, v := range run.facts.verbsOf(ns, k) {
+				if v == "update" {
+					t.Errorf("the agent sends update on %s in the secrets namespace", k)
+				}
+			}
+		}
+		// An Application is written in the Argo CD modes only.
+		for k := range run.facts {
+			if k.kind == "Application" && !argo {
+				t.Errorf("standalone: %v", k)
+			}
+		}
+	}
+}
+
+func TestTheBulletNamesEveryVerbTheAgentSendsInItsOwnNamespace(t *testing.T) {
+	bullet := rolesBullet(t)
+	for _, argo := range []bool{false, true} {
+		run := runRolesScenario(t, argo, false)
+		wantKinds := []string{"Deployment", "Secret", helmStorage}
+		got := run.facts.kindsIn(rolesAgentNs)
+		if !reflect.DeepEqual(got, wantKinds) {
+			t.Fatalf("argo %v: the kinds in the agent's namespace are %v, want %v", argo, got, wantKinds)
+		}
+		wantVerbs(t, run.facts.verbsOf(rolesAgentNs, "Secret"), "create", "get", "patch")
+		wantVerbs(t, run.facts.verbsOf(rolesAgentNs, helmStorage), "create", "delete", "get", "list", "update")
+		wantVerbs(t, run.facts.verbsOf(rolesAgentNs, "Deployment"), "get")
+		if !says(bullet, []string{"`rearm-watcher`"}, []string{"get", "create", "patch"}) {
+			t.Error("the bullet does not name get, create and patch for the Secret rearm-watcher")
+		}
+		if !says(bullet, kindWords[helmStorage], []string{"get", "list", "create", "update", "delete"}) {
+			t.Error("the bullet does not name the five verbs of Helm's release storage")
+		}
+		// Nothing of the watcher is in the secrets namespace, and no registry
+		// object in the agent's namespace.
+		secrets := rolesSecretsNs
+		if argo {
+			secrets = rolesArgoNs
+		}
+		for k := range run.facts {
+			if k.ns == secrets && (k.kind == helmStorage || k.kind == "Deployment") {
+				t.Errorf("argo %v: %v is in the secrets namespace", argo, k)
+			}
+		}
+		for _, k := range []string{"SealedSecret", "Application"} {
+			if v := run.facts.verbsOf(rolesAgentNs, k); len(v) != 0 {
+				t.Errorf("argo %v: %s in the agent's namespace: %v", argo, k, v)
+			}
+		}
+	}
+}
+
+func TestTheBulletSaysWhichNamespaceIsWhichAndTheAgentUsesThemSo(t *testing.T) {
+	bullet := rolesBullet(t)
+	for _, want := range []string{
+		"In standalone mode that is the namespace of the agent; with Argo CD (`NEW_ARGO` or `EXISTING_ARGO`) it is Argo CD's namespace, and the agent's own namespace is a second one",
+		"which is the same as the namespace above only in standalone mode",
+	} {
+		if !strings.Contains(bullet, want) {
+			t.Errorf("the bullet does not say %q", want)
+		}
+	}
+	// In the Argo CD modes the two are two names; the secrets namespace is the
+	// one Argo CD was found in (the agent's namespace never is it).
+	run := runRolesScenario(t, true, false)
+	if len(run.facts.kindsIn(rolesSecretsNs)) != 0 {
+		t.Errorf("a request in %s, the namespace the agent had before it found Argo CD", rolesSecretsNs)
+	}
+}
+
+func TestInArgoModeEveryPassAppliesTheApplicationOfEveryDeploymentOfAnyType(t *testing.T) {
+	argo := runRolesScenario(t, true, false)
+	for pass, cmds := range argo.cmds {
+		for _, group := range []string{"ns-a---app1", "ns-a---app2", "ns-a---app3"} {
+			if !applied(cmds, "workspace/"+group+"/argo-app.yaml") {
+				t.Errorf("pass %d: no apply of the Application of %s", pass+1, group)
+			}
+		}
+	}
+	for pass, cmds := range runRolesScenario(t, false, false).cmds {
+		for _, c := range cmds {
+			if strings.Contains(strings.Join(c.Args, " "), "argo-app.yaml") {
+				t.Errorf("standalone pass %d: %v", pass+1, c)
+			}
+		}
+	}
+}
+
+func TestADryPassSendsReadsOnlyAndNoneInTheSecretsNamespace(t *testing.T) {
+	for _, argo := range []bool{false, true} {
+		run := runRolesScenario(t, argo, true)
+		for k := range run.facts {
+			if k.verb != "get" && k.verb != "list" {
+				t.Errorf("argo %v: a dry pass sends %v", argo, k)
+			}
+			if k.ns == rolesSecretsNs || k.ns == rolesArgoNs {
+				t.Errorf("argo %v: a dry pass sends %v in the secrets namespace", argo, k)
+			}
+		}
+	}
+}
+
+// The start looks for Argo CD in every namespace: pods first, then Secrets.
+// A role that cannot list the pods does not find Argo CD (three tries, then
+// the start stops); one that cannot list the Secrets finds it but not its
+// namespace.
+func TestTheStartNeedsAClusterWideListOfPodsAndOfSecrets(t *testing.T) {
+	seen := roleFacts{}
+	for _, row := range []struct {
+		name      string
+		podsFail  bool
+		secrFail  bool
+		detected  bool
+		namespace string
+		podCalls  int
+	}{
+		{"both lists allowed", false, false, true, "argo-ns", 1},
+		{"no list of pods: Argo CD is not found, three tries", true, false, false, "argo-ns", 3},
+		{"no list of Secrets: Argo CD is found, its namespace is not", false, true, true, "", 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			p := cli.RecordPassErr(t, func(program string, args []string) (string, string, bool) {
+				joined := strings.Join(args, " ")
+				switch {
+				case joined == "get pods -A" && row.podsFail:
+					return "", "Error from server (Forbidden): pods is forbidden", true
+				case joined == "get pods -A":
+					return "NAMESPACE NAME READY\nargo-ns argocd-server-1 1/1\n", "", false
+				case joined == "get secrets -A" && row.secrFail:
+					return "", "Error from server (Forbidden): secrets is forbidden", true
+				case joined == "get secrets -A":
+					return "NAMESPACE NAME TYPE\nargo-ns argocd-initial-admin-secret Opaque\n", "", false
+				}
+				return "", "", false
+			})
+			info := cli.DetectArgoAtStart(cli.ExistingArgoMode)
+			if info.IsArgoDetected != row.detected || info.ArgoNamespace != row.namespace {
+				t.Errorf("detected %v in %q, want %v in %q", info.IsArgoDetected, info.ArgoNamespace, row.detected, row.namespace)
+			}
+			pods := 0
+			for _, c := range p.Full() {
+				if strings.Join(c.Args, " ") == "get pods -A" {
+					pods++
+				}
+				if row.name == "both lists allowed" {
+					factsOf(c, nil, seen)
+				}
+			}
+			if pods != row.podCalls {
+				t.Errorf("%d lists of pods, want %d", pods, row.podCalls)
+			}
+		})
+	}
+	if got := seen.sorted(); !reflect.DeepEqual(got, []string{"list Pod in *", "list Secret in *"}) {
+		t.Fatalf("the start's requests: %v", got)
+	}
+}
+
+// A role built from the bullet has to be able to start the agent: the
+// sentence that says what the start needs names both lists.
+func TestTheBulletNamesEveryClusterWideListOfTheStart(t *testing.T) {
+	bullet := rolesBullet(t)
+	var need string
+	for _, s := range strings.Split(bullet, ". ") {
+		if i := strings.Index(s, "needs a cluster-wide"); i >= 0 {
+			need = s[i:]
+		}
+	}
+	if need == "" {
+		t.Fatal("the bullet does not say what the start needs across the cluster")
+	}
+	for _, kind := range []string{"pods", "Secrets"} {
+		if !strings.Contains(need, kind) {
+			t.Errorf("the agent lists %s in every namespace at its start and the bullet's need is %q", kind, need)
+		}
+	}
+}
+
+// The watcher's Deployment is read on every pass; a role that cannot read it
+// has the watcher upgraded on every pass.
+func TestTheBulletNamesTheReadOfTheWatchersDeployment(t *testing.T) {
+	bullet := rolesBullet(t)
+	if !says(bullet, kindWords["Deployment"], []string{"get"}) {
+		t.Error("the agent reads the Deployment rearm-watcher-deployment in its own namespace on every pass and the bullet does not name the read")
+	}
+}
+
+// The two namespaces differ in the modes in which Argo CD is used, and the
+// bullet names those modes by the words the agent reads from MODE.
+func TestTheBulletNamesTheModesInWhichTheSecretsNamespaceIsArgoCDs(t *testing.T) {
+	bullet := rolesBullet(t)
+	cli.RecordPassErr(t, func(program string, args []string) (string, string, bool) {
+		if strings.Join(args, " ") == "get pods -A" {
+			return "NAMESPACE NAME\nargo-ns argocd-server-1\n", "", false
+		}
+		return "NAMESPACE NAME TYPE\nargo-ns argocd-initial-admin-secret Opaque\n", "", false
+	})
+	for _, mode := range []string{cli.StandaloneMode, cli.ExistingArgoMode, cli.NewArgoMode} {
+		argo := cli.DetectArgoAtStart(mode).IsArgoEnabled
+		if argo != (mode != cli.StandaloneMode) {
+			t.Errorf("mode %s: Argo CD enabled is %v", mode, argo)
+		}
+		if named := strings.Contains(bullet, "`"+mode+"`"); named != argo {
+			t.Errorf("mode %s: Argo CD enabled is %v and the bullet names it is %v", mode, argo, named)
+		}
+	}
+}
+
+// The bullet speaks of kubectl apply (get, create, patch) and of kubectl
+// delete with a selector. A pass starts no other kubectl command on the
+// objects: nothing replaces, edits, labels or annotates them, so no update is
+// sent; every delete carries the selector of the agent's two labels and the
+// namespace and does not turn the wait off (the premise of the watch).
+func TestTheBulletDescribesTheKubectlCommandsThePassesStart(t *testing.T) {
+	bullet := rolesBullet(t)
+	subs := map[string]int{}
+	for _, argo := range []bool{false, true} {
+		for _, cmds := range runRolesScenario(t, argo, false).cmds {
+			for _, c := range cmds {
+				if c.Program != cli.KubectlApp {
+					continue
+				}
+				subs[c.Args[0]]++
+				if c.Args[0] != "delete" {
+					continue
+				}
+				joined := strings.Join(c.Args, " ")
+				if !strings.Contains(joined, " --selector=reliza.io/type=cdresource,reliza.io/name=") || !strings.Contains(joined, " --namespace=") || strings.Contains(joined, "--wait") {
+					t.Errorf("a delete that is not a selector delete in a namespace with the wait on: %v", c.Args)
+				}
+			}
+		}
+	}
+	for sub := range subs {
+		// "kubectl kubectl get applications -A" (the doubled word of the agent's
+		// question, kept as it is) is refused by kubectl and sends no request.
+		if sub != "apply" && sub != "get" && sub != "delete" && sub != "create" && sub != "kubectl" {
+			t.Errorf("the passes start `kubectl %s`", sub)
+		}
+	}
+	for _, sub := range []string{"apply", "get", "delete"} {
+		if subs[sub] == 0 {
+			t.Errorf("the passes start no `kubectl %s`", sub)
+		}
+	}
+	for _, phrase := range []string{
+		"`kubectl apply`, which reads the object, creates it when it is absent and sends a patch when it exists and differs: `get`, `create` and `patch`",
+		"(`kubectl delete --selector`)",
+	} {
+		if !strings.Contains(bullet, phrase) {
+			t.Errorf("the bullet does not say %q", phrase)
+		}
+	}
+}

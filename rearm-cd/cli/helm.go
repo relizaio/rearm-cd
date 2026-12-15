@@ -52,26 +52,35 @@ func InstallSealedCertificates() {
 // is declared a secret, decoded and trimmed as a Secret. The login and the
 // password are used without the blanks, tabs and line breaks at their ends,
 // which the shell dropped before; the login is an identifier and is not
-// masked by value. A failed read or a text that is not base64 gives empty
-// values, which a login refuses.
-func ResolveHelmAuthSecret(secretName string) RegistryCredentials {
+// masked by value. The type is the hub's answer, given by the caller, and the
+// address the entry's chart address: nothing the Secret holds decides where
+// the credentials go, so its url is not read. A read that fails, a text that
+// is not base64 and an empty login or password are errors, before helm starts.
+func ResolveHelmAuthSecret(secretName string, credType CredentialType, chartAddress ChartAddress) (RegistryCredentials, error) {
 	var pa RegistryCredentials
-	username := readSecretField(secretName, "--output=jsonpath={.data.username}")
-	password := readSecretPassword(secretName)
-	url := readSecretField(secretName, "--output=jsonpath={.data.url}")
-	pa.Type = "CREDS"
-	if strings.Contains(url, ".dkr.ecr.") && strings.Contains(url, "amazonaws.com") {
-		pa.Type = "ECR"
+	username, err := readSecretField(secretName, "--output=jsonpath={.data.username}")
+	if err != nil {
+		return pa, err
 	}
-	pa.Url = url
+	password, err := readSecretPassword(secretName)
+	if err != nil {
+		return pa, err
+	}
+	pa.Type = credType.String()
+	pa.Url = chartAddress.String()
 	pa.Login = strings.Trim(username, trimmedBytes)
 	pa.Password = password
-	return pa
+	if pa.Login == "" || pa.Password.IsEmpty() {
+		return RegistryCredentials{}, NewPhaseError(PhaseSecrets, errors.New("the Secret holds no login or no password"), "", "")
+	}
+	return pa, nil
 }
 
 // readSecretPassword reads the password of a Secret in the secrets namespace
 // as a secret: the stdout of kubectl is never a plain string or a log line.
-func readSecretPassword(secretName string) Secret {
+// A failed read, and a text that is not base64, are errors and say nothing of
+// what kubectl printed.
+func readSecretPassword(secretName string) (Secret, error) {
 	var none Secret
 	res, err := run(newCommand(KubectlApp, "get", "secret").
 		words("--output=jsonpath={.data.password}").
@@ -81,33 +90,41 @@ func readSecretPassword(secretName string) Secret {
 		secretOutput().
 		build())
 	if err != nil {
-		// A failed read gives the empty password, whatever kubectl printed.
-		return none
+		return none, NewPhaseError(PhaseSecrets, errors.New("the repository secret could not be read"), "", res.Stderr)
 	}
 	password, err := secretFromBase64(res.Secret)
 	if err != nil {
-		// Not base64: the empty password, as for a failed read. Nothing of
-		// the text is logged.
-		return none
+		// Not base64: nothing of the text is logged.
+		return none, NewPhaseError(PhaseSecrets, errors.New("the repository secret could not be decoded"), "", "")
 	}
-	return password.Trimmed()
+	return password.Trimmed(), nil
 }
 
 // readSecretField reads one field of a Secret in the secrets namespace and
-// decodes it. A failed read or a value that does not decode gives the empty text.
-// The Secret is read by name, whoever made it: kept unchanged by this change.
-func readSecretField(secretName string, output word) string {
-	res, _ := run(newCommand(KubectlApp, "get", "secret").
+// decodes it. A failed read and a value that does not decode are errors.
+func readSecretField(secretName string, output word) (string, error) {
+	res, err := run(newCommand(KubectlApp, "get", "secret").
 		words(output).
 		opt("--namespace", SecretsNamespace).
 		values(secretName).
 		quiet().
 		build())
-	return decodeBase64Text(res.Stdout)
+	if err != nil {
+		return "", NewPhaseError(PhaseSecrets, errors.New("the repository secret could not be read"), "", res.Stderr)
+	}
+	return decodeBase64Text(res.Stdout), nil
 }
 
-func KubectlApply(path string) {
-	runMutating(newCommand(KubectlApp, "apply").opt("--filename", path).build())
+// KubectlApply applies a manifest file. The error carries kubectl's output
+// as the detail of the failure, after the output rule: kubectl prints the
+// patch it tried to send, which can hold a values file. Under dry run
+// nothing is applied and there is no error.
+func KubectlApply(path string) error {
+	res, err := runMutating(newCommand(KubectlApp, "apply").opt("--filename", path).build())
+	if err != nil {
+		return NewPhaseError("", err, res.Stdout, res.Stderr)
+	}
+	return nil
 }
 
 // cleanupHelmChart removes the unpacked chart and its archives from the
