@@ -1,0 +1,14 @@
+          image: {{ .Values.images.rearmcdImage }}
+          image: "{{ .Values.images.rearmcdImage }}"
+  name: {{ $saName }}
+      serviceAccount: {{ include "rearm-cd.serviceAccountName" . }}
+  namespace: {{ . }}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          command: {{ tpl .Values.command . }}
+{{ template "rearm-cd.serviceAccountName" . }}
+            value: {{ .Values.mode | quote | lower }}
+            value: {{ .Values.mode | quote }}{{ .Values.argoHelmVersion | quote }}
+            value: prefix-{{ .Values.mode | quote }}
+            value: {{ .Values.mode | quote }}-suffix
+  name: {{ .Release.Name | lower }}-rearm-cd
+          {{- if .Values.watcherImage }}value: {{ .Values.watcherImage | quote }}

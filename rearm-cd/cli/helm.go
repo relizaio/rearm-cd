@@ -606,6 +606,9 @@ func SetHelmChartAppVersion(groupPath string, rd *RearmDeployment) error {
 }
 
 func InstallHelmChart(groupPath string, rd *RearmDeployment) error {
+	if strictImages == strictOn {
+		return installHelmChartStrict(groupPath, rd)
+	}
 	helmChartName := GetChartNameFromDeployment(rd)
 	sugar.Info("Installing chart ", helmChartName, " for namespace ", rd.Namespace.String())
 	CreateNamespaceIfMissing(rd.Namespace.String())
@@ -627,6 +630,122 @@ func InstallHelmChart(groupPath string, rd *RearmDeployment) error {
 	sugar.Error("stdout: ", shown(stdout))
 	sugar.Error("stderr: ", stderr)
 	return NewPhaseError(PhaseHelmInstall, err, stdout, stderr)
+}
+
+// installHelmChartStrict is the install step in strict image mode. For the
+// agent's own release it first refuses a chart without the value
+// strictImages and otherwise keeps the value true with one --set. Then: a
+// fresh directory for the result, the files of crds/ checked, the namespace,
+// and the install command with the check as Helm's post-renderer, whose
+// result file and exit decide the verdict (README, Strict image mode). Under
+// DRY_RUN the install command is logged and nothing is checked.
+func installHelmChartStrict(groupPath string, rd *RearmDeployment) error {
+	helmChartName := GetChartNameFromDeployment(rd)
+	ns := rd.Namespace.String()
+	own := isOwnRelease(ns, helmChartName)
+	if own && !chartDeclaresStrictImages(groupPath, helmChartName) {
+		sugar.Warnw("own chart has no strictImages value, install refused",
+			"deployment", rd.Name.String(),
+			"namespace", ns)
+		return &CheckError{Kind: OwnChartWithoutMode}
+	}
+	dir, err := makeCheckDir()
+	if err != nil {
+		sugar.Errorw("the directory of the image check could not be made", "error", err)
+		return notRun("", "")
+	}
+	defer removeCheckDir(dir)
+	if hubURI == "" {
+		sugar.Error("strict image mode needs REARM_URI; the image check cannot run")
+		return notRun("", "")
+	}
+	resultPath := dir + "/" + checkResultFile
+	b := newCommand(HelmApp, "upgrade", "--install").
+		words(helmForceConflictsArgs()...).
+		opt("--namespace", ns).
+		opt("--values", groupPath+InstallValues)
+	if own {
+		b = b.opt("--set", "strictImages=true")
+		sugar.Info("strict image mode is kept on for the own release")
+	}
+	helmCmd := b.opt("--post-renderer", checkPlugin).
+		opt("--post-renderer-args", "--namespace="+ns).
+		opt("--post-renderer-args", "--resultfile="+resultPath).
+		opt("--post-renderer-args", "--uri="+hubURI).
+		secretEnv("REARM_APIKEYID", hubKeyID).
+		secretEnv("REARM_APIKEY", hubKey).
+		values(helmChartName, groupPath+helmChartName).
+		build()
+	if DryRun {
+		if _, err := runMutating(helmCmd); err != nil {
+			return notRun("", "")
+		}
+		return nil
+	}
+	if err := checkChartCrds(groupPath, helmChartName, ns); err != nil {
+		if err.Kind == CheckRefused {
+			logRefusal(rd, err)
+		}
+		return err
+	}
+	CreateNamespaceIfMissing(ns)
+	sugar.Info("Installing chart ", helmChartName, " for namespace ", ns, " in strict image mode")
+	sugar.Info("Helm install command: ", helmCmd.display())
+	res, helmErr := runMutating(helmCmd)
+	result, ok := readCheckResult(resultPath)
+	verdict := judge(result, ok)
+	switch {
+	case helmErr == nil && verdict == resultPass:
+		logPass(rd, result)
+		sugar.Info("Successfully deployed chart ", helmChartName, " version ", rd.ArtVersion.String(), " to namespace ", ns)
+		return nil
+	case helmErr == nil:
+		sugar.Errorw("Helm ended with success without a passed image check; the release is installed and NOT checked",
+			"deployment", rd.Name.String(),
+			"namespace", ns)
+		return &CheckError{Kind: InstalledUnchecked}
+	case verdict == resultPass:
+		sugar.Error("Failed to install chart: ", helmErr)
+		return NewPhaseError(PhaseHelmInstall, helmErr, res.Stdout, res.Stderr)
+	case verdict == resultRefusal:
+		refused := &CheckError{Kind: CheckRefused, checked: checkedManifests, result: result}
+		logRefusal(rd, refused)
+		return refused
+	}
+	sugar.Errorw("the image check gave no verdict; nothing was installed",
+		"deployment", rd.Name.String(),
+		"namespace", ns)
+	return notRun(res.Stdout, res.Stderr)
+}
+
+// checkChartCrds checks the files of the chart's crds/ directory, which Helm
+// creates before it renders and without the post-renderer: helm show crds
+// prints them, and the plain form of the check reads that text. No file, or
+// only blanks: nothing to check. A pass is exit status 0 with a passing
+// result; exit status 3 with a refusing result is a refusal; anything else is
+// CHECK_NOT_RUN.
+func checkChartCrds(groupPath string, chartName string, ns string) *CheckError {
+	crds, err := run(newCommand(HelmApp, "show", "crds").plain(groupPath + chartName).build())
+	if err != nil {
+		return notRun(crds.Stdout, crds.Stderr)
+	}
+	if strings.TrimSpace(crds.Stdout) == "" {
+		return nil
+	}
+	res, err := run(newCommand(RearmCliApp, "devops", "checkimages").
+		words("--rendered=-", "--format=json").
+		opt("--namespace", ns).
+		input([]byte(crds.Stdout)).
+		build())
+	result, ok := parseCheckResult([]byte(res.Stdout))
+	verdict := judge(result, ok)
+	switch {
+	case err == nil && verdict == resultPass:
+		return nil
+	case err != nil && res.ExitCode == 3 && verdict == resultRefusal:
+		return &CheckError{Kind: CheckRefused, checked: checkedCrds, result: result}
+	}
+	return notRun("", res.Stderr)
 }
 
 // deployedRecord is recorded-deployed-data.json, with today's field names, so

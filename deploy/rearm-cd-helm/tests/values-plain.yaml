@@ -1,0 +1,14 @@
+# The plain case of the chart's tests: ordinary values, each a text the chart
+# writes as one quoted text at its place. Example values only.
+images:
+  rearmcdImage: registry.example.com/library/rearm-cd-app:1.0.0@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+imagePullPolicy: IfNotPresent
+mode: STANDALONE
+argoHelmVersion: 6.6.0
+storageSize: 1G
+rbac:
+  serviceAccountName: agent-sa
+  namespaces:
+    - ns-a
+    - ns-b
+strictImages: true

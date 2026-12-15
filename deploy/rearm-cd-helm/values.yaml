@@ -36,6 +36,34 @@ watcherHelmChart: "oci://registry.relizahub.com/library/rearm-watcher"
 # back off.
 helmForceConflicts: false
 
+# Strict image mode. Off by default. The check works in mode STANDALONE.
+#
+# In an Argo CD mode (EXISTING_ARGO, NEW_ARGO) the check is not available:
+# while this value is true no Application is written, so no deployment is
+# installed or updated, and each one is shown as failed in ReARM. Leave the
+# value false in an Argo CD mode.
+#
+# When true, ReARM CD installs a deployment only if every container image in
+# the manifests Helm is about to apply is registered on ReARM for this
+# instance and namespace and is written with that digest
+# (name@sha256:... or name:tag@sha256:...). Otherwise nothing is installed
+# for that deployment, the failure is shown on the instance in ReARM with the
+# images that failed, and the install is tried again on every pass.
+#
+# Before turning it on, read "Strict image mode" in the README: third-party
+# images must be registered on ReARM, and a chart that cannot write a digest
+# into its image fields is refused.
+#
+# When ReARM upgrades this agent, the values of that install come from ReARM
+# (this chart's defaults and the CUSTOM_VALUES that ReARM holds for the
+# agent), not from the values given to helm by hand. While the mode is on the
+# agent keeps this value true in its own install, whatever ReARM's values
+# say, and it does not install a ReARM CD chart that has no such value. So
+# setting it to false on ReARM does not turn the mode off: run helm upgrade
+# by hand on the cluster for that. The agent's other values are not guarded
+# in this way. See "Strict image mode" in the README.
+strictImages: false
+
 backup:
   enabled: false
   schedule: "0 2 * * *" # cron schedule for backup, default is 2 AM daily

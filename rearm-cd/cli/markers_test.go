@@ -271,6 +271,22 @@ var markerRows = []markerRow{
 	{"cli/helm.go", "ReplaceTagsForInstall", 1, func(t *testing.T, _ *markerRun) { ReplaceTagsForInstall(goldenDir, goldenNs) }},
 	{"cli/helm.go", "IsFirstHelmInstallDone", 1, func(t *testing.T, _ *markerRun) { IsFirstHelmInstallDone(goldenDeployment()) }},
 	{"cli/helm.go", "InstallHelmChart", 1, func(t *testing.T, _ *markerRun) { InstallHelmChart(goldenDir, goldenDeployment()) }},
+	{"cli/helm.go", "installHelmChartStrict", 1, func(t *testing.T, _ *markerRun) {
+		withStrictImages(t, "https://hub.example.com")
+		InstallHelmChart(goldenDir, goldenDeployment())
+	}},
+	{"cli/helm.go", "checkChartCrds", 2, func(t *testing.T, run *markerRun) {
+		withStrictImages(t, "https://hub.example.com")
+		answer := run.r.answer
+		run.r.answer = func(c command, n int) (runResult, error) {
+			res, err := answer(c, n)
+			if err == nil && c.program == HelmApp && c.args[0] == "show" {
+				res.Stdout = "kind: CustomResourceDefinition\n"
+			}
+			return res, err
+		}
+		checkChartCrds(goldenDir, goldenChart, goldenNs)
+	}},
 	{"cli/helm.go", "StreamHelmChartMetadataToHub", 1, func(t *testing.T, _ *markerRun) {
 		StreamHelmChartMetadataToHub(&PathsPerNamespace{Namespace: goldenNs})
 	}},
@@ -474,7 +490,10 @@ func checkMarkerRun(t *testing.T, run *markerRun, mode runMode) {
 		for _, e := range c.Env {
 			hubVariable := e == "REARM_APIKEYID=MARKER-01" || e == "REARM_APIKEY=MARKER-02"
 			archiveVariable := e == "BACKUP_ARCHIVE_PASSWORD=MARKER-08"
-			if m := markerIn(e, nowhereMarkers); m != "" && !(hubVariable && c.Program == RearmCliApp) && !(archiveVariable && c.Program == OpensslApp) {
+			// A strict install hands the hub key to Helm's process for the
+			// image check it runs as post-renderer (TPF-383).
+			hubProgram := c.Program == RearmCliApp || isStrictUpgrade(c)
+			if m := markerIn(e, nowhereMarkers); m != "" && !(hubVariable && hubProgram) && !(archiveVariable && c.Program == OpensslApp) {
 				t.Fatalf("%s is in the environment of %v", m, c)
 			}
 		}
