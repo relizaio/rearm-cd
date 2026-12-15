@@ -33,8 +33,9 @@ jobs:
             --lifecycle READY_TO_SHIP \
             -b main --cdx)
 
-          # Extract first helm component's version
+          # Extract first helm component's version and the SHA-256 of its chart archive
           COMPONENT_VERSION=$(echo "$RELEASE_JSON" | jq -r '[.components[] | select(.type == "file")][0].version')
+          COMPONENT_SHA256=$(echo "$RELEASE_JSON" | jq -r '[.components[] | select(.type == "file")][0] | [(.hashes // [])[] | select(.alg == "SHA-256")][0].content // "" | ascii_downcase')
 
           echo "Extracted version: $COMPONENT_VERSION"
           echo "Approved release: $APPROVED_RELEASE"
@@ -49,11 +50,33 @@ jobs:
             exit 1
           fi
 
-          # Update watcherHelmVersion in values.yaml
-          sed -i "s/^watcherHelmVersion:.*$/watcherHelmVersion: \"${COMPONENT_VERSION}\"/" deploy/rearm-cd-helm/values.yaml
+          # The digest the agent compares the watcher's chart archive with
+          if ! printf '%s' "$COMPONENT_SHA256" | grep -Eq '^[0-9a-f]{64}$'; then
+            echo "Error: the SHA-256 of the chart is not 64 lower-case hexadecimal characters"
+            exit 1
+          fi
+          COMPONENT_DIGEST="sha256:${COMPONENT_SHA256}"
 
-          # Update default watcherHelmVersion in cli.go
+          # Each pattern must match exactly one line, or the build fails
+          for pattern_file in '^watcherHelmVersion:.*$|deploy/rearm-cd-helm/values.yaml' \
+                              '^watcherHelmDigest:.*$|deploy/rearm-cd-helm/values.yaml' \
+                              '^\t\twatcherHelmVersion = ".*"$|rearm-cd/cli/cli.go' \
+                              '^\t\twatcherHelmDigest = ".*"$|rearm-cd/cli/cli.go'; do
+            pattern="${pattern_file%%|*}"; file="${pattern_file#*|}"
+            count=$(grep -cP "$pattern" "$file" || true)
+            if [ "$count" != "1" ]; then
+              echo "Error: $count lines of $file match $pattern, want 1"
+              exit 1
+            fi
+          done
+
+          # Update watcherHelmVersion and watcherHelmDigest in values.yaml
+          sed -i "s/^watcherHelmVersion:.*$/watcherHelmVersion: \"${COMPONENT_VERSION}\"/" deploy/rearm-cd-helm/values.yaml
+          sed -i "s/^watcherHelmDigest:.*$/watcherHelmDigest: \"${COMPONENT_DIGEST}\"/" deploy/rearm-cd-helm/values.yaml
+
+          # Update the default watcherHelmVersion and watcherHelmDigest in cli.go
           sed -i 's/^\t\twatcherHelmVersion = ".*"$/\t\twatcherHelmVersion = "'"${COMPONENT_VERSION}"'"/' rearm-cd/cli/cli.go
+          sed -i 's/^\t\twatcherHelmDigest = ".*"$/\t\twatcherHelmDigest = "'"${COMPONENT_DIGEST}"'"/' rearm-cd/cli/cli.go
 
           echo "COMPONENT_VERSION=$COMPONENT_VERSION" >> "$GITHUB_ENV"
 
@@ -62,5 +85,5 @@ jobs:
           git config --global user.name 'reliza-auto'
           git config --global user.email 'info@reliza.io'
           git add deploy/rearm-cd-helm rearm-cd/cli/cli.go
-          git commit -m "chore: bump watcher helm version to ${COMPONENT_VERSION} in rearm-cd and rearm-cd-helm"
+          git commit -m "chore: bump watcher helm version to ${COMPONENT_VERSION} and its digest in rearm-cd and rearm-cd-helm"
           git push

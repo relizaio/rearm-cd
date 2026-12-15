@@ -207,7 +207,8 @@ func TestTheWatcherInstallUnderDryRunWritesNothingAndTheNextPassWritesBoth(t *te
 	DryRun = false
 	r.reset()
 	InstallWatcher(namespaceSet("ns-a"))
-	if got := helmOnly(r); len(got) != 1 {
+	// The pull of the chart (TPF-371) and the install.
+	if got := helmOnly(r); len(got) != 2 || got[0].Args[0] != "pull" || got[1].Args[0] != "upgrade" {
 		t.Fatalf("the install did not run: %v", got)
 	}
 	if got := readFile(t, watcherRecordPath); got != "0.1.25" {
