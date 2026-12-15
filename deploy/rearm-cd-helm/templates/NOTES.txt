@@ -1,7 +1,9 @@
 {{- if .Values.rbac.namespaces }}
 ReARM CD is installed namespace-scoped. It may act in these namespaces only:
 {{ join ", " .Values.rbac.namespaces }}
-It cannot create namespaces or install charts that hold cluster-wide objects.
+By itself it cannot create namespaces or install charts that hold cluster-wide objects.
+With mode EXISTING_ARGO, Argo CD applies ReARM CD's Applications with Argo CD's own rights.
+Upgrades of ReARM CD from ReARM do not apply in this form: use helm upgrade.
 Reading the sealing certificate needs deploy/sealed-secrets-rbac.yaml, applied once.
 {{- else if and .Values.rbac.createClusterRole .Values.rbac.createClusterRoleBinding }}
 ReARM CD is installed cluster-wide (the chart's default).

@@ -71,10 +71,12 @@ It may act on every object of the cluster.
 Where its limits fit, we recommend the namespace-scoped install (rbac.namespaces).
 $closing"
 notes_namespaced() {   # notes_namespaced LIST-LINE
-    printf '%s\n%s\n%s\n%s\n%s' \
+    printf '%s\n%s\n%s\n%s\n%s\n%s\n%s' \
         'ReARM CD is installed namespace-scoped. It may act in these namespaces only:' \
         "$1" \
-        'It cannot create namespaces or install charts that hold cluster-wide objects.' \
+        'By itself it cannot create namespaces or install charts that hold cluster-wide objects.' \
+        "With mode EXISTING_ARGO, Argo CD applies ReARM CD's Applications with Argo CD's own rights." \
+        'Upgrades of ReARM CD from ReARM do not apply in this form: use helm upgrade.' \
         'Reading the sealing certificate needs deploy/sealed-secrets-rbac.yaml, applied once.' \
         "$closing"
 }
