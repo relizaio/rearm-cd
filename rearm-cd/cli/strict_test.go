@@ -276,12 +276,16 @@ func TestAStrictSettingThatIsNeitherTrueNorFalseStopsTheStart(t *testing.T) {
 		if code != 0 {
 			t.Errorf("%v: exit %d: %.400s", c.value, code, stderr)
 		}
+		// One line per start of the agent: run as root, the test binary
+		// starts itself once more as an ordinary user, and both start lines
+		// are in stderr.
+		starts := linesWith(stderr, `"Running ReARM CD in STANDALONE mode."`)
 		want := 0
 		if c.on {
-			want = 1
+			want = starts
 		}
-		if n := linesWith(stderr, `"strict image mode is on"`); n != want {
-			t.Errorf("%v: %d lines strict image mode is on: %.400s", c.value, n, stderr)
+		if n := linesWith(stderr, `"strict image mode is on"`); starts < 1 || n != want {
+			t.Errorf("%v: %d lines strict image mode is on, %d starts: %.400s", c.value, n, starts, stderr)
 		}
 	}
 }
