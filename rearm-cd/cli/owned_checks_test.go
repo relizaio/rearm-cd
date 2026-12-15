@@ -465,3 +465,34 @@ func TestTheSettingIsReadFromAdoptObjectsAtStart(t *testing.T) {
 		}
 	}
 }
+
+// A write whose answer names another uid than the object that was read is a
+// failure, beside the uid the manifest carries: the record is not taken as
+// confirmed by a write of something else.
+func TestAWriteThatAnswersAnotherUidThanTheReadIsAFailure(t *testing.T) {
+	withObjectState(t)
+	writeRecordText(t, goldenDir, `{"version":1,"objects":[`+recordEntryText("SEALED_SECRET", "rearm-cd", "ns-a---shop", uidAgent, "CREATED")+`]}`)
+	r := record(t, func(c command, _ int) (runResult, error) {
+		if c.args[0] == "replace" {
+			return runResult{Stdout: uidOther + "/2"}, nil
+		}
+		return runResult{}, nil
+	})
+	r.cluster.put(sealedRes, "rearm-cd", goldenName, withUID(sealedAsLeft, uidAgent))
+	_, err := ensureObject(repositorySpec())
+	wantPhaseError(t, err, "", "the SealedSecret written has another uid than the one read", "")
+}
+
+// Synced False and a Secret in the way that the record names, but with
+// another uid: it is not the agent's plain Secret of the ECR path, so it is
+// refused as a Secret the controller did not make.
+func TestASecretInTheWayWithAnotherUidThanTheRecordsIsRefused(t *testing.T) {
+	withObjectState(t)
+	writeRecordText(t, goldenDir, `{"version":1,"objects":[`+recordEntryText("SECRET", "rearm-cd", "ns-a---shop", uidOther, "CREATED")+`]}`)
+	unsealCluster(t, secretOwnedBy("", b64("AWS"), b64("token")), sealedAt("1", "1", "False"))
+	_, _, err := awaitUnsealed(ownedSealed, true)
+	var refusal *ObjectRefusal
+	if !errors.As(err, &refusal) || refusal.Rule != RuleSecretNotOwn || refusal.Kind != kindSecret {
+		t.Fatalf("the error %#v", err)
+	}
+}
