@@ -39,7 +39,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"syscall"
 )
 
@@ -403,85 +402,6 @@ func (d *deploymentDir) archiveNames() []string {
 	}
 	sort.Strings(archives)
 	return archives
-}
-
-// walkedCharts are the chart directories (by deployment directory and chart
-// part) that this process has unpacked or has walked and found clean.
-var (
-	walkedMu     sync.Mutex
-	walkedCharts = map[string]bool{}
-)
-
-func walkKey(d *deploymentDir, chart string) string { return d.path + chart }
-
-// chartDirectoryUsable tells whether the chart directory can be used as it
-// is: it holds Chart.yaml as a regular file, and, once per deployment and
-// process, a walk found directories and regular files only. A chart directory
-// with anything else in it is removed and reported as absent.
-func (d *deploymentDir) chartDirectoryUsable(chart string) bool {
-	if info, err := d.root.Lstat(chart); err != nil || !info.IsDir() {
-		if err == nil {
-			// A file or a link where the directory belongs.
-			d.removeAll(chart)
-		}
-		return false
-	}
-	walkedMu.Lock()
-	done := walkedCharts[walkKey(d, chart)]
-	walkedMu.Unlock()
-	if !done {
-		clean := true
-		sub, err := d.root.OpenRoot(chart)
-		if err != nil {
-			clean = false
-		} else {
-			walkErr := fs.WalkDir(sub.FS(), ".", func(p string, e fs.DirEntry, err error) error {
-				if err != nil {
-					return err
-				}
-				if !e.IsDir() && !e.Type().IsRegular() {
-					return errNotRegular
-				}
-				return nil
-			})
-			sub.Close()
-			clean = walkErr == nil
-		}
-		if !clean {
-			sugar.Warn("The chart directory of a deployment holds an entry that is neither a directory nor a regular file; it is removed and downloaded again")
-			d.removeAll(chart)
-			return false
-		}
-		walkedMu.Lock()
-		walkedCharts[walkKey(d, chart)] = true
-		walkedMu.Unlock()
-	}
-	return d.isRegular(chart + "/Chart.yaml")
-}
-
-// markChartUnpacked records that this process made the chart directory.
-func (d *deploymentDir) markChartUnpacked(chart string) {
-	walkedMu.Lock()
-	walkedCharts[walkKey(d, chart)] = true
-	walkedMu.Unlock()
-}
-
-// forgetChart forgets what a walk found for a chart directory.
-func (d *deploymentDir) forgetChart(chart string) {
-	walkedMu.Lock()
-	delete(walkedCharts, walkKey(d, chart))
-	walkedMu.Unlock()
-}
-
-// ChartDirectoryUsable tells, for the controller, whether the deployment's
-// chart directory can be used as it is.
-func ChartDirectoryUsable(groupPath string, rd *RearmDeployment) bool {
-	d, err := openDeployment(groupPath)
-	if err != nil {
-		return false
-	}
-	defer d.Close()
-	return d.chartDirectoryUsable(GetChartNameFromDeployment(rd))
 }
 
 // regularFileInDeployment tells, read-only, whether name in the deployment

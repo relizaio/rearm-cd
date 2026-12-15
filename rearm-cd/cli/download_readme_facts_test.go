@@ -52,15 +52,19 @@ func TestTheReadmeStatesEveryStepOfTheDownloadAndItsNumbersAreTheCodes(t *testin
 		"exactly one regular file ending in `.tgz` was left, of at most " + mib(maxArchiveBytes) + ", and nothing else",
 		"Anything else is a failed download with the rule `CHART_ARCHIVE`",
 		"nothing of the deployment directory has changed at that point",
-		// the store
-		"stores the file as `<chart>.tgz` in the deployment directory (mode 0600, replacing the earlier archive; other `.tgz` files there are removed)",
-		"unpacks it itself, without starting `tar`",
+		// the comparison, the unpacking beside, the store and the swap (TPF-343)
+		"The file is read once into memory and compared with the digests ReARM names",
+		"An archive that matches none is refused with the rule `CHART_DIGEST`",
+		"unpacks those same bytes itself, without starting `tar`, beside the chart directory into `workspace/<name>/" + unpackDirName + "/<chart>/`",
+		"the file stored as `<chart>.tgz` in the deployment directory (mode 0600, replacing the earlier archive; other `.tgz` files there are removed)",
+		"`" + downloadDirName + "/` and `" + unpackDirName + "/` are removed on every way out",
 		// the unpacking
 		"accepts directories and regular files only, all under `<chart>/`, " + limits + " and at most " + mib(maxUnpackedBytes) + " unpacked",
 		"Files are written with mode 0600 and directories with 0700",
 		"A link, a device, an absolute path, a `..` or any other entry refuses the whole archive",
-		"the chart directory is then removed, `last_version` is not written and the deployment fails for the pass with the rule `CHART_ARCHIVE`",
-		"A release that is already installed keeps running, and the next pass downloads the chart again",
+		"refuses the whole archive with the rule `CHART_ARCHIVE` and the deployment fails for the pass",
+		"each leave the stored archive, the chart directory and `last_version` as they were. A release that is already installed keeps running",
+		"is pulled again only after ten minutes",
 		"A chart larger than these limits does not install; the limits are fixed.",
 	} {
 		if !strings.Contains(section, want) {

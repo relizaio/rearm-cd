@@ -111,8 +111,11 @@ func TestTheParagraphLookingBeforeTheUpgradeKeepsItsOtherClaims(t *testing.T) {
 }
 
 // The section "Dry Run Mode" is what the sentence refers to, and its lines
-// are what the sentence leans on: nothing is written, nothing reaches ReARM,
-// the refusals are in the log as in every pass.
+// are what the sentence leans on: nothing is written and nothing reaches
+// ReARM. It no longer says that every refusal is in the log: the two chart
+// digest rules are not evaluated under dry run (TPF-367), and the section
+// names that exception. That the shared refusals are logged is said by the
+// referring sentence itself.
 func TestTheSectionTheDryRunSentenceReferToSaysWhatItLeansOn(t *testing.T) {
 	readme := readmeOrSkip(t)
 	const heading = "\n## Dry Run Mode\n"
@@ -128,7 +131,7 @@ func TestTheSectionTheDryRunSentenceReferToSaysWhatItLeansOn(t *testing.T) {
 		"In this mode ReARM CD changes nothing: it writes nothing to its volume (`workspace/`)",
 		"and sends nothing to ReARM.",
 		"Nothing reaches ReARM: no chart report, no failure or refusal report (one line `DRY_RUN: would report` gives the count)",
-		"Refusals are in the agent's log, as in every pass.",
+		"A dry run does not evaluate the chart rules `CHART_NO_DIGEST` and `CHART_DIGEST`",
 	} {
 		if !strings.Contains(section, want) {
 			t.Errorf("the section Dry Run Mode lacks %q", want)

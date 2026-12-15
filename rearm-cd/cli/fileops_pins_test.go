@@ -53,10 +53,11 @@ func TestTheChartFilesAreRemovedWithTheChartDirectoryOnlyAndTheArchivesStay(t *t
 	if exists(dir+"shop") || readFile(t, outside+"/keep") != "k" {
 		t.Error("the link was followed or stayed")
 	}
-	// the walk of the chart is forgotten with the directory
+	// what this process knows of the chart is forgotten with the directory
 	chartIn(t, dir)
 	d, _ := openDeployment(dir)
 	defer d.Close()
+	d.markChartUnpacked("shop")
 	if !d.chartDirectoryUsable("shop") {
 		t.Fatal("not usable")
 	}
@@ -64,7 +65,7 @@ func TestTheChartFilesAreRemovedWithTheChartDirectoryOnlyAndTheArchivesStay(t *t
 	chartIn(t, dir)
 	os.Symlink("/etc", dir+"shop/link")
 	if d.chartDirectoryUsable("shop") {
-		t.Error("a chart made after the removal was not walked")
+		t.Error("a chart made after the removal was trusted")
 	}
 }
 

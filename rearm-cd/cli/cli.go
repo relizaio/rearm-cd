@@ -420,13 +420,21 @@ func decodeEntry(d *DecodedExport, comp cdx.Component, app appConfig, integratio
 	note(err)
 	rd.ArtVersion = version
 	hashAlgorithm, hashValue := noHashAlgorithm, ""
+	var algorithms, hashValues []string
 	if comp.Hashes != nil && len(*comp.Hashes) > 0 {
 		first := (*comp.Hashes)[0]
 		hashAlgorithm, hashValue = string(first.Algorithm), first.Value
+		for _, h := range *comp.Hashes {
+			algorithms = append(algorithms, string(h.Algorithm))
+			hashValues = append(hashValues, h.Value)
+		}
 	}
 	digest, err := parseDigest(hashAlgorithm, hashValue)
 	note(err)
 	rd.ArtHash = digest
+	// Every hash is kept for the comparison of the archive; the first stays
+	// the one the hub is asked with, and its refusal is noted above.
+	rd.Digests, _ = parseDigests(algorithms, hashValues)
 	values, err := parseValuesFiles(app.ValuesFile)
 	note(err)
 	rd.ConfigFile = values
@@ -558,6 +566,7 @@ type RearmDeployment struct {
 	ArtUri          ChartAddress
 	ArtVersion      Version
 	ArtHash         Digest
+	Digests         Digests `json:"-"`
 	ConfigFile      ValuesFiles
 	AppVersion      AppVersion
 	IntegrationType IntegrationType

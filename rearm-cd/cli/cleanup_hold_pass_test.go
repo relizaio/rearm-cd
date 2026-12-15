@@ -299,7 +299,8 @@ func TestARefusedEcrNameOfTheLastEntryDoesNotHoldTheCleanupBack(t *testing.T) {
 	cleanupWorld(t)
 	installed(t, "ns-a---ok", "ok", "1.2.3")
 	group, e := r2EcrEntry(53)
-	w := world{export: cli.ExportJSON(entry("ns-a---ok", okChart), e), delsecrets: refusedEcr, namespaces: "ns-a"}
+	w := world{export: cli.ExportJSON(entry("ns-a---ok", okChart), e), delsecrets: refusedEcr, namespaces: "ns-a",
+		byDigest: map[string]string{"sha256:" + cli.DigestOfGoodChart("ok"): noCredsAnswer}}
 	p, lines := passWithLog(t, w.answer)
 	if !holds(p.Commands(), uninstallGone) || exists(t, "workspace/ns-a---gone") {
 		t.Errorf("the cleanup did not run: %v", p.Commands())

@@ -91,7 +91,7 @@ func dryRunWorld(t *testing.T) world {
 	upgraded := entry("ns-a---up", "registry.example.com/charts/up")
 	upgraded.Version = "2.0.0"
 	fresh := entry("ns-a---new", "registry.example.com/charts/new")
-	fresh.HashAlg, fresh.Hash = "SHA-256", "abc123"
+	fresh.HashAlg, fresh.Hash = "SHA-256", cli.GoodShopSha256
 	return world{
 		export:     cli.ExportJSON(upgraded, fresh, refusedVersion("ns-a---bad")),
 		namespaces: "ns-a",

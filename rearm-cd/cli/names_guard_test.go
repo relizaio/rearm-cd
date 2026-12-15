@@ -34,7 +34,7 @@ const cliImportPath = "github.com/relizaio/rearm-cd/cli"
 
 var checkedTypes = map[string]bool{
 	"Namespace": true, "ProductName": true, "DeploymentName": true, "ChartAddress": true, "ChartPart": true,
-	"Version": true, "Digest": true, "ValuesFiles": true, "AppVersion": true,
+	"Version": true, "Digest": true, "Digests": true, "ValuesFiles": true, "AppVersion": true,
 }
 
 // integrationTypeName is the type of the integration type, made only in

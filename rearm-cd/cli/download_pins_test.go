@@ -33,7 +33,9 @@ const (
 )
 
 func downloadRd(address string) *RearmDeployment {
-	return uncheckedDeployment("ns-a---web-shop", "ns-a", "web-shop", address, dlVersion, "values.yaml", "2.0.1")
+	// The entry names the digest of the archive the pulls of these tests leave.
+	rd := uncheckedDeployment("ns-a---web-shop", "ns-a", "web-shop", address, dlVersion, "values.yaml", "2.0.1")
+	return withDigestOf(rd, chartArchiveOf(nil, dlChart))
 }
 
 // pullTo answers helm pull by writing files into the destination it was given.
@@ -58,7 +60,7 @@ func pullTo(t *testing.T, write func(n int, destination string) bool) func(c com
 	}
 }
 
-func chartArchiveOf(t *testing.T, chart string) []byte {
+func chartArchiveOf(t testing.TB, chart string) []byte {
 	return buildArchive(t,
 		tarEntry{name: chart + "/Chart.yaml", body: "apiVersion: v2\nname: " + chart + "\nversion: 1.2.3\n"},
 		tarEntry{name: chart + "/templates/", typeflag: '5'},
@@ -113,10 +115,14 @@ func TestADownloadOfAChartWhoseNameIsNotTheProductIsStoredAndUnpackedUnderTheCha
 			if info, err := os.Lstat(dir + dlChart + ".tgz"); err != nil || info.Mode() != 0600 {
 				t.Errorf("the stored archive is %v (%v), want 0600", info, err)
 			}
-			for _, f := range []string{"values.yaml", LastVersionFile, RecordedDeloyedData} {
+			for _, f := range []string{"values.yaml", RecordedDeloyedData} {
 				if got := readFile(t, dir+f); got != "keep "+f {
 					t.Errorf("%s holds %q", f, got)
 				}
+			}
+			// The swap writes the version of the chart now in place (TPF-343).
+			if got := readFile(t, dir+LastVersionFile); got != dlVersion+"\n" {
+				t.Errorf("last_version holds %q", got)
 			}
 			if got := readFile(t, dir+dlChart+"/Chart.yaml"); !strings.Contains(got, "name: "+dlChart) {
 				t.Errorf("Chart.yaml holds %q", got)
@@ -269,19 +275,19 @@ func TestAPullThatLeavesSomethingElseIsRefusedAndTheDirectoryIsAsItWas(t *testin
 	}
 }
 
-// An archive that passes the check and is then refused: the stored archive
-// and the chart directory have been replaced by then (as the design says);
-// the chart directory is gone, the download directory is gone, and the refusal
-// is the error.
-func TestAnArchiveThatPassesTheCheckAndIsRefusedLeavesNoChartDirectory(t *testing.T) {
+// An archive that passes the check and matches its digest, and is then refused
+// by the unpacking: it is unpacked beside before anything is stored (TPF-343),
+// so the stored archive and the chart directory stay as they were, the
+// download and unpack directories are gone, and the refusal is the error.
+func TestAnArchiveThatPassesTheCheckAndIsRefusedLeavesTheChartDirectoryAsItWas(t *testing.T) {
 	withAgentState(t)
 	dir, _ := storedIn(t, nil)
-	rd := downloadRd("registry.example.com/charts/" + dlChart)
+	bad := buildArchive(t, tarEntry{name: dlChart + "/Chart.yaml", body: "x"}, tarEntry{name: dlChart + "/evil", typeflag: '2', link: "/etc/passwd"})
+	rd := withDigestOf(downloadRd("registry.example.com/charts/"+dlChart), bad)
 	os.MkdirAll(dir+dlChart, 0700)
 	os.WriteFile(dir+dlChart+"/Chart.yaml", []byte("old chart"), 0600)
 	os.WriteFile(dir+"other.tgz", []byte("other"), 0600)
 	logs := observeLog(t)
-	bad := buildArchive(t, tarEntry{name: dlChart + "/Chart.yaml", body: "x"}, tarEntry{name: dlChart + "/evil", typeflag: '2', link: "/etc/passwd"})
 	record(t, pullTo(t, func(n int, destination string) bool {
 		os.WriteFile(destination+"/c.tgz", bad, 0600)
 		return true
@@ -290,8 +296,11 @@ func TestAnArchiveThatPassesTheCheckAndIsRefusedLeavesNoChartDirectory(t *testin
 	if err == nil || err.Error() != fixedRefusal {
 		t.Errorf("the error is %v, want %q", err, fixedRefusal)
 	}
-	if got := strings.Join(dirTreeOf(t, dir), "|"); got != dlChart+".tgz" {
+	if got := strings.Join(dirTreeOf(t, dir), "|"); got != dlChart+"/|"+dlChart+"/Chart.yaml|other.tgz" {
 		t.Errorf("the tree is %q", got)
+	}
+	if got := readFile(t, dir+dlChart+"/Chart.yaml"); got != "old chart" {
+		t.Errorf("the chart file holds %q", got)
 	}
 	if lines := logs.FilterMessage("Failed to download helm chart").All(); len(lines) != 1 {
 		t.Errorf("the final line was logged %d times", len(lines))
@@ -321,9 +330,9 @@ func TestADownloadIntoADirectoryThatIsNotARealDirectoryRunsNothing(t *testing.T)
 }
 
 // A download whose old chart directory cannot be removed fails, and the
-// directory is not trusted afterwards: what an earlier walk found about it is
-// forgotten before the removal starts.
-func TestAChartDirectoryThatCannotBeRemovedIsWalkedAgainAfterTheFailedDownload(t *testing.T) {
+// directory is not trusted afterwards: what this process unpacked there is
+// forgotten before the removal starts, so the next pass unpacks afresh.
+func TestAChartDirectoryThatCannotBeRemovedIsNotTrustedAfterTheFailedDownload(t *testing.T) {
 	notRoot(t)
 	withAgentState(t)
 	dir, _ := storedIn(t, nil)
@@ -331,6 +340,7 @@ func TestAChartDirectoryThatCannotBeRemovedIsWalkedAgainAfterTheFailedDownload(t
 	os.MkdirAll(dir+dlChart+"/locked", 0700)
 	os.WriteFile(dir+dlChart+"/Chart.yaml", []byte("old chart"), 0600)
 	os.WriteFile(dir+dlChart+"/locked/a.yaml", []byte("a"), 0600)
+	markUnpackedIn(t, dir)
 	if !chartUsableIn(t, dir) {
 		t.Fatal("the clean chart is not usable")
 	}
@@ -353,7 +363,14 @@ func TestAChartDirectoryThatCannotBeRemovedIsWalkedAgainAfterTheFailedDownload(t
 	if chartUsableIn(t, dir) {
 		t.Error("the chart directory with a link in it is still trusted")
 	}
-	if exists(dir + dlChart + "/locked/ln") {
-		t.Error("the link was not removed by the new walk")
+}
+
+func markUnpackedIn(t *testing.T, dir string) {
+	t.Helper()
+	d, err := openDeployment(dir)
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer d.Close()
+	d.markChartUnpacked(dlChart)
 }

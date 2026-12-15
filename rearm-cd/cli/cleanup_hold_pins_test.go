@@ -33,6 +33,12 @@ import (
 	"github.com/relizaio/rearm-cd/controller"
 )
 
+// bigChartYaml is an archive of the chart shop whose Chart.yaml is over the
+// size limit of the helper.
+func bigChartYaml(t *testing.T) []byte {
+	return cli.ChartArchiveWithChartYaml(t, "shop", strings.Repeat("x", 5<<20))
+}
+
 // Each step of a deployment that can fail, alone in its pass: the failure is
 // reported in its phase, the other directory waits and is reported after it.
 func TestEveryFailedStepHoldsTheCleanupBack(t *testing.T) {
@@ -51,7 +57,7 @@ func TestEveryFailedStepHoldsTheCleanupBack(t *testing.T) {
 		fail  func(program, joined string) bool
 	}{
 		{name: "the registry login of the hub", phase: "SECRETS",
-			entry: func(e *cli.TestEntry) { e.HashAlg, e.Hash = "SHA-256", "abc123" },
+			entry: func(e *cli.TestEntry) { e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256 },
 			fail:  command(rearm, "devops delsecrets", "")},
 		{name: "keeping the previous values", phase: "VALUES_MERGE", block: func(t *testing.T) {
 			if os.Geteuid() == 0 {
@@ -70,13 +76,16 @@ func TestEveryFailedStepHoldsTheCleanupBack(t *testing.T) {
 		{name: "the tag replace for the diff", phase: "TAG_REPLACE",
 			fail: func(p, joined string) bool { return p == rearm && strings.Contains(joined, "--fordiff=true") }},
 		{name: "the app version of the chart", phase: "HELM_INSTALL",
-			entry: func(e *cli.TestEntry) { e.AppVersion = "9.9.9" },
+			// The stored archive, named by the entry, holds a Chart.yaml over the
+			// size limit of the helper, so the app version cannot be taken from
+			// it. The chart directory is unpacked from that archive afresh
+			// (TPF-343), so a change to the directory alone would be undone.
+			entry: func(e *cli.TestEntry) {
+				e.AppVersion = "9.9.9"
+				e.Hash = cli.Sha256Hex(bigChartYaml(t))
+			},
 			block: func(t *testing.T) {
-				chart := "workspace/" + group + "/shop/Chart.yaml"
-				// a Chart.yaml over the size limit of the helper is unreadable, so the
-				// app version cannot be taken from it (a directory would be answered by
-				// a new chart pull, so nothing would fail)
-				if err := os.Truncate(chart, 5<<20); err != nil {
+				if err := os.WriteFile("workspace/"+group+"/shop.tgz", bigChartYaml(t), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}},

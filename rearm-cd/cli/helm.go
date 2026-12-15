@@ -278,11 +278,16 @@ func pullHelmChartClassic(path string, rd *RearmDeployment, pa *RegistryCredenti
 // <dir>.pull/, that is empty before every pull and is removed on every way
 // out. What comes out of it is looked at before anything of the deployment
 // directory changes (cli/workspace.go): exactly one regular file ending in
-// .tgz of at most 32 MiB. Only then it is stored as <chart>.tgz, the old chart
-// directory is replaced and the archive is unpacked in Go (cli/unpack.go).
-// A failed or refused download leaves what is in place.
+// .tgz of at most 32 MiB. It is compared with the digests ReARM names and
+// unpacked beside the chart directory (cli/chartverify.go); only then it is
+// stored as <chart>.tgz, the chart directory is swapped and last_version is
+// written. A failed or refused download leaves what is in place.
 func DownloadHelmChart(path string, rd *RearmDeployment, pa *RegistryCredentials, helmRepoInfo HelmRepoInfo) error {
-	err := downloadHelmChart(path, rd, pa, helmRepoInfo)
+	d, err := openDeployment(path)
+	if err == nil {
+		defer d.Close()
+		_, err = d.downloadChart(rd, pa, helmRepoInfo, rd.ArtUri.Part().String())
+	}
 	if err != nil {
 		sugar.Errorw("Failed to download helm chart",
 			"product", rd.Product.String(),
@@ -295,16 +300,11 @@ func DownloadHelmChart(path string, rd *RearmDeployment, pa *RegistryCredentials
 	return err
 }
 
-func downloadHelmChart(path string, rd *RearmDeployment, pa *RegistryCredentials, helmRepoInfo HelmRepoInfo) error {
-	d, err := openDeployment(path)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	// The download directory goes with every way out of the function.
-	defer d.removeAll(downloadDirName)
+// pullChart pulls the chart into <dir>.pull/pad/out, trying the other
+// transport when the first fails, and looks at what came out. It gives the
+// name of the one archive file there.
+func (d *deploymentDir) pullChart(rd *RearmDeployment, pa *RegistryCredentials, helmRepoInfo HelmRepoInfo) (string, error) {
 	destination := d.path + downloadDestination
-	chart := rd.ArtUri.Part().String()
 
 	primary, secondary := pullHelmChartClassic, pullHelmChartOci
 	primaryKind, secondaryKind := "classic", "oci"
@@ -314,9 +314,9 @@ func downloadHelmChart(path string, rd *RearmDeployment, pa *RegistryCredentials
 	}
 
 	if err := d.freshDownloadDir(); err != nil {
-		return err
+		return "", err
 	}
-	err = primary(destination, rd, pa, helmRepoInfo)
+	err := primary(destination, rd, pa, helmRepoInfo)
 	if err != nil {
 		// Transport selection is a hostname heuristic, so it cannot know every
 		// registry: a failure on the guessed transport is not conclusive. Retry
@@ -330,7 +330,7 @@ func downloadHelmChart(path string, rd *RearmDeployment, pa *RegistryCredentials
 			"retryingWith", secondaryKind,
 			"error", err)
 		if err := d.freshDownloadDir(); err != nil {
-			return err
+			return "", err
 		}
 		fallbackErr := secondary(destination, rd, pa, helmRepoInfo)
 		if fallbackErr != nil {
@@ -339,23 +339,11 @@ func downloadHelmChart(path string, rd *RearmDeployment, pa *RegistryCredentials
 				"chartName", helmRepoInfo.ChartName,
 				primaryKind+"Error", err,
 				secondaryKind+"Error", fallbackErr)
-			return err
+			return "", err
 		}
 	}
 	// A transport reported success: look at what it left.
-	pulled, err := d.checkDownload()
-	if err != nil {
-		return err
-	}
-	if err := d.storeDownload(pulled, chart); err != nil {
-		return err
-	}
-	// The old chart directory goes only now, and the stored archive is unpacked.
-	d.forgetChart(chart)
-	if err := d.removeAll(chart); err != nil {
-		return err
-	}
-	return d.unpackChartArchive(chart)
+	return d.checkDownload()
 }
 
 // resolveCustomValuesFromHub fetches CUSTOM_VALUES from the hub and writes them
@@ -660,17 +648,6 @@ func RecordDeployedData(groupPath string, rd *RearmDeployment) {
 	defer d.Close()
 	if err := d.writeFile(RecordedDeloyedData, rdJson, 0644); err != nil {
 		sugar.Error(err)
-	}
-}
-
-func RecordHelmChartVersion(groupPath string, rd *RearmDeployment) {
-	d, err := openDeployment(groupPath)
-	if err == nil {
-		defer d.Close()
-		err = writeLastVersion(d, rd.ArtVersion.String())
-	}
-	if err != nil {
-		sugar.Error("Failed to record the chart version: ", err)
 	}
 }
 

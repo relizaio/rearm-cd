@@ -507,29 +507,6 @@ func TestAFileOverTheLimitIsRefusedWithoutReadingItIntoMemory(t *testing.T) {
 	}
 }
 
-func TestTheVersionOfAChartIsRecordedQuietlyAndAFailureIsOneLineWithItsText(t *testing.T) {
-	notRoot(t)
-	withAgentState(t)
-	rd := downloadRd("registry.example.com/charts/" + dlChart)
-	dir, _ := storedIn(t, nil)
-	logs := observeLog(t)
-	RecordHelmChartVersion(dir, rd)
-	if got := readFile(t, dir+LastVersionFile); got != dlVersion+"\n" {
-		t.Errorf("the file holds %q", got)
-	}
-	if len(logs.All()) != 0 {
-		t.Errorf("lines were logged: %v", logs.All())
-	}
-	os.Remove(dir + LastVersionFile)
-	os.Chmod(dir, 0500)
-	t.Cleanup(func() { os.Chmod(dir, 0700) })
-	RecordHelmChartVersion(dir, rd)
-	lines := logs.FilterLevelExact(zapcore.ErrorLevel).All()
-	if len(lines) != 1 || !strings.HasPrefix(lines[0].Message, "Failed to record the chart version: ") || !strings.HasSuffix(lines[0].Message, ": permission denied") {
-		t.Errorf("the lines are %v", logs.All())
-	}
-}
-
 func TestAValuesFileThatCannotBeReadIsNotCopiedAsAnEmptyFileAndTheFixedTextIsWrittenInstead(t *testing.T) {
 	notRoot(t)
 	dir, d := storedIn(t, nil)
