@@ -40,6 +40,8 @@ spec:
           {{- end }}
           - name: WATCHER_HELM_VERSION
             value: {{ .Values.watcherHelmVersion | quote }}
+          - name: WATCHER_HELM_DIGEST
+            value: {{ .Values.watcherHelmDigest | quote }}
           - name: WATCHER_HELM_CHART
             value: {{ .Values.watcherHelmChart | quote }}
           - name: HELM_FORCE_CONFLICTS

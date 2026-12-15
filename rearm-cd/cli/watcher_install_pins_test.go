@@ -17,7 +17,7 @@ import (
 )
 
 const goldenInstallDryLine = "DRY_RUN: would execute: tools/helm upgrade --install --namespace=rearm-cd " +
-	"--values=workspace/watcher/values.json --version=0.1.25 -- rearm-watcher " + goldenWatcherChart
+	"--values=workspace/watcher/values.json -- rearm-watcher workspace/watcher/rearm-watcher.tgz"
 
 // The install is tried three times and no more; the try is recorded after
 // three failures, with the version of the chart.
@@ -33,8 +33,8 @@ func TestAnInstallThatFailsThreeTimesIsTriedThreeTimesAndRecorded(t *testing.T) 
 			return runResult{}, nil
 		})
 		InstallWatcher(namespaceSet("ns-a"))
-		w := watcherUpgradeOf("0.1.25", goldenWatcherChart, force)
-		if got := helmOnly(r); !reflect.DeepEqual(got, []rec{w, w, w}) {
+		w := watcherUpgradeOf(force)
+		if got := helmOnly(r); !reflect.DeepEqual(got, []rec{watcherPullOf("0.1.25", goldenWatcherChart), w, w, w}) {
 			t.Fatalf("force %v: helm commands\n got: %v\nwant three of: %v", force, got, w)
 		}
 		if got := readFile(t, watcherRecordPath); got != "0.1.25" {
@@ -45,6 +45,8 @@ func TestAnInstallThatFailsThreeTimesIsTriedThreeTimesAndRecorded(t *testing.T) 
 
 // Under dry run the install is only named, once, and starts no Helm; no
 // values file and no record are written (TPF-346: a dry run writes nothing).
+// The chart is not pulled (TPF-371): the line names the archive a real pass
+// installs from.
 func TestUnderDryRunTheWatcherInstallIsNamedAndNotStarted(t *testing.T) {
 	inWatcherWorkspace(t)
 	withClusterNamespaces(t, []string{"ns-a", "ns-b"}, nil)
@@ -58,7 +60,7 @@ func TestUnderDryRunTheWatcherInstallIsNamedAndNotStarted(t *testing.T) {
 	if got := entriesWith(logs, goldenInstallDryLine); len(got) != 1 {
 		t.Fatalf("dry-run lines %v", logs.All())
 	}
-	if exists(watcherValuesPath) || exists(watcherRecordPath) {
+	if exists(watcherValuesPath) || exists(watcherRecordPath) || exists("workspace/watcher") {
 		t.Fatal("a file of the watcher was written under dry run")
 	}
 }
@@ -85,13 +87,13 @@ func TestAValuesFileThatCannotBeReplacedLeavesNothingAndIsTriedAgain(t *testing.
 			steps = append(steps, c)
 		}
 	}
-	if want := []rec{cmdOf(KubectlApp, "apply", "--filename=-")}; !reflect.DeepEqual(steps, want) {
-		t.Fatalf("commands %v: want the apply of the Secret, and no Helm", steps)
+	if want := []rec{cmdOf(KubectlApp, "apply", "--filename=-"), watcherPullOf("0.1.25", goldenWatcherChart)}; !reflect.DeepEqual(steps, want) {
+		t.Fatalf("commands %v: want the apply of the Secret, the pull of the chart, and no install", steps)
 	}
 	if exists(watcherRecordPath) {
 		t.Fatal("a record was written for a pass that did not start Helm")
 	}
-	if got := dirNames(t, "workspace/watcher"); !reflect.DeepEqual(got, []string{"values.json"}) {
+	if got := dirNames(t, "workspace/watcher"); !reflect.DeepEqual(got, []string{"rearm-watcher.tgz", "values.json"}) {
 		t.Fatalf("files %q: a temporary file is left", got)
 	}
 	if !exists("workspace/watcher/values.json/keep") {
@@ -111,7 +113,7 @@ func TestAValuesFileThatCannotBeReplacedLeavesNothingAndIsTriedAgain(t *testing.
 	}
 	r.reset()
 	InstallWatcher(namespaceSet("ns-a"))
-	if got := helmOnly(r); len(got) != 1 {
+	if got := watcherInstalls(r); len(got) != 1 {
 		t.Fatalf("the next pass did not try again: %v", r.lists())
 	}
 	if got := readFile(t, watcherRecordPath); got != "0.1.25" {

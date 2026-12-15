@@ -428,6 +428,22 @@ func parseDigests(algorithms []string, values []string) (Digests, error) {
 	return ds, nil
 }
 
+// parseWatcherDigest checks the digest of the watcher's chart as the agent's
+// chart sets it, <algorithm>:<value>: the value as parseDigest checks a hash of
+// the export (rule DIGEST). A text without the colon, or with an empty value,
+// is refused; it is never read as "no digest".
+func parseWatcherDigest(text string) (Digests, error) {
+	algorithm, value, found := strings.Cut(text, ":")
+	if !found || value == "" {
+		return Digests{}, refused(RuleDigest)
+	}
+	d, err := parseDigest(algorithm, value)
+	if err != nil {
+		return Digests{}, err
+	}
+	return Digests{kept: []Digest{d}}, nil
+}
+
 // ValuesFiles is a values file setting: one to eight paths inside the chart,
 // joined by commas.
 type ValuesFiles struct {

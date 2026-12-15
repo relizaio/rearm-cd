@@ -113,7 +113,7 @@ func TestAnUninstallEntryIsUninstalledAndNeverDeployed(t *testing.T) {
 	for _, c := range cmds {
 		joined := strings.Join(c.Args, " ")
 		if strings.Contains(joined, "delsecrets") || strings.Contains(joined, "helmvalues") || strings.Contains(joined, "replacetags") ||
-			strings.Contains(joined, "--filename=workspace/") || r2Release(c) == "shop" || (c.Program == cli.HelmApp && len(c.Args) > 0 && c.Args[0] == "pull") {
+			strings.Contains(joined, "--filename=workspace/") || r2Release(c) == "shop" || (c.Program == cli.HelmApp && len(c.Args) > 0 && c.Args[0] == "pull" && !cli.IsWatcherPull(c)) {
 			t.Errorf("the entry to uninstall was deployed: %v", c)
 		}
 	}
