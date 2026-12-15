@@ -35,7 +35,8 @@ import (
 
 // T-4142: an Application that is absent is created with its last-applied
 // annotation; an own one is applied with its uid; a foreign one is refused
-// with Application in the sentence and the phase HELM_INSTALL.
+// with Application in the sentence and the phase HELM_INSTALL, and the values
+// file of the pass is removed so that the install stays due.
 func TestTheApplicationIsCreatedThenAppliedWithItsUidAndAForeignOneIsRefused(t *testing.T) {
 	withObjectState(t)
 	writeEvidence(t, goldenDir, LastVersionFile)
@@ -66,11 +67,15 @@ func TestTheApplicationIsCreatedThenAppliedWithItsUidAndAForeignOneIsRefused(t *
 	// Someone put another Application in the place of the agent's own.
 	r.cluster.put(appRes, "argocd", goldenName, `{"apiVersion":"argoproj.io/v1alpha1","kind":"Application","metadata":{"name":"ns-a---shop","namespace":"argocd","uid":"22222222-2222-4222-8222-222222222222",`+
 		`"labels":{"reliza.io/type":"cdresource","reliza.io/name":"ns-a---shop"}}}`)
+	writeFile(t, goldenDir+ValuesDiff, "a: 1\n")
 	r.reset()
 	DrainDeployFailures()
 	err := installArgoApplication(goldenDir, rd, "argocd")
 	if !ReportObjectRefusal(goldenName, goldenNs, PhaseHelmInstall, err) {
 		t.Fatalf("not a refusal: %v", err)
+	}
+	if _, serr := os.Lstat(goldenDir + ValuesDiff); !os.IsNotExist(serr) {
+		t.Errorf("the values file of the pass is still there after the refusal: %v", serr)
 	}
 	events := DrainDeployFailures()
 	if len(events) != 1 || events[0].Message != sentenceNotOwnApp || events[0].Phase != "HELM_INSTALL" {
