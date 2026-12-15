@@ -21,13 +21,26 @@ import (
 	"go.uber.org/zap/zapcore"
 )
 
+// processStderr is the standard error stream as the process started: under
+// go test -json the testing package points os.Stderr at the standard output
+// after package initialization, so the test compares with this value.
+var processStderr = os.Stderr
+
 // The plain line of a stop before the logger exists goes to the standard error
 // stream, not to another one.
 func TestTheStopLineBeforeTheLoggerGoesToTheStandardErrorStream(t *testing.T) {
-	for name, w := range map[string]any{"maskedStderr": maskedStderr(), "stopOutput": stopOutput} {
-		sink, ok := w.(maskedSink)
-		if !ok || sink.w != os.Stderr {
-			t.Errorf("%s writes to %v, want the standard error stream through the masked sink", name, w)
+	// maskedStderr reads os.Stderr when it is called; stopOutput was built at
+	// package initialization, so it holds the stream as the process started.
+	for name, want := range map[string]struct {
+		w      any
+		stream *os.File
+	}{
+		"maskedStderr": {maskedStderr(), os.Stderr},
+		"stopOutput":   {stopOutput, processStderr},
+	} {
+		sink, ok := want.w.(maskedSink)
+		if !ok || sink.w != want.stream {
+			t.Errorf("%s writes to %v, want the standard error stream through the masked sink", name, want.w)
 		}
 	}
 }

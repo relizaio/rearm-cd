@@ -76,7 +76,7 @@ func TestAPanicInOneDeploymentFailsThatDeploymentAndThePassGoesOn(t *testing.T) 
 		}
 	}
 	ended := logged(lines, "deployment ended by an internal error")
-	if len(ended) != 1 || ended[0]["level"] != "error" || ended[0]["deploymentName"] != "ns-b---shop" ||
+	if len(ended) != 1 || ended[0]["level"] != "error" || ended[0]["deploymentName"] != "ns-b---shop" || ended[0]["namespace"] != "ns-b" ||
 		ended[0]["panic"] != boomMarker || !strings.Contains(ended[0]["stack"].(string), "goroutine") {
 		t.Fatalf("lines %v", ended)
 	}
