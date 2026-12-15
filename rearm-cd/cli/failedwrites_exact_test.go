@@ -237,7 +237,7 @@ func TestAMissingValuesFileOfThePassIsNoFailedRemoval(t *testing.T) {
 		return runResult{}, nil
 	})
 	logs := observeLog(t)
-	if err := installArgoApplication(dir, goldenDeployment(), "argocd"); err == nil {
+	if err := installArgoApplication(dir, goldenDeployment()); err == nil {
 		t.Fatal("no error")
 	}
 	if _, err := os.Stat(dir + ValuesDiff); !os.IsNotExist(err) {

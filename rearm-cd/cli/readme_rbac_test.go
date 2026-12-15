@@ -40,12 +40,12 @@ func TestTheReadmeNamesPatchAndNotUpdateForTheKindsApplyWrites(t *testing.T) {
 		"it is Argo CD's namespace, and the agent's own namespace is a second one",
 		"lives in the agent's own namespace, which is the same as the namespace above only in standalone mode",
 		"the Secret `rearm-watcher` (`get`, `create` and `patch`)",
-		"a missing `patch` on Applications fails every deployment, of any credential type, with `HELM_INSTALL` and `RBAC_FORBIDDEN`",
+		"a missing `patch` on Applications fails every deployment, of any credential type, whose Application is to be written again, with `HELM_INSTALL` and `RBAC_FORBIDDEN`",
 		"also sends `watch`",
 		"`pending-upgrade`",
-		// The mutant coder's round 5: the start lists pods first, then Secrets,
-		// and the watcher's Deployment is read on every pass.
-		"cluster-wide `list` on pods and on Secrets",
+		// TPF-372: without argoNamespace the start lists ConfigMaps in all
+		// namespaces; the watcher's Deployment is read on every pass.
+		"cluster-wide `list` on ConfigMaps",
 		"the Deployment `rearm-watcher-deployment` (`get` on Deployments in that namespace)",
 	} {
 		if !strings.Contains(bullet, want) {

@@ -354,6 +354,11 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 
 	doInstall := false
 	isError := false
+	// An install that became due in this pass and did not succeed stays due:
+	// on every way out of the function the values file of the pass is
+	// removed, so the next pass sees a change.
+	outcome := installNotDue
+	defer keepDueInstall(rd, &outcome)
 	// The type is the hub's answer, parsed once. An answer this agent does
 	// not know is a failure before anything is written.
 	credType, typeErr := cli.ParseCredentialType(compAuth.Type)
@@ -442,6 +447,7 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 		if err == nil {
 			cli.RecordHelmChartVersion(groupPath, rd)
 			doInstall = true
+			outcome = installNotReached
 		} else {
 			// Error already logged in DownloadHelmChart with full context
 			cli.RecordDeployFailure(name, namespace, cli.PhaseHelmInstall, err)
@@ -469,9 +475,22 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 
 	if !isError && !doInstall {
 		doInstall = cli.IsValuesDiff(groupPath)
+		if doInstall {
+			outcome = installNotReached
+		}
 	}
 	if !isError && !doInstall {
-		doInstall = !cli.IsFirstInstallDone(rd)
+		done, readErr := cli.IsFirstInstallDone(rd)
+		if readErr != nil {
+			// The agent could not ask: nothing is installed, the next pass asks
+			// again. Nothing was due, so nothing is removed.
+			err = readErr
+			cli.RecordDeployFailure(name, namespace, cli.PhaseHelmInstall, err)
+			isError = true
+		} else if !done {
+			doInstall = true
+			outcome = installNotReached
+		}
 	}
 
 	if !isError && doInstall {
@@ -490,6 +509,7 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 		err = cli.InstallApplication(groupPath, rd)
 		cli.RecordDeployFailure(name, namespace, cli.PhaseHelmInstall, err)
 		isError = (err != nil)
+		outcome = installOutcomeOf(err, cli.IsArgoEnabled())
 	}
 
 	if !isError && doInstall {
@@ -497,6 +517,67 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 	}
 
 	return !isError && doInstall, err
+}
+
+// installOutcome is what became of the install of a deployment in one pass.
+type installOutcome int
+
+const (
+	// installNotDue: no install was due in this pass.
+	installNotDue installOutcome = iota
+	// installNotReached: an install became due, and the pass left the
+	// deployment before the install step returned.
+	installNotReached
+	// installInstalled: the install step returned success.
+	installInstalled
+	// installApplicationNotWritten: an Argo mode, the Application's write
+	// failed or was refused.
+	installApplicationNotWritten
+	// installHelmFailed: standalone mode, the helm command of the install
+	// step failed.
+	installHelmFailed
+)
+
+func (o installOutcome) String() string {
+	switch o {
+	case installNotReached:
+		return "NOT_REACHED"
+	case installInstalled:
+		return "INSTALLED"
+	case installApplicationNotWritten:
+		return "APPLICATION_NOT_WRITTEN"
+	case installHelmFailed:
+		return "HELM_FAILED"
+	}
+	return "NOT_DUE"
+}
+
+// staysDue is true for the outcomes after which the install is due again on
+// the next pass. A failed helm upgrade in standalone mode is not repeated
+// until the version or the values change (it would need a back-off).
+func (o installOutcome) staysDue() bool {
+	return o == installNotReached || o == installApplicationNotWritten
+}
+
+// installOutcomeOf is the outcome of the install step from its own result.
+func installOutcomeOf(err error, argo bool) installOutcome {
+	switch {
+	case err == nil:
+		return installInstalled
+	case argo:
+		return installApplicationNotWritten
+	}
+	return installHelmFailed
+}
+
+// keepDueInstall runs deferred on every way out of processSingleDeployment:
+// when the outcome stays due it removes the values file of the pass and logs
+// one line.
+func keepDueInstall(rd *cli.RearmDeployment, outcome *installOutcome) {
+	if !outcome.staysDue() {
+		return
+	}
+	cli.KeepDeploymentInstallDue(rd, outcome.String())
 }
 
 // manifestFailed ends a deployment whose repository secret could not be

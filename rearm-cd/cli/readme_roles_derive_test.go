@@ -128,9 +128,13 @@ func factsOf(c cli.Rec, files map[string][]byte, into roleFacts) {
 			// The Application carries a finalizer, and kubectl waits for it.
 			into.add(optionOf(a, "--namespace="), kind, "watch")
 		}
-	case c.Program == cli.KubectlApp && len(a) > 2 && a[0] == "get" && a[2] == "-A":
-		// Every namespace at once: the start's search for Argo CD.
-		into.add("*", map[string]string{"pods": "Pod", "secrets": "Secret"}[a[1]], "list")
+	case c.Program == cli.KubectlApp && len(a) > 2 && a[0] == "get" && a[1] == "configmaps" && a[2] == "--all-namespaces":
+		// Every namespace at once: the start's search for Argo CD without a value.
+		into.add("*", "ConfigMap", "list")
+	case c.Program == cli.KubectlApp && len(a) > 1 && a[0] == "get" && (a[1] == "configmap" || a[1] == "applications.argoproj.io"):
+		// A read by name: Argo CD's settings at the start, an Application in a pass.
+		kind := map[string]string{"configmap": "ConfigMap", "applications.argoproj.io": "Application"}[a[1]]
+		into.add(optionOf(a, "--namespace="), kind, "get")
 	case c.Program == cli.KubectlApp && len(a) > 1 && a[0] == "get" && (a[1] == "ns" || a[1] == "namespaces"):
 		into.add("", "Namespace", "get", "list")
 	case c.Program == cli.KubectlApp && len(a) > 1 && a[0] == "create" && a[1] == "ns":
@@ -221,12 +225,9 @@ func (r *rolesRig) pass(deny func(program string, args []string) (string, bool))
 					r.t.Errorf("the values of the pass: %v", err)
 				}
 			}
-		case program == string(cli.KubectlApp) && joined == "kubectl get applications -A":
-			// kubectl has no command of that name: it fails and sends no request.
-			return "", "Error: unknown command \"kubectl\" for \"kubectl\"", true
-		case program == string(cli.KubectlApp) && joined == "get applications -A":
-			// What the cluster would answer to the question the agent means to ask.
-			return "NAMESPACE NAME SYNC\nargo-ns ns-a---app1 Synced\nargo-ns ns-a---app2 Synced\nargo-ns ns-a---app3 Synced\n", "", false
+		case program == string(cli.KubectlApp) && strings.HasPrefix(joined, "get applications.argoproj.io "):
+			// Every Application of the rig is in the cluster once written.
+			return "11111111-1111-4111-8111-111111111111", "", false
 		case program == string(cli.KubectlApp) && strings.HasPrefix(joined, "get deployment") && r.deployment != "":
 			return r.deployment, "", false
 		case program == string(cli.KubectlApp) && strings.HasPrefix(joined, "apply --filename=workspace/"):

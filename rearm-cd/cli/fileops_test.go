@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 
 	"go.uber.org/zap/zapcore"
@@ -215,14 +214,6 @@ func TestTextHelpersCountAndPickLines(t *testing.T) {
 		if got := countLines(in); got != want {
 			t.Fatalf("countLines(%q) = %d", in, got)
 		}
-	}
-	listing := "ns1 argocd-initial-admin-secret Opaque\nkube-system other Opaque\nns2 argocd-initial-admin-secret Opaque\n"
-	held := linesHolding(listing, "argocd-initial-admin-secret")
-	if len(held) != 2 || !strings.HasPrefix(held[0], "ns1") || !strings.HasPrefix(held[1], "ns2") {
-		t.Fatalf("lines %q", held)
-	}
-	if got := firstFieldsJoined(held); got != "ns1ns2" {
-		t.Fatalf("first fields %q", got)
 	}
 }
 

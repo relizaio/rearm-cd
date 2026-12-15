@@ -178,14 +178,20 @@ func TestTheBulletSaysWhichNamespaceIsWhichAndTheAgentUsesThemSo(t *testing.T) {
 	}
 }
 
-func TestInArgoModeEveryPassAppliesTheApplicationOfEveryDeploymentOfAnyType(t *testing.T) {
+// TPF-372: the first pass, whose values are new, applies the Application of
+// every deployment of any type; the second, with nothing due, applies none and
+// reads each by name.
+func TestInArgoModeAnApplicationIsAppliedOnlyWhenAnInstallIsDue(t *testing.T) {
 	argo := runRolesScenario(t, true, false)
 	for pass, cmds := range argo.cmds {
 		for _, group := range []string{"ns-a---app1", "ns-a---app2", "ns-a---app3"} {
-			if !applied(cmds, "workspace/"+group+"/argo-app.yaml") {
-				t.Errorf("pass %d: no apply of the Application of %s", pass+1, group)
+			if got := applied(cmds, "workspace/"+group+"/argo-app.yaml"); got != (pass == 0) {
+				t.Errorf("pass %d: an apply of the Application of %s is %v", pass+1, group, got)
 			}
 		}
+	}
+	if got := argo.facts.verbsOf(rolesArgoNs, "Application"); !strings.Contains(strings.Join(got, ","), "get") {
+		t.Errorf("the Application verbs %v", got)
 	}
 	for pass, cmds := range runRolesScenario(t, false, false).cmds {
 		for _, c := range cmds {
@@ -196,12 +202,18 @@ func TestInArgoModeEveryPassAppliesTheApplicationOfEveryDeploymentOfAnyType(t *t
 	}
 }
 
+// A dry pass sends reads only. In the secrets namespace it sends nothing but,
+// with Argo CD, the read of the Application by name (TPF-372: the read runs
+// under dry run).
 func TestADryPassSendsReadsOnlyAndNoneInTheSecretsNamespace(t *testing.T) {
 	for _, argo := range []bool{false, true} {
 		run := runRolesScenario(t, argo, true)
 		for k := range run.facts {
 			if k.verb != "get" && k.verb != "list" {
 				t.Errorf("argo %v: a dry pass sends %v", argo, k)
+			}
+			if argo && k.ns == rolesArgoNs && k.kind == "Application" && k.verb == "get" {
+				continue
 			}
 			if k.ns == rolesSecretsNs || k.ns == rolesArgoNs {
 				t.Errorf("argo %v: a dry pass sends %v in the secrets namespace", argo, k)
@@ -210,64 +222,63 @@ func TestADryPassSendsReadsOnlyAndNoneInTheSecretsNamespace(t *testing.T) {
 	}
 }
 
-// The start looks for Argo CD in every namespace: pods first, then Secrets.
-// A role that cannot list the pods does not find Argo CD (three tries, then
-// the start stops); one that cannot list the Secrets finds it but not its
-// namespace.
-func TestTheStartNeedsAClusterWideListOfPodsAndOfSecrets(t *testing.T) {
-	seen := roleFacts{}
+// TPF-372: the start finds Argo CD by its ConfigMap argocd-cm. With
+// argoNamespace set it reads that one object in that namespace; without it, in
+// EXISTING_ARGO, it lists the ConfigMaps of that name in every namespace. A
+// role that cannot list them stops the start (three tries); no pod and no
+// Secret is listed.
+func TestTheStartNeedsAClusterWideListOfConfigMapsWithoutAValue(t *testing.T) {
 	for _, row := range []struct {
-		name      string
-		podsFail  bool
-		secrFail  bool
-		detected  bool
-		namespace string
-		podCalls  int
+		name     string
+		value    string
+		refuse   bool
+		stop     string
+		wantNs   string
+		listings int
+		facts    []string
 	}{
-		{"both lists allowed", false, false, true, "argo-ns", 1},
-		{"no list of pods: Argo CD is not found, three tries", true, false, false, "argo-ns", 3},
-		{"no list of Secrets: Argo CD is found, its namespace is not", false, true, true, "", 1},
+		{"no value, the list allowed", "", false, "", "argo-ns", 1, []string{"list ConfigMap in *"}},
+		{"no value, no list: the start stops, three tries", "", true, "ARGO_NAMESPACE is not set and rearm-cd may not list ConfigMaps in all namespaces. Set the chart value argoNamespace.", "", 3, []string{"list ConfigMap in *"}},
+		{"a value: one read in that namespace", "argo-ns", true, "", "argo-ns", 0, []string{"get ConfigMap in argo-ns"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Setenv("ARGO_NAMESPACE", row.value)
 			p := cli.RecordPassErr(t, func(program string, args []string) (string, string, bool) {
-				joined := strings.Join(args, " ")
 				switch {
-				case joined == "get pods -A" && row.podsFail:
-					return "", "Error from server (Forbidden): pods is forbidden", true
-				case joined == "get pods -A":
-					return "NAMESPACE NAME READY\nargo-ns argocd-server-1 1/1\n", "", false
-				case joined == "get secrets -A" && row.secrFail:
-					return "", "Error from server (Forbidden): secrets is forbidden", true
-				case joined == "get secrets -A":
-					return "NAMESPACE NAME TYPE\nargo-ns argocd-initial-admin-secret Opaque\n", "", false
+				case len(args) > 1 && args[1] == "configmaps" && row.refuse:
+					return "", "Error from server (Forbidden): configmaps is forbidden", true
+				case len(args) > 1 && args[1] == "configmaps":
+					return "argo-ns", "", false
+				case len(args) > 1 && args[1] == "configmap":
+					return "11111111-1111-4111-8111-111111111111", "", false
 				}
 				return "", "", false
 			})
-			info := cli.DetectArgoAtStart(cli.ExistingArgoMode)
-			if info.IsArgoDetected != row.detected || info.ArgoNamespace != row.namespace {
-				t.Errorf("detected %v in %q, want %v in %q", info.IsArgoDetected, info.ArgoNamespace, row.detected, row.namespace)
+			info, stop := cli.StartArgoAtStart(t, string(cli.ExistingArgoMode))
+			if stop != row.stop || info.ArgoNamespace != row.wantNs {
+				t.Errorf("stop %q, namespace %q", stop, info.ArgoNamespace)
 			}
-			pods := 0
+			seen := roleFacts{}
+			listings := 0
 			for _, c := range p.Full() {
-				if strings.Join(c.Args, " ") == "get pods -A" {
-					pods++
+				if len(c.Args) > 1 && c.Args[1] == "configmaps" {
+					listings++
 				}
-				if row.name == "both lists allowed" {
-					factsOf(c, nil, seen)
-				}
+				factsOf(c, nil, seen)
 			}
-			if pods != row.podCalls {
-				t.Errorf("%d lists of pods, want %d", pods, row.podCalls)
+			if listings != row.listings {
+				t.Errorf("%d listings, want %d", listings, row.listings)
+			}
+			if got := seen.sorted(); !reflect.DeepEqual(got, row.facts) {
+				t.Errorf("the start's requests: %v", got)
 			}
 		})
-	}
-	if got := seen.sorted(); !reflect.DeepEqual(got, []string{"list Pod in *", "list Secret in *"}) {
-		t.Fatalf("the start's requests: %v", got)
 	}
 }
 
 // A role built from the bullet has to be able to start the agent: the
-// sentence that says what the start needs names both lists.
+// sentence that says what the start needs names the list of ConfigMaps, and
+// no list of pods or Secrets.
 func TestTheBulletNamesEveryClusterWideListOfTheStart(t *testing.T) {
 	bullet := rolesBullet(t)
 	var need string
@@ -279,9 +290,12 @@ func TestTheBulletNamesEveryClusterWideListOfTheStart(t *testing.T) {
 	if need == "" {
 		t.Fatal("the bullet does not say what the start needs across the cluster")
 	}
+	if !strings.Contains(need, "`list` on ConfigMaps") {
+		t.Errorf("the agent lists ConfigMaps in every namespace at a start without argoNamespace and the bullet's need is %q", need)
+	}
 	for _, kind := range []string{"pods", "Secrets"} {
-		if !strings.Contains(need, kind) {
-			t.Errorf("the agent lists %s in every namespace at its start and the bullet's need is %q", kind, need)
+		if strings.Contains(need, kind) {
+			t.Errorf("the start lists no %s and the bullet's need is %q", kind, need)
 		}
 	}
 }
@@ -299,15 +313,9 @@ func TestTheBulletNamesTheReadOfTheWatchersDeployment(t *testing.T) {
 // bullet names those modes by the words the agent reads from MODE.
 func TestTheBulletNamesTheModesInWhichTheSecretsNamespaceIsArgoCDs(t *testing.T) {
 	bullet := rolesBullet(t)
-	cli.RecordPassErr(t, func(program string, args []string) (string, string, bool) {
-		if strings.Join(args, " ") == "get pods -A" {
-			return "NAMESPACE NAME\nargo-ns argocd-server-1\n", "", false
-		}
-		return "NAMESPACE NAME TYPE\nargo-ns argocd-initial-admin-secret Opaque\n", "", false
-	})
-	for _, mode := range []string{cli.StandaloneMode, cli.ExistingArgoMode, cli.NewArgoMode} {
-		argo := cli.DetectArgoAtStart(mode).IsArgoEnabled
-		if argo != (mode != cli.StandaloneMode) {
+	for _, mode := range []string{string(cli.StandaloneMode), string(cli.ExistingArgoMode), string(cli.NewArgoMode)} {
+		argo := cli.IsArgoMode(mode)
+		if argo != (mode != string(cli.StandaloneMode)) {
 			t.Errorf("mode %s: Argo CD enabled is %v", mode, argo)
 		}
 		if named := strings.Contains(bullet, "`"+mode+"`"); named != argo {
@@ -342,9 +350,7 @@ func TestTheBulletDescribesTheKubectlCommandsThePassesStart(t *testing.T) {
 		}
 	}
 	for sub := range subs {
-		// "kubectl kubectl get applications -A" (the doubled word of the agent's
-		// question, kept as it is) is refused by kubectl and sends no request.
-		if sub != "apply" && sub != "get" && sub != "delete" && sub != "create" && sub != "kubectl" {
+		if sub != "apply" && sub != "get" && sub != "delete" && sub != "create" {
 			t.Errorf("the passes start `kubectl %s`", sub)
 		}
 	}
