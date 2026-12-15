@@ -487,6 +487,32 @@ func ResolvePreviousDiffFile(groupPath string) error {
 	return err
 }
 
+// KeepInstallDue removes <dir>values-diff.yaml and nothing else, through the
+// workspace helper: the next pass then has no earlier values to compare with,
+// which counts as a change, so an install that was due and did not succeed is
+// due again. A file that is not there is no error; a directory at that name is
+// not removed. It is the only statement of the agent that removes the file.
+func KeepInstallDue(groupPath string) error {
+	return removeInDeployment(groupPath, ValuesDiff)
+}
+
+// KeepDeploymentInstallDue logs one info line "install stays due" with the
+// deployment's name, its namespace and the outcome's word in the field after,
+// then removes the values file of the pass (KeepInstallDue). A removal that
+// fails is one error line; the deployment's failure is reported already.
+func KeepDeploymentInstallDue(rd *RearmDeployment, after string) {
+	sugar.Infow("install stays due",
+		"deploymentName", rd.Name.String(),
+		"namespace", rd.Namespace.String(),
+		"after", after)
+	if err := KeepInstallDue(rd.Name.Dir()); err != nil {
+		sugar.Errorw("Failed to remove the values diff file",
+			"deploymentName", rd.Name.String(),
+			"namespace", rd.Namespace.String(),
+			"error", err)
+	}
+}
+
 func ReplaceTagsForDiff(groupPath string, namespace string) error {
 	if err := clearOutputs(groupPath, ValuesDiff); err != nil {
 		return err

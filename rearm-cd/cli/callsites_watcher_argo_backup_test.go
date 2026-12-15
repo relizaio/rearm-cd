@@ -186,117 +186,57 @@ func TestWatcherUpgradeCarriesEachSettingInOneArgument(t *testing.T) {
 	})
 }
 
-func withArgoMode(t *testing.T) {
-	t.Helper()
-	orig := EnvMode
-	EnvMode = ExistingArgoMode
-	t.Cleanup(func() { EnvMode = orig })
-}
-
-func TestArgoIsDetectedFromTheListings(t *testing.T) {
-	withAgentState(t)
-	withArgoMode(t)
-	pods, secrets := "", ""
-	r := record(t, func(c command, _ int) (runResult, error) {
-		if c.args[1] == "pods" {
-			return runResult{Stdout: pods}, nil
-		}
-		return runResult{Stdout: secrets}, nil
-	})
-	getPods := cmdOf(KubectlApp, "get", "pods", "-A")
-	getSecrets := cmdOf(KubectlApp, "get", "secrets", "-A")
-
-	info := detectArgo()
-	if info.IsArgoDetected || info.ArgoNamespace != "" {
-		t.Fatalf("%+v", info)
-	}
-	assertCommands(t, r, getPods, getPods, getPods, getSecrets)
-
-	r.reset()
-	pods = "NAMESPACE NAME\nargocd argocd-server-1\n"
-	secrets = "NAMESPACE NAME\nargocd argocd-initial-admin-secret\n"
-	info = detectArgo()
-	if !info.IsArgoDetected || info.ArgoNamespace != "argocd" {
-		t.Fatalf("%+v", info)
-	}
-	assertCommands(t, r, getPods, getSecrets)
-
-	// Two matching lines: their first fields joined, kept as it is.
-	secrets = "NAMESPACE NAME\nargo1 argocd-initial-admin-secret\nargo2 argocd-initial-admin-secret\n"
-	if info = detectArgo(); info.ArgoNamespace != "argo1argo2" {
-		t.Fatalf("%+v", info)
-	}
-}
-
-func TestArgoApplicationListingKeepsItsDoubledWordAndMatchesPlainText(t *testing.T) {
-	withAgentState(t)
-	listing := ""
-	r := record(t, func(command, int) (runResult, error) { return runResult{Stdout: listing}, nil })
-	if IsFirstArgoInstallDone(goldenDeployment()) {
-		t.Fatal("an empty listing must not count")
-	}
-	assertCommands(t, r, cmdOf(KubectlApp, "kubectl", "get", "applications", "-A"))
-	listing = "NAMESPACE NAME\nargocd ns-a---shop\n"
-	if !IsFirstArgoInstallDone(goldenDeployment()) {
-		t.Fatal("a line holding the name must count")
-	}
-	listing = "NAMESPACE NAME\nargocd axb\n"
-	if IsFirstArgoInstallDone(&RearmDeployment{Name: uncheckedName("a.b")}) {
-		t.Fatal("a.b must not match axb")
-	}
-}
-
-func TestArgoInstallAddsUpgradesAndWaitsForItsSecret(t *testing.T) {
+// TPF-372 (TPF-345 S4): the install of Argo CD into the namespace it is
+// given, without the wait for a Secret line; the version stays one argument.
+func TestArgoInstallAddsAndUpgradesIntoItsNamespace(t *testing.T) {
 	withAgentState(t)
 	t.Setenv("ARGO_HELM_VERSION", "7.0.0")
-	upgradeFailures, listingTries := 1, 0
+	upgradeFailures := 1
 	r := record(t, func(c command, _ int) (runResult, error) {
-		switch {
-		case c.program == HelmApp && c.args[0] == "upgrade" && upgradeFailures > 0:
+		if c.program == HelmApp && c.args[0] == "upgrade" && upgradeFailures > 0 {
 			upgradeFailures--
 			return failWith("", "busy")
-		case c.program == KubectlApp && c.args[1] == "secrets":
-			listingTries++
-			if listingTries < 3 {
-				return runResult{Stdout: "NAMESPACE NAME\n"}, nil
-			}
-			return runResult{Stdout: "NAMESPACE NAME\nargocd argocd-initial-admin-secret\n"}, nil
 		}
 		return runResult{}, nil
 	})
-	nsCheck := []rec{cmdOf(KubectlApp, "get", "ns", "--", "argocd"), cmdOf(KubectlApp, "create", "ns", "argocd")}
-	upgrade := func(v string) rec {
+	upgrade := func(ns, v string) rec {
 		return cmdOf(HelmApp, "upgrade", "--install", "--set=dex.enabled=false", "--set=notifications.enabled=false",
 			"--set=applicationSet.enabled=false", "--set=configs.params.server.insecure=true",
-			"--namespace=argocd", "argocd", "argo/argo-cd", "--version="+v)
+			"--namespace="+ns, "argocd", "argo/argo-cd", "--version="+v)
 	}
-	listing := cmdOf(KubectlApp, "get", "secrets", "-A")
-	rest := func(v string, upgrades int, listings int) []rec {
-		out := append([]rec{}, nsCheck...)
-		out = append(out, cmdOf(HelmApp, "repo", "add", "argo", "https://argoproj.github.io/argo-helm"), cmdOf(HelmApp, "repo", "update"))
+	rest := func(ns, v string, upgrades int) []rec {
+		out := []rec{cmdOf(KubectlApp, "get", "ns", "--", ns), cmdOf(KubectlApp, "create", "ns", ns),
+			cmdOf(HelmApp, "repo", "add", "argo", "https://argoproj.github.io/argo-helm"), cmdOf(HelmApp, "repo", "update")}
 		for i := 0; i < upgrades; i++ {
-			out = append(out, upgrade(v))
-		}
-		for i := 0; i < listings; i++ {
-			out = append(out, listing)
+			out = append(out, upgrade(ns, v))
 		}
 		return out
 	}
-	installArgoCD()
-	assertCommands(t, r, rest("7.0.0", 2, 3)...)
+	if err := installArgoCD(uncheckedNamespace("gitops")); err != nil {
+		t.Fatal(err)
+	}
+	assertCommands(t, r, rest("gitops", "7.0.0", 2)...)
+
+	r.reset()
+	upgradeFailures = 3
+	if err := installArgoCD(uncheckedNamespace("argocd")); err == nil {
+		t.Error("three failed upgrades are no error")
+	}
+	assertCommands(t, r, rest("argocd", "7.0.0", 3)...)
 
 	r.reset()
 	DryRun = true
-	installArgoCD()
+	if err := installArgoCD(uncheckedNamespace("argocd")); err != nil {
+		t.Fatal(err)
+	}
 	assertCommands(t, r, cmdOf(KubectlApp, "get", "ns", "--", "argocd"))
 	DryRun = false
 
 	forShapes(t, func(t *testing.T, s string) {
 		r.reset()
-		listingTries = 3
 		t.Setenv("ARGO_HELM_VERSION", s)
-		installArgoCD()
-		assertCommands(t, r, rest(s, 1, 1)...)
+		installArgoCD(uncheckedNamespace("argocd"))
+		assertCommands(t, r, rest("argocd", s, 1)...)
 	})
 }
 

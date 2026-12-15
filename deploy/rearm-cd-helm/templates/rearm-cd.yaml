@@ -31,7 +31,9 @@ spec:
           - name: MODE
             value: {{ .Values.mode }}
           - name: ARGO_HELM_VERSION
-            value: {{ .Values.argoHelmVersion }}
+            value: {{ .Values.argoHelmVersion | quote }}
+          - name: ARGO_NAMESPACE
+            value: {{ .Values.argoNamespace | quote }}
           - name: ENABLE_WATCHER
             value: {{ .Values.enableWatcher | quote }}
           {{- if .Values.watcherImage }}

@@ -163,7 +163,7 @@ func ResetExportSummary() {
 // WithAgentState restores the mode after the test.
 func WithArgo(t *testing.T) {
 	t.Helper()
-	argoInfo = ArgoInfo{IsArgoDetected: true, IsArgoEnabled: true, ArgoNamespace: "argocd"}
+	argoInfo = ArgoInfo{IsArgoEnabled: true, ArgoNamespace: "argocd"}
 }
 
 // GoodShopSha256 is the SHA-256 of GoodChartArchive(t, "shop"), written out.

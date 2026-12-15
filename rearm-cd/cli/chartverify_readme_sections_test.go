@@ -69,7 +69,7 @@ func TestTheReadmeSectionOnHowTheAgentVerifiesAChartSaysOnlyThis(t *testing.T) {
 			"When the pull fails in one form the agent tries the other, and so can you. " +
 			"Then run `sha256sum`, `sha384sum` or `sha512sum` on the `.tgz`, the one of an algorithm the release is registered with on ReARM, and compare the output with that digest without regard to letter case. " +
 			"One usable digest that is equal is enough: the agent accepts the chart, and it refuses the chart only when none of them is equal.",
-		"- **With Argo CD** (the modes `" + ExistingArgoMode + "` and `" + NewArgoMode + "`) the agent applies these rules to its own copy of the chart, which it pulls for the values, and it does not create or change the Application of a refused chart. " +
+		"- **With Argo CD** (the modes `" + string(ExistingArgoMode) + "` and `" + string(NewArgoMode) + "`) the agent applies these rules to its own copy of the chart, which it pulls for the values, and it does not create or change the Application of a refused chart. " +
 			"Argo CD then pulls the chart itself, by version; the agent does not compare that pull with the digest.",
 	})
 }

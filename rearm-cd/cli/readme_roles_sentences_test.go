@@ -63,21 +63,31 @@ func TestTheBulletSaysTheRoleOfTheSecretsNamespaceNeedsMoreThanTheWrites(t *test
 	mustHold(t, sentenceOf(t, bullet, "roles of your own"), "the role in the namespace where it keeps its secrets needs more than the writes")
 }
 
-// Argo CD modes: the Application of every deployment is applied on every
-// pass, of any type (the second pass included), and the sentence says what
+// Argo CD modes (TPF-372): the Application is applied when an install is due
+// (the first pass of the rig, whose values are new), of any type, and read by
+// name on a pass with nothing due (the second); the sentence says so and what
 // the missing patch does with the phase and the class of the event.
-func TestTheBulletSaysTheApplicationOfEveryDeploymentIsAppliedOnEveryPass(t *testing.T) {
+func TestTheBulletSaysTheApplicationIsAppliedWhenAnInstallIsDueAndReadOtherwise(t *testing.T) {
 	bullet := rolesBullet(t)
 	argo := runRolesScenario(t, true, false)
 	for pass, cmds := range argo.cmds {
-		for _, group := range []string{"ns-a---app1", "ns-a---app2", "ns-a---app3"} {
-			if !applied(cmds, "workspace/"+group+"/argo-app.yaml") {
-				t.Errorf("pass %d: no apply of the Application of %s", pass+1, group)
+		reads := 0
+		for _, c := range cmds {
+			if c.Program == cli.KubectlApp && len(c.Args) > 1 && c.Args[0] == "get" && c.Args[1] == "applications.argoproj.io" {
+				reads++
 			}
+		}
+		for _, group := range []string{"ns-a---app1", "ns-a---app2", "ns-a---app3"} {
+			if got := applied(cmds, "workspace/"+group+"/argo-app.yaml"); got != (pass == 0) {
+				t.Errorf("pass %d: an apply of the Application of %s is %v", pass+1, group, got)
+			}
+		}
+		if want := map[int]int{0: 0, 1: 3}[pass]; reads != want {
+			t.Errorf("pass %d: %d reads of an Application, want %d", pass+1, reads, want)
 		}
 	}
 	s := sentenceOf(t, bullet, "applies the Application")
-	mustHold(t, s, "With Argo CD the agent applies the "+strings.Join(kindWords["Application"], "")+" of every deployment on every pass, so there a missing `patch` on Applications fails every deployment, of any credential type, with `HELM_INSTALL` and `RBAC_FORBIDDEN`")
+	mustHold(t, s, "With Argo CD the agent applies the "+strings.Join(kindWords["Application"], "")+" of a deployment only when an install is due (a new chart version or new values, a missing Application, or an install that did not succeed, which stays due on every pass until it succeeds), and on the other passes reads it by name (`get` on Applications); so there a missing `patch` on Applications fails every deployment, of any credential type, whose Application is to be written again, with `HELM_INSTALL` and `RBAC_FORBIDDEN`, on every pass until the role has it")
 }
 
 // The cleanup deletes with a selector, in the namespace of the registry
@@ -208,35 +218,56 @@ func TestTheBulletSaysTheReleaseOfTheWatcherIsRepairedByHandAndTheAgentNeverRepa
 	mustHold(t, s, "A watcher upgrade that was cut short by a missing `update` leaves its release in `pending-upgrade`, and later upgrades fail with \"another operation is in progress\" until it is repaired by hand (`helm rollback`)")
 }
 
-// The start: the lists of pods and Secrets in all namespaces are sent once
-// at the start (never in a pass) and are what finds Argo CD.
-func TestTheBulletSaysTheStartListsPodsAndSecretsInAllNamespacesOnceToFindArgoCD(t *testing.T) {
+// The start (TPF-372): Argo CD is looked for only at the start (never in a
+// pass): by the read of its ConfigMap by name with argoNamespace set or in
+// NEW_ARGO, by the listing in all namespaces alone in EXISTING_ARGO without
+// argoNamespace; no pass lists anything in all namespaces.
+func TestTheBulletSaysTheStartReadsTheConfigMapOnceAndListsOnlyWithoutAValue(t *testing.T) {
 	bullet := rolesBullet(t)
 	for _, argo := range []bool{false, true} {
 		for pass, cmds := range runRolesScenario(t, argo, false).cmds {
 			for _, c := range cmds {
-				if c.Program == cli.KubectlApp && len(c.Args) > 2 && c.Args[0] == "get" && c.Args[2] == "-A" && (c.Args[1] == "pods" || c.Args[1] == "secrets") {
-					t.Errorf("argo %v, pass %d: a pass lists %s in all namespaces", argo, pass+1, c.Args[1])
+				joined := strings.Join(c.Args, " ")
+				if c.Program == cli.KubectlApp && (strings.Contains(joined, "--all-namespaces") || strings.Contains(joined, "-A") || strings.Contains(joined, "configmap")) {
+					t.Errorf("argo %v, pass %d: a pass sends %v", argo, pass+1, c.Args)
 				}
 			}
 		}
 	}
-	seen := roleFacts{}
-	p := cli.RecordPassErr(t, func(program string, args []string) (string, string, bool) {
-		if strings.Join(args, " ") == "get pods -A" {
-			return "NAMESPACE NAME\nargo-ns argocd-server-1\n", "", false
+	// Each way of starting, the requests it sends and the words of the
+	// sentence that say so (TPF-372 F-1: in EXISTING_ARGO without a value
+	// nothing is read by name, the listing is the whole start).
+	s := sentenceOf(t, bullet, "`argocd-cm`")
+	for _, c := range []struct{ mode, value, want, says string }{
+		{"NEW_ARGO", "", "get ConfigMap in argocd", "in `NEW_ARGO` it reads `argocd-cm` by name in the namespace `argocd` (`get` on ConfigMaps there) and lists ConfigMaps in all namespaces only when `argocd` holds no `argocd-cm`"},
+		{"NEW_ARGO", "argo-ns", "get ConfigMap in argo-ns", "when `argoNamespace` is set it reads the ConfigMap `argocd-cm` there by name (`get` on ConfigMaps there)"},
+		{"EXISTING_ARGO", "argo-ns", "get ConfigMap in argo-ns", "when `argoNamespace` is set it reads the ConfigMap `argocd-cm` there by name (`get` on ConfigMaps there)"},
+		{"EXISTING_ARGO", "", "list ConfigMap in *", "when `argoNamespace` is empty, in `EXISTING_ARGO` it reads nothing by name and only lists ConfigMaps in all namespaces"},
+	} {
+		t.Setenv("ARGO_NAMESPACE", c.value)
+		seen := roleFacts{}
+		p := cli.RecordPassErr(t, func(program string, args []string) (string, string, bool) {
+			if len(args) > 1 && args[1] == "configmaps" {
+				return "argo-ns", "", false
+			}
+			return "11111111-1111-4111-8111-111111111111", "", false
+		})
+		if _, stop := cli.StartArgoAtStart(t, c.mode); stop != "" {
+			t.Fatalf("%s %q: the start stops: %s", c.mode, c.value, stop)
 		}
-		return "NAMESPACE NAME TYPE\nargo-ns argocd-initial-admin-secret Opaque\n", "", false
-	})
-	if !cli.DetectArgoAtStart(cli.NewArgoMode).IsArgoDetected {
-		t.Fatal("Argo CD is not found")
+		for _, cmd := range p.Full() {
+			factsOf(cmd, nil, seen)
+		}
+		if got := strings.Join(seen.sorted(), ","); got != c.want {
+			t.Errorf("%s %q: the start's requests: %v", c.mode, c.value, got)
+		}
+		mustHold(t, s, c.says)
 	}
-	for _, c := range p.Full() {
-		factsOf(c, nil, seen)
+	mustHold(t, s, "With Argo CD the agent looks for Argo CD only at start")
+	// The two ways of an empty value are one list of two: EXISTING_ARGO
+	// first, then NEW_ARGO, joined by "and in".
+	mustHold(t, s, "lists ConfigMaps in all namespaces, and in `NEW_ARGO` it reads")
+	if strings.Contains(s, "also lists") {
+		t.Errorf("in EXISTING_ARGO without argoNamespace the listing is the whole start and the sentence is %q", s)
 	}
-	if got := strings.Join(seen.sorted(), ","); got != "list Pod in *,list Secret in *" {
-		t.Fatalf("the start's requests: %v", got)
-	}
-	s := sentenceOf(t, bullet, "lists pods")
-	mustHold(t, s, "With Argo CD the agent also lists pods and Secrets in all namespaces once at start to find Argo CD")
 }
