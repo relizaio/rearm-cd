@@ -154,6 +154,10 @@ func (fc *fakeCluster) SetUnsealedFor(name string, data map[string]string) {
 // SetControllerOff makes the controller make no Secret and write no status.
 func (fc *fakeCluster) SetControllerOff(off bool) { fc.controllerOff = off }
 
+// SetSpecRule makes the cluster keep the generation of a replace with an
+// equal spec, and its controller act only on a create or a change of spec.
+func (fc *fakeCluster) SetSpecRule(on bool) { fc.specRule = on }
+
 // ResetObjectState forgets the counts of the objects, as after a start, and
 // sets the adoption setting for one test.
 func ResetObjectState(t *testing.T, mode AdoptionMode) {

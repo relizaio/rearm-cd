@@ -67,9 +67,9 @@ func TestEveryFieldStaysInTheManifestWhenItsTextIsEmpty(t *testing.T) {
 	sealed := [][]string{{"apiVersion"}, {"kind"}, {"metadata", "name"}, {"metadata", "namespace"}, {"metadata", "annotations"}, {"metadata", "labels"},
 		{"metadata", "labels", "reliza.io/name"}, {"spec", "encryptedData"},
 		{"spec", "template", "data"}, {"spec", "template", "data", "url"}, {"spec", "template", "metadata", "labels", "reliza.io/name"}}
-	check("the repository secret", repositorySecretOf(empty, ComponentAuth{}, "", none, ""), append(sealed, []string{"spec", "template", "data", "name"},
+	check("the repository secret", repositorySecretOf(empty, ComponentAuth{}, "", none, "", ""), append(sealed, []string{"spec", "template", "data", "name"},
 		[]string{"spec", "template", "data", "type"}, []string{"spec", "template", "data", "enableOCI"})...)
-	doc, err := ecrSecretOf(uncheckedDeployment("x", "", "", "", "", "", ""), ComponentAuth{}, "", "")
+	doc, err := ecrSecretOf(uncheckedDeployment("x", "", "", "", "", "", ""), ComponentAuth{}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,9 +98,9 @@ func TestEachSealedTextIsLeftOutOrTheTextOnItsOwn(t *testing.T) {
 		{ComponentAuth{Login: "x", Password: "y"}, map[string]any{"username": "x", "password": "y"}},
 	} {
 		for what, doc := range map[string]sealedSecretManifest{
-			"the repository secret": repositorySecretOf(rd, c.auth, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd), ""),
+			"the repository secret": repositorySecretOf(rd, c.auth, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd), "", ""),
 			"the ECR key pair": func() sealedSecretManifest {
-				d, err := ecrSecretOf(rd, c.auth, goldenAgentNs, "")
+				d, err := ecrSecretOf(rd, c.auth, goldenAgentNs, "", "")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -247,8 +247,8 @@ func TestAWriterThatFailsNamesTheFileAndKeepsTheCause(t *testing.T) {
 	dir := t.TempDir() + "/"
 	writeValues(t, dir, "a: 1\n")
 	for what, write := range map[string]func(path string) error{
-		"the repository secret": func(p string) error { return WriteRepositorySecret(p, rd, sealedAuth, goldenAgentNs, helmInfo, "") },
-		"the ECR key pair":      func(p string) error { return WriteEcrSecret(p, rd, sealedAuth, goldenAgentNs, "") },
+		"the repository secret": func(p string) error { return WriteRepositorySecret(p, rd, sealedAuth, goldenAgentNs, helmInfo, "", "") },
+		"the ECR key pair":      func(p string) error { return WriteEcrSecret(p, rd, sealedAuth, goldenAgentNs, "", "") },
 		"the Application":       func(p string) error { return writeArgoApplication(p, rd, "argocd", dir, "") },
 	} {
 		blocked := dir + "blocked"
@@ -350,7 +350,7 @@ func TestTheEcrKeyPairIsWrittenForAName59LongAndRefusedFor60(t *testing.T) {
 		rd := uncheckedDeployment(name, goldenNs, goldenProduct, goldenChartUri, goldenVersion, goldenValues, goldenAppVer)
 		path := t.TempDir() + "/" + EcrSecretManifest
 		writeFile(t, path, "OLD")
-		err := WriteEcrSecret(path, rd, sealedAuth, goldenAgentNs, "")
+		err := WriteEcrSecret(path, rd, sealedAuth, goldenAgentNs, "", "")
 		var ruleErr *RuleError
 		if c.refused {
 			if !errors.As(err, &ruleErr) || ruleErr.Rule != RuleName || readFile(t, path) != "OLD" {
@@ -384,7 +384,7 @@ func TestTheApplicationNamesTheRepositoryAsItsKindOfAddressSays(t *testing.T) {
 		if doc.Spec.Source.RepoURL != want || doc.Spec.Source.Chart != "shop" {
 			t.Errorf("%s: repoURL %q and chart %q, want %q and shop", address, doc.Spec.Source.RepoURL, doc.Spec.Source.Chart, want)
 		}
-		secret := repositorySecretOf(rd, ComponentAuth{}, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd), "")
+		secret := repositorySecretOf(rd, ComponentAuth{}, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd), "", "")
 		if secret.Spec.Template.Data["url"] != want {
 			t.Errorf("%s: the url of the repository secret is %q, want %q", address, secret.Spec.Template.Data["url"], want)
 		}

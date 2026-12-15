@@ -315,7 +315,7 @@ func TestTheEcrSecretIsNotMadeForAnameOver63(t *testing.T) {
 			t.Fatalf("%d: %+v %v", c.n, d, err)
 		}
 		path := t.TempDir() + "/" + EcrSecretManifest
-		err = WriteEcrSecret(path, &d.Deployments[0], auth, "rearm-cd", "")
+		err = WriteEcrSecret(path, &d.Deployments[0], auth, "rearm-cd", "", "")
 		ecr := "ecr-ns-a---" + strings.Repeat("p", c.n)
 		if c.want {
 			if err != nil {

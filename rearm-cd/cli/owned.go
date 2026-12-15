@@ -281,6 +281,9 @@ func writeRecordEntry(dir string, entry objectEntry) error {
 // part of the rule, and the manifest. manifest writes the manifest with the
 // given uid (none for a create): to file, or, when file is empty, as the
 // returned Secret that kubectl reads from its standard input, shown by label.
+// requested, set for a SealedSecret only, writes the manifest of the write
+// that asks the controller again: the normal one plus the annotation of the
+// ask with the given instant.
 type objectSpec struct {
 	kind      objectKind
 	namespace string
@@ -291,11 +294,13 @@ type objectSpec struct {
 	file      string
 	label     word
 	manifest  func(uid string) (Secret, error)
+	requested func(uid, requestedAt string) (Secret, error)
 }
 
 // ownedObject is an object of the agent after its write: the uid, and the
-// generation of a SealedSecret. An empty uid is an object that a dry run did
-// not create.
+// generation of a SealedSecret, and the spec it was written by, which the
+// wait for the controller writes again when it asks. An empty uid is an
+// object that a dry run did not create.
 type ownedObject struct {
 	kind       objectKind
 	namespace  string
@@ -303,6 +308,7 @@ type ownedObject struct {
 	uid        string
 	generation int64
 	dir        string
+	spec       *objectSpec
 }
 
 // clusterObject is what decodeClusterObject reads of an object.
@@ -479,7 +485,7 @@ func createObject(spec objectSpec) (ownedObject, error) {
 	}
 	if DryRun {
 		countObject(func(c *objectCounts) { c.Created++ })
-		return ownedObject{kind: spec.kind, namespace: spec.namespace, name: spec.name, dir: spec.dir}, nil
+		return ownedObject{kind: spec.kind, namespace: spec.namespace, name: spec.name, dir: spec.dir, spec: &spec}, nil
 	}
 	uid, generation, err := writeAnswer(spec.kind, res.Stdout)
 	if err != nil {
@@ -489,7 +495,7 @@ func createObject(spec objectSpec) (ownedObject, error) {
 		return ownedObject{}, err
 	}
 	countObject(func(c *objectCounts) { c.Created++ })
-	return ownedObject{kind: spec.kind, namespace: spec.namespace, name: spec.name, uid: uid, generation: generation, dir: spec.dir}, nil
+	return ownedObject{kind: spec.kind, namespace: spec.namespace, name: spec.name, uid: uid, generation: generation, dir: spec.dir, spec: &spec}, nil
 }
 
 // writeOwnObject writes an own object with its uid in the manifest: a
@@ -511,7 +517,7 @@ func writeOwnObject(spec objectSpec, live clusterObject) (ownedObject, error) {
 	if err != nil {
 		return ownedObject{}, NewPhaseError("", fmt.Errorf("the %s could not be written: %w", spec.kind.display(), err), res.Stdout, res.Stderr)
 	}
-	owned := ownedObject{kind: spec.kind, namespace: spec.namespace, name: spec.name, uid: live.UID, generation: live.Generation, dir: spec.dir}
+	owned := ownedObject{kind: spec.kind, namespace: spec.namespace, name: spec.name, uid: live.UID, generation: live.Generation, dir: spec.dir, spec: &spec}
 	if DryRun {
 		return owned, nil
 	}
@@ -558,9 +564,47 @@ var (
 	errNoLoginOrPassword    = errors.New("the Secret holds no login or no password")
 )
 
+// The fixed texts of the wait's log lines: a controller that writes no
+// status, the write that asks the controller again, and a wait that ran out
+// while the status stayed behind, with the README passage it points to.
+const (
+	noStatusMessage     = "sealed-secrets controller writes no status"
+	askedAgainMessage   = "sealed secret written again for the controller"
+	statusBehindMessage = "sealed-secrets controller status stayed behind"
+	statusBehindSee     = "README, Objects ReARM CD owns, When the status stays behind"
+)
+
 // noStatusLogged keeps the line of a controller that writes no status to
 // once per process.
 var noStatusLogged = new(sync.Once)
+
+// pollState is what one poll of the wait saw when it did not end the wait.
+type pollState int
+
+const (
+	// pollAccepted: the Secret was accepted.
+	pollAccepted pollState = iota
+	// pollWaiting: wait, for a reason that asks for nothing.
+	pollWaiting
+	// pollStatusBehind: the status is behind the generation the agent wrote.
+	pollStatusBehind
+	// pollSecretMissing: the status confirms the generation as synced, or
+	// there is none, and no Secret of the name is there.
+	pollSecretMissing
+	// pollFailedWithoutSecret: the status reports a failure for the
+	// generation and no Secret of the name is there; the poll's error is the
+	// failure, which an ask may still answer.
+	pollFailedWithoutSecret
+)
+
+// pollResult is one poll of the wait: what it saw, the SealedSecret it read,
+// and with pollAccepted the login and the password.
+type pollResult struct {
+	state    pollState
+	sealed   clusterObject
+	login    string
+	password Secret
+}
 
 // awaitUnsealed waits, one second between polls and for at most
 // unsealWaitLimit, until the sealed-secrets controller has made the Secret of
@@ -570,6 +614,13 @@ var noStatusLogged = new(sync.Once)
 // reference names the agent's SealedSecret by its uid. No message of the
 // controller decides anything: refused or failed is decided on the Secret's
 // owner reference.
+//
+// Once per wait the agent asks the controller again, by writing its own
+// SealedSecret once more with the annotation of the ask, when no Secret of
+// the name is there and either the status confirms the generation as synced
+// (or there is none) unsealAskAgainAfter into the wait, or the status reports
+// a failure for the generation, at once. A wait that ends at the limit while
+// its last poll saw the status behind logs one warning that names the state.
 func awaitUnsealed(owned ownedObject, read bool) (string, Secret, error) {
 	if owned.uid == "" && DryRun {
 		sugar.Info(errNoSealedSecretInDryRun.Error())
@@ -581,71 +632,116 @@ func awaitUnsealed(owned ownedObject, read bool) (string, Secret, error) {
 		limit = ceiling
 	}
 	start := clockNow()
+	asked := false
+	var last pollResult
 	for {
 		remaining := limit - clockNow().Sub(start)
 		if remaining <= 0 {
+			if last.state == pollStatusBehind {
+				sugar.Warnw(statusBehindMessage,
+					"namespace", escapeText(owned.namespace),
+					"name", escapeText(owned.name),
+					"generation", last.sealed.Generation,
+					"observedGeneration", last.sealed.ObservedGeneration,
+					"see", statusBehindSee)
+			}
 			return "", noSecret, NewPhaseError(PhaseSecrets, fmt.Errorf("timed out after %s waiting for the sealed-secrets controller", limitText(limit)), "", "")
 		}
-		login, password, done, err := pollUnsealed(owned, read, remaining)
-		if err != nil {
+		result, err := pollUnsealed(owned, read, remaining)
+		last = result
+		ask := !asked && owned.spec != nil && owned.spec.requested != nil && remaining > time.Second &&
+			(result.state == pollFailedWithoutSecret ||
+				result.state == pollSecretMissing && clockNow().Sub(start) >= unsealAskAgainAfter)
+		switch {
+		case ask:
+			asked = true
+			generation, err := askAgain(owned, result.sealed)
+			if err != nil {
+				return "", noSecret, err
+			}
+			owned.generation = generation
+		case err != nil:
 			return "", noSecret, err
-		}
-		if done {
-			return login, password, nil
+		case result.state == pollAccepted:
+			return result.login, result.password, nil
 		}
 		waitBeforeRetry(time.Second)
 	}
 }
 
-// pollUnsealed is one poll of awaitUnsealed; done says that the Secret was
-// accepted.
-func pollUnsealed(owned ownedObject, read bool, remaining time.Duration) (string, Secret, bool, error) {
+// askAgain writes the agent's own SealedSecret once more, by the spec it was
+// written by, with the annotation of the ask under spec.template.metadata and
+// the recorded uid, so that the controller acts on it; it returns the
+// generation of the write. Nothing is deleted and the record is unchanged.
+func askAgain(owned ownedObject, sealed clusterObject) (int64, error) {
+	requestedAt := clockNow().UTC().Format(time.RFC3339)
+	spec := *owned.spec
+	spec.manifest = func(uid string) (Secret, error) { return owned.spec.requested(uid, requestedAt) }
+	written, err := writeOwnObject(spec, clusterObject{UID: owned.uid, Generation: sealed.Generation})
+	if err != nil {
+		return 0, withPhase(err, PhaseSecrets)
+	}
+	sugar.Infow(askedAgainMessage, "namespace", escapeText(owned.namespace), "name", escapeText(owned.name))
+	return written.generation, nil
+}
+
+// pollUnsealed is one poll of awaitUnsealed.
+func pollUnsealed(owned ownedObject, read bool, remaining time.Duration) (pollResult, error) {
 	sealed, there, err := readObject(kindSealedSecret, owned.namespace, owned.name, remaining)
 	if err != nil {
-		return "", noSecret, false, withPhase(err, PhaseSecrets)
+		return pollResult{}, withPhase(err, PhaseSecrets)
 	}
 	if !there || sealed.UID != owned.uid {
-		return "", noSecret, false, &ObjectRefusal{Rule: RuleObjectNotOwn, Kind: kindSealedSecret, Record: recordDiffers}
+		return pollResult{}, &ObjectRefusal{Rule: RuleObjectNotOwn, Kind: kindSealedSecret, Record: recordDiffers}
 	}
 	if sealed.Generation != owned.generation {
-		return "", noSecret, false, NewPhaseError(PhaseSecrets, errChangedByAnother, "", "")
+		return pollResult{}, NewPhaseError(PhaseSecrets, errChangedByAnother, "", "")
 	}
+	result := pollResult{state: pollWaiting, sealed: sealed}
 	noStatus := !sealed.HasStatus
 	if noStatus {
-		noStatusLogged.Do(func() { sugar.Warn("sealed-secrets controller writes no status") })
+		noStatusLogged.Do(func() { sugar.Warn(noStatusMessage) })
 	} else {
 		if sealed.ObservedGeneration != sealed.Generation {
-			return "", noSecret, false, nil
+			result.state = pollStatusBehind
+			return result, nil
 		}
 		switch sealed.Synced {
 		case conditionTrue:
 		case conditionFalse:
-			return "", noSecret, false, controllerFailed(owned, sealed, remaining)
+			missing, err := controllerFailed(owned, sealed, remaining)
+			if missing {
+				result.state = pollFailedWithoutSecret
+			}
+			return result, err
 		default:
-			return "", noSecret, false, nil
+			return result, nil
 		}
 	}
 	secret, there, err := readObject(kindSecret, owned.namespace, owned.name, remaining)
 	if err != nil {
-		return "", noSecret, false, withPhase(err, PhaseSecrets)
+		return pollResult{}, withPhase(err, PhaseSecrets)
 	}
 	if !there {
-		return "", noSecret, false, nil
+		result.state = pollSecretMissing
+		return result, nil
 	}
 	if !controlledBy(secret, owned) {
 		if noStatus {
-			return "", noSecret, false, nil
+			return result, nil
 		}
-		return "", noSecret, false, &ObjectRefusal{Rule: RuleSecretNotOwn, Kind: kindSecret}
+		return pollResult{}, &ObjectRefusal{Rule: RuleSecretNotOwn, Kind: kindSecret}
 	}
+	result.state = pollAccepted
 	if !read {
-		return "", noSecret, true, nil
+		return result, nil
 	}
 	login, password, err := credentialsOf(secret)
 	if err != nil {
-		return "", noSecret, false, err
+		return pollResult{}, err
 	}
-	return login, password, true, nil
+	result.login, result.password = login, password
+	return result, nil
 }
 
 // controllerFailed is the answer to a controller that reports a failure for
@@ -653,18 +749,20 @@ func pollUnsealed(owned ownedObject, read bool, remaining time.Duration) (string
 // does not control is refused (one the agent recorded as its own plain Secret
 // of the ECR path is a failure that names the hand step); otherwise the
 // controller could not open it, with the condition's message as the detail.
-func controllerFailed(owned ownedObject, sealed clusterObject, remaining time.Duration) error {
+// missing says that no Secret of the name is there, so that the wait may ask
+// the controller again before it takes the failure.
+func controllerFailed(owned ownedObject, sealed clusterObject, remaining time.Duration) (bool, error) {
 	secret, there, err := readObject(kindSecret, owned.namespace, owned.name, remaining)
 	if err != nil {
-		return withPhase(err, PhaseSecrets)
+		return false, withPhase(err, PhaseSecrets)
 	}
 	if there && !controlledBy(secret, owned) {
 		if entry, ok := findEntry(readRecord(owned.dir), kindSecret, owned.namespace, owned.name); ok && entry.UID == secret.UID {
-			return NewPhaseError(PhaseSecrets, errEcrSecretInTheWay, "", "")
+			return false, NewPhaseError(PhaseSecrets, errEcrSecretInTheWay, "", "")
 		}
-		return &ObjectRefusal{Rule: RuleSecretNotOwn, Kind: kindSecret}
+		return false, &ObjectRefusal{Rule: RuleSecretNotOwn, Kind: kindSecret}
 	}
-	return NewPhaseError(PhaseSecrets, errControllerCannotOpen, "", sealed.SyncedMessage)
+	return !there, NewPhaseError(PhaseSecrets, errControllerCannotOpen, "", sealed.SyncedMessage)
 }
 
 // controlledBy says whether the first owner reference of the Secret with

@@ -514,6 +514,11 @@ func GetComponentAuthByDeliverableDigest(delDigest, releaseNamespace string) (Co
 // answers within a second, and the loop of the agent is single-threaded.
 const unsealWaitLimit = 60 * time.Second
 
+// unsealAskAgainAfter is how long into a wait the Secret of an own
+// SealedSecret that the controller reports synced, or that has no status, may
+// be missing before the agent asks the controller once more.
+const unsealAskAgainAfter = 5 * time.Second
+
 func IsFirstInstallDone(rd *RearmDeployment) bool {
 	isFirstInstallDone := false
 
@@ -643,8 +648,10 @@ func ecrTokenFailed(err error) error {
 
 // sealedSecretObject is the SealedSecret of a deployment, named name, as an
 // object of the agent: its record and its evidence are in the deployment's
-// directory, whatever its name. write writes its manifest with the given uid.
-func sealedSecretObject(rd *RearmDeployment, name string, path string, write func(uid string) error) objectSpec {
+// directory, whatever its name. write writes its manifest with the given uid
+// and request text: empty for the normal manifest, the instant of the ask for
+// the write that asks the controller again.
+func sealedSecretObject(rd *RearmDeployment, name string, path string, write func(uid, requestedAt string) error) objectSpec {
 	return objectSpec{
 		kind:      kindSealedSecret,
 		namespace: SecretsNamespace,
@@ -654,7 +661,10 @@ func sealedSecretObject(rd *RearmDeployment, name string, path string, write fun
 		labelled:  true,
 		file:      path,
 		manifest: func(uid string) (Secret, error) {
-			return noSecret, write(uid)
+			return noSecret, write(uid, "")
+		},
+		requested: func(uid, requestedAt string) (Secret, error) {
+			return noSecret, write(uid, requestedAt)
 		},
 	}
 }
@@ -667,8 +677,8 @@ func sealedSecretObject(rd *RearmDeployment, name string, path string, write fun
 // with errNoSealedSecretInDryRun.
 func ResolveSealedCredentials(rd *RearmDeployment, sealed ComponentAuth, helmInfo HelmRepoInfo, credType CredentialType) (RegistryCredentials, error) {
 	path := rd.Name.Dir() + RepositorySecretManifest
-	owned, err := ensureObject(sealedSecretObject(rd, rd.Name.String(), path, func(uid string) error {
-		return WriteRepositorySecret(path, rd, sealed, SecretsNamespace, helmInfo, uid)
+	owned, err := ensureObject(sealedSecretObject(rd, rd.Name.String(), path, func(uid, requestedAt string) error {
+		return WriteRepositorySecret(path, rd, sealed, SecretsNamespace, helmInfo, uid, requestedAt)
 	}))
 	if err != nil {
 		return RegistryCredentials{}, err
@@ -705,8 +715,8 @@ func ResolveEcrCredentials(rd *RearmDeployment, sealed ComponentAuth, helmInfo H
 	}
 	groupPath := rd.Name.Dir()
 	ecrSecretPath := groupPath + EcrSecretManifest
-	owned, err := ensureObject(sealedSecretObject(rd, ecrName, ecrSecretPath, func(uid string) error {
-		return WriteEcrSecret(ecrSecretPath, rd, sealed, SecretsNamespace, uid)
+	owned, err := ensureObject(sealedSecretObject(rd, ecrName, ecrSecretPath, func(uid, requestedAt string) error {
+		return WriteEcrSecret(ecrSecretPath, rd, sealed, SecretsNamespace, uid, requestedAt)
 	}))
 	if err != nil {
 		return RegistryCredentials{}, err

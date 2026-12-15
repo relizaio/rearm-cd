@@ -55,8 +55,8 @@ func withUID(text, uid string) string {
 func repositorySpec() objectSpec {
 	rd := goldenDeployment()
 	path := goldenDir + RepositorySecretManifest
-	return sealedSecretObject(rd, goldenName, path, func(uid string) error {
-		return WriteRepositorySecret(path, rd, sealedAuth, SecretsNamespace, GetHelmRepoInfoFromDeployment(rd), uid)
+	return sealedSecretObject(rd, goldenName, path, func(uid, requestedAt string) error {
+		return WriteRepositorySecret(path, rd, sealedAuth, SecretsNamespace, GetHelmRepoInfoFromDeployment(rd), uid, requestedAt)
 	})
 }
 

@@ -124,7 +124,7 @@ func TestTheRepositorySealedSecretHoldsEveryFieldAsAJsonText(t *testing.T) {
 	dir := t.TempDir() + "/"
 	path := dir + RepositorySecretManifest
 	rd := goldenDeployment()
-	if err := WriteRepositorySecret(path, rd, sealedAuth, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd), ""); err != nil {
+	if err := WriteRepositorySecret(path, rd, sealedAuth, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd), "", ""); err != nil {
 		t.Fatal(err)
 	}
 	assertManifest(t, path, `{
@@ -146,7 +146,7 @@ func TestTheRepositorySealedSecretHoldsEveryFieldAsAJsonText(t *testing.T) {
 }`)
 
 	classic := uncheckedDeployment(goldenName, goldenNs, goldenProduct, "https://charts.example.com/stable/shop", goldenVersion, goldenValues, goldenAppVer)
-	if err := WriteRepositorySecret(path, classic, sealedAuth, goldenAgentNs, GetHelmRepoInfoFromDeployment(classic), ""); err != nil {
+	if err := WriteRepositorySecret(path, classic, sealedAuth, goldenAgentNs, GetHelmRepoInfoFromDeployment(classic), "", ""); err != nil {
 		t.Fatal(err)
 	}
 	assertManifest(t, path, `{
@@ -171,7 +171,7 @@ func TestTheRepositorySealedSecretHoldsEveryFieldAsAJsonText(t *testing.T) {
 		e := goldenEntry()
 		e.Group = row.group
 		rd := decodedDeployment(t, e)
-		if err := WriteRepositorySecret(path, rd, sealedAuth, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd), ""); err != nil {
+		if err := WriteRepositorySecret(path, rd, sealedAuth, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd), "", ""); err != nil {
 			t.Fatalf("%q: %v", row.group, err)
 		}
 		m := manifestFile(t, path)
@@ -195,7 +195,7 @@ func TestWithoutCredentialsTheSealedDataIsAnEmptyObject(t *testing.T) {
 	withAgentState(t)
 	path := t.TempDir() + "/" + RepositorySecretManifest
 	rd := goldenDeployment()
-	if err := WriteRepositorySecret(path, rd, ComponentAuth{Type: "NOCREDS"}, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd), ""); err != nil {
+	if err := WriteRepositorySecret(path, rd, ComponentAuth{Type: "NOCREDS"}, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd), "", ""); err != nil {
 		t.Fatal(err)
 	}
 	m := manifestFile(t, path)
@@ -213,7 +213,7 @@ func TestWithoutCredentialsTheSealedDataIsAnEmptyObject(t *testing.T) {
 func TestTheEcrSealedSecretIsNamedEcrAndHoldsTheWholeAddress(t *testing.T) {
 	withAgentState(t)
 	path := t.TempDir() + "/" + EcrSecretManifest
-	if err := WriteEcrSecret(path, goldenDeployment(), sealedAuth, goldenAgentNs, ""); err != nil {
+	if err := WriteEcrSecret(path, goldenDeployment(), sealedAuth, goldenAgentNs, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	assertManifest(t, path, `{
@@ -341,7 +341,7 @@ func TestEveryShapeStaysOneStringInItsField(t *testing.T) {
 			}
 		}
 
-		if err := WriteRepositorySecret(path, rd, auth, s, oci, ""); err != nil {
+		if err := WriteRepositorySecret(path, rd, auth, s, oci, "", ""); err != nil {
 			t.Fatal(err)
 		}
 		m := manifestFile(t, path)
@@ -350,13 +350,13 @@ func TestEveryShapeStaysOneStringInItsField(t *testing.T) {
 			{"spec", "template", "data", "name"}, {"spec", "template", "metadata", "labels", "reliza.io/name"}} {
 			check("the repository secret", m, s, keys...)
 		}
-		if err := WriteRepositorySecret(path, rd, auth, s, classic, ""); err != nil {
+		if err := WriteRepositorySecret(path, rd, auth, s, classic, "", ""); err != nil {
 			t.Fatal(err)
 		}
 		check("the repository secret of a classic repository", manifestFile(t, path), s, "spec", "template", "data", "url")
 
 		ecr := uncheckedDeployment(goldenName, goldenNs, goldenProduct, s, goldenVersion, goldenValues, goldenAppVer)
-		if err := WriteEcrSecret(path, ecr, auth, s, ""); err != nil {
+		if err := WriteEcrSecret(path, ecr, auth, s, "", ""); err != nil {
 			t.Fatal(err)
 		}
 		m = manifestFile(t, path)
@@ -438,10 +438,10 @@ func TestAManifestThatCannotBeWrittenIsAnErrorAndNoPanic(t *testing.T) {
 	helmInfo := GetHelmRepoInfoFromDeployment(rd)
 	writers := map[string]func(dir string) error{
 		RepositorySecretManifest: func(dir string) error {
-			return WriteRepositorySecret(dir+RepositorySecretManifest, rd, sealedAuth, goldenAgentNs, helmInfo, "")
+			return WriteRepositorySecret(dir+RepositorySecretManifest, rd, sealedAuth, goldenAgentNs, helmInfo, "", "")
 		},
 		EcrSecretManifest: func(dir string) error {
-			return WriteEcrSecret(dir+EcrSecretManifest, rd, sealedAuth, goldenAgentNs, "")
+			return WriteEcrSecret(dir+EcrSecretManifest, rd, sealedAuth, goldenAgentNs, "", "")
 		},
 		ArgoApplicationManifest: func(dir string) error {
 			writeValues(t, dir, "a: 1\n")

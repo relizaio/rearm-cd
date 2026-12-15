@@ -116,13 +116,29 @@ func TestTheSecretIsReadOnceWhenTheControllerConfirmedTheGeneration(t *testing.T
 	}
 }
 
-// T-4153: Synced False and no Secret: a failure with the controller's
-// message as the detail, not a refusal.
+// T-4153: Synced False and no Secret: the controller is asked once, at the
+// first poll (architecture round 2, D23); it answers the new generation 2
+// with Synced False and the same message, and that is a failure with the
+// controller's message as the detail, not a refusal; no second replace.
 func TestAControllerThatCannotOpenTheSealedSecretIsAFailure(t *testing.T) {
 	withObjectState(t)
-	unsealCluster(t, "", sealedAt("1", "1", "False"))
-	_, _, err := awaitUnsealed(ownedSealed, true)
+	r := unsealCluster(t, "", sealedAt("1", "1", "False"), sealedAt("2", "2", "False"))
+	r.cluster.put(sealedRes, "rearm-cd", "ns-a---shop", sealedAt("1", "1", "False"))
+	r.cluster.controllerOff = true
+	logs := observeLog(t)
+	_, _, err := awaitUnsealed(askOwned(t, 1), true)
 	wantPhaseError(t, err, PhaseSecrets, "the sealed-secrets controller could not open the sealed secret", "no key could decrypt secret (password, username)")
+	assertCommands(t, r,
+		readOf(sealedRes, "rearm-cd", "ns-a---shop"), readOf(secretRes, "rearm-cd", "ns-a---shop"),
+		cmdOf(KubectlApp, "replace", "--filename=workspace/ns-a---shop/reposecret.yaml", "--output=jsonpath={.metadata.uid}/{.metadata.generation}"),
+		readOf(sealedRes, "rearm-cd", "ns-a---shop"), readOf(secretRes, "rearm-cd", "ns-a---shop"))
+	writes := r.cluster.writesOf("replace")
+	if len(writes) != 1 || !strings.Contains(writes[0].Text, `"reliza.io/unseal-requested-at"`) {
+		t.Fatalf("the replaces %+v", writes)
+	}
+	if logs.FilterMessage("sealed secret written again for the controller").Len() != 1 {
+		t.Fatalf("the lines %v", logs.All())
+	}
 }
 
 // T-4154: a controller that writes no status: the Secret is accepted by its

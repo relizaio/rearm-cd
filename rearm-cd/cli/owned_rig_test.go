@@ -30,6 +30,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -67,6 +68,13 @@ type fakeCluster struct {
 	controllerOff bool
 	// noStatus: the controller makes the Secret and writes no status.
 	noStatus bool
+	// specRule: the API server and the controller as fact 8 of the design
+	// reads them (TPF-366 architecture round 1): a replace whose spec is
+	// equal to the live one keeps the generation, and the controller acts on
+	// a SealedSecret only when it is created or its spec changes.
+	specRule bool
+	// secretOff: the controller writes the status and makes no Secret.
+	secretOff bool
 	// unsealed is the data the controller puts into the Secret it makes, as
 	// plain texts; nil is a username and a password of the tests.
 	unsealed map[string]string
@@ -226,18 +234,23 @@ func (fc *fakeCluster) write(verb string, manifest map[string]any, text string) 
 	}
 	obj := cloneMap(manifest)
 	m := metaOf(obj)
+	specChanged := true
 	if live == nil {
 		m["uid"] = fc.newUID()
 		m["generation"] = float64(1)
 	} else {
 		m["uid"] = metaOf(live)["uid"]
-		m["generation"] = float64(generationOf(live) + 1)
+		specChanged = !fc.specRule || !reflect.DeepEqual(live["spec"], obj["spec"])
+		m["generation"] = float64(generationOf(live))
+		if specChanged {
+			m["generation"] = float64(generationOf(live) + 1)
+		}
 		if st, ok := live["status"]; ok && kind == sealedKind {
 			obj["status"] = st
 		}
 	}
 	fc.objects[objectKey(resource, ns, name)] = obj
-	if kind == sealedKind {
+	if kind == sealedKind && specChanged {
 		fc.unseal(obj)
 	}
 	uid := m["uid"].(string)
@@ -263,7 +276,7 @@ func (fc *fakeCluster) unseal(sealed map[string]any) {
 	synced, message := "True", ""
 	if existing != nil && !ownedByForTest(existing, uid) {
 		synced, message = "False", fmt.Sprintf("Resource %q already exists and is not managed by SealedSecret", name)
-	} else if existing == nil {
+	} else if existing == nil && !fc.secretOff {
 		data := map[string]any{}
 		unsealed := fc.unsealed
 		if byName, ok := fc.unsealedByName[name]; ok {

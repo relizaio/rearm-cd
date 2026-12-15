@@ -144,7 +144,22 @@ func agentAnnotation() map[string]string {
 	return map[string]string{agentNamespaceAnnotation: RearmCdNamespace}
 }
 
-func repositorySecretOf(rd *RearmDeployment, compAuth ComponentAuth, namespace string, helmInfo HelmRepoInfo, uid string) sealedSecretManifest {
+// unsealRequestAnnotation is the annotation under spec.template.metadata of
+// the one write of a wait that asks the sealed-secrets controller to act on
+// an own SealedSecret again; its value is the agent's clock in UTC.
+const unsealRequestAnnotation = "reliza.io/unseal-requested-at"
+
+// templateAnnotations are the annotations of a SealedSecret's template: the
+// agent's own, and with a request text the annotation of the ask.
+func templateAnnotations(requestedAt string) map[string]string {
+	annotations := agentAnnotation()
+	if requestedAt != "" {
+		annotations[unsealRequestAnnotation] = requestedAt
+	}
+	return annotations
+}
+
+func repositorySecretOf(rd *RearmDeployment, compAuth ComponentAuth, namespace string, helmInfo HelmRepoInfo, uid string, requestedAt string) sealedSecretManifest {
 	name := rd.Name.String()
 	return sealedSecretManifest{
 		APIVersion: "bitnami.com/v1alpha1",
@@ -169,7 +184,7 @@ func repositorySecretOf(rd *RearmDeployment, compAuth ComponentAuth, namespace s
 					"enableOCI": strconv.FormatBool(helmInfo.UseOci),
 				},
 				Metadata: templateMeta{
-					Annotations: agentAnnotation(),
+					Annotations: templateAnnotations(requestedAt),
 					Labels: map[string]string{
 						"reliza.io/type":                 "cdresource",
 						"reliza.io/name":                 name,
@@ -181,7 +196,7 @@ func repositorySecretOf(rd *RearmDeployment, compAuth ComponentAuth, namespace s
 	}
 }
 
-func ecrSecretOf(rd *RearmDeployment, compAuth ComponentAuth, namespace string, uid string) (sealedSecretManifest, error) {
+func ecrSecretOf(rd *RearmDeployment, compAuth ComponentAuth, namespace string, uid string, requestedAt string) (sealedSecretManifest, error) {
 	name, err := rd.Name.EcrSecretName()
 	if err != nil {
 		return sealedSecretManifest{}, err
@@ -203,7 +218,7 @@ func ecrSecretOf(rd *RearmDeployment, compAuth ComponentAuth, namespace string, 
 			EncryptedData: sealedCredentials{Username: sealedText(compAuth.Login), Password: sealedText(compAuth.Password)},
 			Template: sealedSecretTemplate{
 				Data:     map[string]string{"url": rd.ArtUri.String()},
-				Metadata: templateMeta{Annotations: agentAnnotation(), Labels: map[string]string{"reliza.io/name": name, "reliza.io/type": "cdresource"}},
+				Metadata: templateMeta{Annotations: templateAnnotations(requestedAt), Labels: map[string]string{"reliza.io/name": name, "reliza.io/type": "cdresource"}},
 			},
 		},
 	}, nil
@@ -296,16 +311,19 @@ func writeManifest(path string, doc any) error {
 
 // WriteRepositorySecret writes the repository SealedSecret of a deployment
 // (with credentials, and with empty ones without) to path, with the uid the
-// agent recorded for it, or none for a create.
-func WriteRepositorySecret(path string, rd *RearmDeployment, compAuth ComponentAuth, namespace string, helmInfo HelmRepoInfo, uid string) error {
-	return writeManifest(path, repositorySecretOf(rd, compAuth, namespace, helmInfo, uid))
+// agent recorded for it, or none for a create. A request text adds the
+// annotation of the ask to the template; an empty one writes the normal
+// manifest.
+func WriteRepositorySecret(path string, rd *RearmDeployment, compAuth ComponentAuth, namespace string, helmInfo HelmRepoInfo, uid string, requestedAt string) error {
+	return writeManifest(path, repositorySecretOf(rd, compAuth, namespace, helmInfo, uid, requestedAt))
 }
 
 // WriteEcrSecret writes the SealedSecret of the ECR key pair, named
 // ecr-<name>, to path, with the recorded uid or none. A name that makes
-// ecr-<name> too long is refused and nothing is written.
-func WriteEcrSecret(path string, rd *RearmDeployment, compAuth ComponentAuth, namespace string, uid string) error {
-	doc, err := ecrSecretOf(rd, compAuth, namespace, uid)
+// ecr-<name> too long is refused and nothing is written. A request text adds
+// the annotation of the ask to the template.
+func WriteEcrSecret(path string, rd *RearmDeployment, compAuth ComponentAuth, namespace string, uid string, requestedAt string) error {
+	doc, err := ecrSecretOf(rd, compAuth, namespace, uid, requestedAt)
 	if err != nil {
 		return err
 	}

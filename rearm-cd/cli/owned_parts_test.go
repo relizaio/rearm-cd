@@ -109,10 +109,10 @@ func TestEveryManifestCarriesTheAgentsAnnotationAndAUidOnlyWhenGiven(t *testing.
 	for _, uid := range []string{"", uidAgent} {
 		files := map[string]func(p string) error{
 			"NOCREDS": func(p string) error {
-				return WriteRepositorySecret(p, rd, ComponentAuth{Type: "NOCREDS"}, "rearm-cd", hri, uid)
+				return WriteRepositorySecret(p, rd, ComponentAuth{Type: "NOCREDS"}, "rearm-cd", hri, uid, "")
 			},
-			"CREDS": func(p string) error { return WriteRepositorySecret(p, rd, sealedAuth, "rearm-cd", hri, uid) },
-			"ECR":   func(p string) error { return WriteEcrSecret(p, rd, sealedAuth, "rearm-cd", uid) },
+			"CREDS": func(p string) error { return WriteRepositorySecret(p, rd, sealedAuth, "rearm-cd", hri, uid, "") },
+			"ECR":   func(p string) error { return WriteEcrSecret(p, rd, sealedAuth, "rearm-cd", uid, "") },
 			"Application": func(p string) error {
 				return writeArgoApplication(p, rd, "argocd", goldenDir, uid)
 			},

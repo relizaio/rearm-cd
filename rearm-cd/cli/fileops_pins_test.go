@@ -297,7 +297,7 @@ func TestAManifestIsWrittenByRenameAsAFileOf0600InAnOpenDirectoryOnly(t *testing
 		os.WriteFile(outside+"/keep", []byte("k"), 0600)
 		os.Symlink(outside+"/keep", dir+RepositorySecretManifest)
 		rd := downloadRd("registry.example.com/charts/" + dlChart)
-		if err := WriteRepositorySecret(dir+RepositorySecretManifest, rd, ComponentAuth{}, "rearm-cd", GetHelmRepoInfoFromDeployment(rd), ""); err != nil {
+		if err := WriteRepositorySecret(dir+RepositorySecretManifest, rd, ComponentAuth{}, "rearm-cd", GetHelmRepoInfoFromDeployment(rd), "", ""); err != nil {
 			t.Fatal(err)
 		}
 		if info, err := os.Lstat(dir + RepositorySecretManifest); err != nil || info.Mode() != 0600 {
@@ -311,11 +311,11 @@ func TestAManifestIsWrittenByRenameAsAFileOf0600InAnOpenDirectoryOnly(t *testing
 	base := t.TempDir()
 	os.Symlink(t.TempDir(), base+"/ns-a---web-shop")
 	path := base + "/ns-a---web-shop/" + RepositorySecretManifest
-	err := WriteRepositorySecret(path, rd, ComponentAuth{}, "rearm-cd", GetHelmRepoInfoFromDeployment(rd), "")
+	err := WriteRepositorySecret(path, rd, ComponentAuth{}, "rearm-cd", GetHelmRepoInfoFromDeployment(rd), "", "")
 	if err == nil || !strings.HasPrefix(err.Error(), "write the manifest "+path+": ") || !strings.Contains(err.Error(), "is not a real directory") {
 		t.Errorf("the error is %v", err)
 	}
-	err = WriteRepositorySecret(base+"/missing/"+RepositorySecretManifest, rd, ComponentAuth{}, "rearm-cd", GetHelmRepoInfoFromDeployment(rd), "")
+	err = WriteRepositorySecret(base+"/missing/"+RepositorySecretManifest, rd, ComponentAuth{}, "rearm-cd", GetHelmRepoInfoFromDeployment(rd), "", "")
 	if err == nil || !strings.HasPrefix(err.Error(), "write the manifest "+base+"/missing/"+RepositorySecretManifest+": ") {
 		t.Errorf("the error is %v", err)
 	}
