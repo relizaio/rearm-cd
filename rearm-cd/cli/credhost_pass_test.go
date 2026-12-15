@@ -82,6 +82,8 @@ func credentialsUsed(cmds []cli.Rec) []cli.Rec {
 		switch {
 		case c.Program == cli.KubectlApp && strings.HasPrefix(joined, "apply") && c.InputLabel != "Secret rearm-watcher":
 			used = append(used, c)
+		case cli.IsWatcherPull(c):
+			// The watcher's chart is pulled without credentials.
 		case c.Program == cli.HelmApp && (strings.HasPrefix(joined, "registry") || strings.HasPrefix(joined, "repo") || strings.HasPrefix(joined, "pull")):
 			used = append(used, c)
 		}

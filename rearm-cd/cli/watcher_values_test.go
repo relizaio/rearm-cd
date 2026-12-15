@@ -187,7 +187,7 @@ func TestTheWatcherValuesFileIsWrittenByTheEncoder(t *testing.T) {
 	}
 	assertMode(t, "workspace/watcher/values.json", 0o600)
 	assertMode(t, "workspace/watcher", 0o700)
-	if got := dirNames(t, "workspace/watcher"); !reflect.DeepEqual(got, []string{"lastKnownWatcherHelmVersion", "values.json"}) {
+	if got := dirNames(t, "workspace/watcher"); !reflect.DeepEqual(got, []string{"lastKnownWatcherHelmVersion", "rearm-watcher.tgz", "values.json"}) {
 		t.Fatalf("files %q", got)
 	}
 
@@ -198,7 +198,7 @@ func TestTheWatcherValuesFileIsWrittenByTheEncoder(t *testing.T) {
 		t.Fatalf("values file %q %v, want %q", data, err, goldenWatcherValuesFileWithImage)
 	}
 	assertMode(t, "workspace/watcher/values.json", 0o600)
-	if got := dirNames(t, "workspace/watcher"); !reflect.DeepEqual(got, []string{"lastKnownWatcherHelmVersion", "values.json"}) {
+	if got := dirNames(t, "workspace/watcher"); !reflect.DeepEqual(got, []string{"lastKnownWatcherHelmVersion", "rearm-watcher.tgz", "values.json"}) {
 		t.Fatalf("files %q", got)
 	}
 }
@@ -221,8 +221,8 @@ func TestTheWatcherInstallHandsHelmTheValuesFile(t *testing.T) {
 		if force {
 			args = append(args, "--server-side=true", "--force-conflicts")
 		}
-		args = append(args, "--namespace=rearm-cd", "--values=workspace/watcher/values.json", "--version=0.1.25",
-			"--", "rearm-watcher", goldenWatcherChart)
+		args = append(args, "--namespace=rearm-cd", "--values=workspace/watcher/values.json",
+			"--", "rearm-watcher", "workspace/watcher/rearm-watcher.tgz")
 		return cmdOf(HelmApp, args...)
 	}
 	for _, force := range []bool{false, true} {
@@ -354,7 +354,8 @@ func TestThePinnedWatcherChartVersionKeepsTheWorkflowsAnchor(t *testing.T) {
 }
 
 // T-3965: a values file that cannot be written starts no install, and no
-// record is written, so the next pass tries again.
+// record is written, so the next pass tries again. Since TPF-371 the chart
+// step comes first and meets the file in the way: its line, no Helm at all.
 func TestAValuesFileThatCannotBeWrittenStartsNoInstall(t *testing.T) {
 	inWatcherWorkspace(t)
 	withClusterNamespaces(t, []string{"ns-a"}, nil)
@@ -371,7 +372,7 @@ func TestAValuesFileThatCannotBeWrittenStartsNoInstall(t *testing.T) {
 		t.Fatalf("helm was started: %v", got)
 	}
 	errorsLogged := logs.FilterLevelExact(zapcore.ErrorLevel).All()
-	if len(errorsLogged) != 1 || !strings.HasPrefix(errorsLogged[0].Message, "could not write the watcher's values file") {
+	if len(errorsLogged) != 1 || errorsLogged[0].Message != "the watcher's chart could not be pulled; the watcher is not installed in this pass" {
 		t.Fatalf("error lines %v", errorsLogged)
 	}
 	if data, err := os.ReadFile("workspace/watcher"); err != nil || string(data) != "not a directory" {

@@ -39,11 +39,14 @@ var (
 	RearmCdNamespace   string
 	watcherImage       string
 	watcherHelmVersion string
-	watcherHelmChart   string
-	enableWatcher      bool
-	argoInfo           ArgoInfo
-	EnvMode            agentMode
-	DryRun             bool
+	// watcherHelmDigest is the digest the watcher's chart archive is compared
+	// with before it is installed: <algorithm>:<hexadecimal value>.
+	watcherHelmDigest string
+	watcherHelmChart  string
+	enableWatcher     bool
+	argoInfo          ArgoInfo
+	EnvMode           agentMode
+	DryRun            bool
 	// ForceConflicts adds --force-conflicts to helm upgrades. Off by default:
 	// it makes helm's field manager seize ownership of fields another manager
 	// owns, which is the right call for recovering a deployment wedged by a
@@ -57,6 +60,29 @@ var (
 // included, leaves it on.
 func parseEnableWatcher(text string) bool {
 	return strings.ToLower(text) != "false"
+}
+
+// readWatcherSettings reads the image, the chart's version, digest and address
+// of the watcher from the environment. A variable that is absent or empty
+// gives the default; the default digest moves with the default version: it is
+// what sha256sum prints for that version's chart archive.
+func readWatcherSettings() {
+	watcherImage = os.Getenv("WATCHER_IMAGE")
+	if len(os.Getenv("WATCHER_HELM_VERSION")) > 0 {
+		watcherHelmVersion = os.Getenv("WATCHER_HELM_VERSION")
+	} else {
+		watcherHelmVersion = "0.1.25"
+	}
+	if len(os.Getenv("WATCHER_HELM_DIGEST")) > 0 {
+		watcherHelmDigest = os.Getenv("WATCHER_HELM_DIGEST")
+	} else {
+		watcherHelmDigest = "sha256:b456b2fd236cdf0aa0be592922cbf9daee2752f91b2d9a220c9dbc6e92521c8f"
+	}
+	if len(os.Getenv("WATCHER_HELM_CHART")) > 0 {
+		watcherHelmChart = os.Getenv("WATCHER_HELM_CHART")
+	} else {
+		watcherHelmChart = "oci://registry.relizahub.com/library/rearm-watcher"
+	}
 }
 
 func init() {
@@ -75,17 +101,7 @@ func init() {
 	}
 	SecretsNamespace = RearmCdNamespace
 
-	watcherImage = os.Getenv("WATCHER_IMAGE")
-	if len(os.Getenv("WATCHER_HELM_VERSION")) > 0 {
-		watcherHelmVersion = os.Getenv("WATCHER_HELM_VERSION")
-	} else {
-		watcherHelmVersion = "0.1.25"
-	}
-	if len(os.Getenv("WATCHER_HELM_CHART")) > 0 {
-		watcherHelmChart = os.Getenv("WATCHER_HELM_CHART")
-	} else {
-		watcherHelmChart = "oci://registry.relizahub.com/library/rearm-watcher"
-	}
+	readWatcherSettings()
 	enableWatcher = parseEnableWatcher(os.Getenv("ENABLE_WATCHER"))
 	var knownMode bool
 	EnvMode, knownMode = parseMode(os.Getenv("MODE"))

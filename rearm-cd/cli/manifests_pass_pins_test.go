@@ -67,13 +67,17 @@ var failedWriteRows = []struct {
 }
 
 // The commands every pass ends with: the watcher of the namespace and the
-// events of the pass.
-var watcherCommands = []string{
-	"kubectl get namespaces --output=jsonpath={.items[*].metadata.name}",
-	"kubectl get deployment rearm-watcher-deployment --namespace=rearm-cd --output=json",
-	"kubectl apply --filename=-",
-	"helm upgrade --install --namespace=rearm-cd --values=workspace/watcher/values.json --version=0.1.25 -- rearm-watcher oci://registry.relizahub.com/library/rearm-watcher",
-	"rearm devops instevent --eventsfile=EVENTS",
+// events of the pass. The watcher's chart is pulled at the default version of
+// cli.go, which the workflow moves (TPF-371 F-1).
+func watcherCommands(t *testing.T) []string {
+	return []string{
+		"kubectl get namespaces --output=jsonpath={.items[*].metadata.name}",
+		"kubectl get deployment rearm-watcher-deployment --namespace=rearm-cd --output=json",
+		"kubectl apply --filename=-",
+		"helm pull --version=" + cli.DefaultOfCliGo(t, "watcherHelmVersion") + " --destination=workspace/watcher/.pull/pad/out -- oci://registry.relizahub.com/library/rearm-watcher",
+		"helm upgrade --install --namespace=rearm-cd --values=workspace/watcher/values.json -- rearm-watcher workspace/watcher/rearm-watcher.tgz",
+		"rearm devops instevent --eventsfile=EVENTS",
+	}
 }
 
 func commandTexts(cmds []cli.Rec) []string {
@@ -141,7 +145,7 @@ func TestAFailedManifestEndsTheDeploymentWithOneWholeEventAndNothingAppliedAfter
 			if got := p.Events(); !reflect.DeepEqual(got, want) {
 				t.Errorf("events\n got %+v\nwant %+v", got, want)
 			}
-			wantCmds := append(append([]string(nil), row.commands...), watcherCommands...)
+			wantCmds := append(append([]string(nil), row.commands...), watcherCommands(t)...)
 			var got []string
 			for _, c := range commandTexts(p.Commands()) {
 				got = append(got, c)
