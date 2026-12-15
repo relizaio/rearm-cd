@@ -24,6 +24,10 @@ import (
 // the agent wrote it.
 const goldenRecord = `{"Name":"ns-a---shop","Namespace":"ns-a","Product":"shop","ArtUri":"registry.example.com/charts/shop","ArtVersion":"1.2.3","ArtHash":{"alg":"SHA-256","content":"abc123"},"ConfigFile":"values-prod.yaml","AppVersion":"2.0.1","IntegrationType":""}`
 
+// writtenRecord is the record the agent writes for the golden entry: the shape
+// of goldenRecord with the digest the golden entry names.
+const writtenRecord = `{"Name":"ns-a---shop","Namespace":"ns-a","Product":"shop","ArtUri":"registry.example.com/charts/shop","ArtVersion":"1.2.3","ArtHash":{"alg":"SHA-256","content":"93fe2885bcdc703ec8f350225d9589f236595b833a06e32b81d42f6a390e45c9"},"ConfigFile":"values-prod.yaml","AppVersion":"2.0.1","IntegrationType":""}`
+
 func obsoleteName(t *testing.T) DeploymentName {
 	t.Helper()
 	name, err := ParseDirectoryName("ns-a---shop")
@@ -125,7 +129,7 @@ func TestTheRecordKeepsItsShape(t *testing.T) {
 	}
 	dir := t.TempDir() + "/"
 	RecordDeployedData(dir, &d.Deployments[0])
-	if got := readFile(t, dir+RecordedDeloyedData); got != goldenRecord {
+	if got := readFile(t, dir+RecordedDeloyedData); got != writtenRecord {
 		t.Fatalf("written %s", got)
 	}
 }

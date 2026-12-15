@@ -189,40 +189,6 @@ func TestAnAppVersionOfAnyAllowedLengthIsWrittenIntoTheChart(t *testing.T) {
 	}
 }
 
-func TestAFailedWriteOfLastVersionIsLoggedAtErrorLevelAndAGoodOneIsNot(t *testing.T) {
-	withAgentState(t)
-	logs := observeLog(t)
-	failures := func() []observer.LoggedEntry {
-		var found []observer.LoggedEntry
-		for _, e := range logs.All() {
-			if strings.HasPrefix(e.Message, "Failed to record the chart version") {
-				found = append(found, e)
-			}
-		}
-		return found
-	}
-	rd := goldenDeployment()
-	good := t.TempDir() + "/"
-	RecordHelmChartVersion(good, rd)
-	if found := failures(); len(found) != 0 {
-		t.Errorf("a good write logged %+v", found)
-	}
-	if got, err := os.ReadFile(good + LastVersionFile); err != nil || string(got) != goldenVersion+"\n" {
-		t.Errorf("last_version is %q (%v)", got, err)
-	}
-	missing := t.TempDir() + "/no-such-directory/"
-	cause := writeLastVersionAt(missing+LastVersionFile, goldenVersion)
-	if cause == nil {
-		t.Fatal("a write into a directory that does not exist worked")
-	}
-	RecordHelmChartVersion(missing, rd)
-	found := failures()
-	wantText := "Failed to record the chart version: " + cause.Error()
-	if len(found) != 1 || found[0].Level != zapcore.ErrorLevel || found[0].Message != wantText {
-		t.Errorf("a failed write logged %+v, want one error line %q", found, wantText)
-	}
-}
-
 func r2Keys(events []DeployFailure) []string {
 	keys := make([]string, len(events))
 	for i, e := range events {

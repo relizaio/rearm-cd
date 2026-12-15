@@ -194,13 +194,13 @@ func TestTheRecordIsWrittenWithEveryFieldAsEarlierVersionsWroteIt(t *testing.T) 
 	}
 	// A word that is no vote gives a managed deployment, which records the
 	// empty text as before.
-	if got := two("ns-a---shop", "x", "TARGET"); got != goldenRecord {
+	if got := two("ns-a---shop", "x", "TARGET"); got != writtenRecord {
 		t.Errorf("TARGET: %s", got)
 	}
-	if got := two("ns-a---shop", "x", "WEIRD value"); got != goldenRecord {
+	if got := two("ns-a---shop", "x", "WEIRD value"); got != writtenRecord {
 		t.Errorf("another text: %s", got)
 	}
-	want := strings.Replace(goldenRecord, `"ArtHash":{"alg":"SHA-256","content":"abc123"}`, `"ArtHash":{"alg":"SHA-256","content":""}`, 1)
+	want := strings.Replace(writtenRecord, `"ArtHash":{"alg":"SHA-256","content":"93fe2885bcdc703ec8f350225d9589f236595b833a06e32b81d42f6a390e45c9"}`, `"ArtHash":{"alg":"SHA-256","content":""}`, 1)
 	if got := two("ns-a---shop", "", ""); got != want {
 		t.Errorf("no hash: %s", got)
 	}

@@ -24,6 +24,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"go.uber.org/zap/zaptest/observer"
 )
@@ -150,18 +151,34 @@ func WithArgo(t *testing.T) {
 	argoInfo = ArgoInfo{IsArgoEnabled: true, ArgoNamespace: "argocd"}
 }
 
+// GoodShopSha256 is the SHA-256 of GoodChartArchive(t, "shop"), written out.
+const GoodShopSha256 = goodShopSha256
+
+// DigestOfGoodChart is the SHA-256 of the good archive of a chart, computed by
+// the test rig: the digest an entry names for the archive the pull leaves.
+func DigestOfGoodChart(chart string) string { return sha256Hex(goodArchive(nil, chart)) }
+
 // GoodChartArchive is a good archive of a chart, as bytes.
 func GoodChartArchive(t testing.TB, chart string) []byte { return goodArchive(t, chart) }
 
-// ResetChartWalks forgets which chart directories were walked or unpacked by
-// this process.
-func ResetChartWalks() { resetWalkedCharts() }
+// ResetChartWalks forgets which chart directories this process unpacked and
+// which pulls it refused, and puts the clock back.
+func ResetChartWalks() { resetChartState() }
 
-func resetWalkedCharts() {
-	walkedMu.Lock()
-	walkedCharts = map[string]bool{}
-	walkedMu.Unlock()
+// resetWalkedCharts is resetChartState under its earlier name.
+func resetWalkedCharts() { resetChartState() }
+
+// SetChartClock sets the clock of the ten-minute limit for one test.
+func SetChartClock(t *testing.T, now func() time.Time) {
+	t.Helper()
+	chartMu.Lock()
+	chartClock = now
+	chartMu.Unlock()
+	t.Cleanup(resetChartState)
 }
+
+// ResetChartRefusals empties the counts of the chart refusals of the pass.
+var ResetChartRefusals = ResetChartRefusalCounts
 
 // LinkChartArchive is an archive of a chart that holds a symbolic link.
 func LinkChartArchive(t testing.TB, chart string) []byte {
@@ -169,4 +186,28 @@ func LinkChartArchive(t testing.TB, chart string) []byte {
 		tarEntry{name: chart + "/Chart.yaml", body: "name: " + chart + "\n"},
 		tarEntry{name: chart + "/link", typeflag: 50, link: "/etc/passwd"}, // tar.TypeSymlink
 	)
+}
+
+// ChartArchiveWithChartYaml is an archive of a chart that holds only its
+// Chart.yaml with the given content.
+func ChartArchiveWithChartYaml(t testing.TB, chart string, body string) []byte {
+	return buildArchive(t, tarEntry{name: chart + "/Chart.yaml", body: body})
+}
+
+// Sha256Hex is the lower-case hex SHA-256 of the bytes, computed by the test rig.
+func Sha256Hex(data []byte) string { return sha256Hex(data) }
+
+// FixtureArchive is the bytes of a fixture chart of testdata/.
+var FixtureArchive = fixtureArchive
+
+// SetArchiveEntryLimit sets how many entries an archive may hold, for one test.
+func SetArchiveEntryLimit(t *testing.T, n int) { limits(t, maxUnpackedBytes, n) }
+
+// ChartArchiveOfEmptyFiles is an archive of a chart that holds n empty files.
+func ChartArchiveOfEmptyFiles(t testing.TB, chart string, n int) []byte {
+	var entries []tarEntry
+	for i := 0; i < n; i++ {
+		entries = append(entries, tarEntry{name: chart + "/f" + string(rune('a'+i))})
+	}
+	return buildArchive(t, entries...)
 }

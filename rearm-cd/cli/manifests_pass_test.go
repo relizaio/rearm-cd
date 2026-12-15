@@ -65,9 +65,9 @@ func ecrAnswer(w world, group string) func(program string, args []string) (strin
 func TestAManifestThatCannotBeWrittenFailsTheDeploymentWithOneEvent(t *testing.T) {
 	const group = "ns-a---shop"
 	creds := entry(group, chartAddress)
-	creds.HashAlg, creds.Hash = "SHA-256", "abc123"
+	creds.HashAlg, creds.Hash = "SHA-256", cli.GoodShopSha256
 	ecrCreds := entry(group, ecrChartAddress)
-	ecrCreds.HashAlg, ecrCreds.Hash = "SHA-256", "abc123"
+	ecrCreds.HashAlg, ecrCreds.Hash = "SHA-256", cli.GoodShopSha256
 	rows := []struct {
 		name, file, delsecrets, phase string
 		e                             cli.TestEntry

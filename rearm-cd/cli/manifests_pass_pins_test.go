@@ -43,18 +43,20 @@ var failedWriteRows = []struct {
 }{
 	{name: "without credentials", file: "reposecret.yaml", phase: "SECRETS", commands: []string{
 		"rearm devops exportinst",
+		"rearm devops delsecrets --deldigest=sha256:" + cli.GoodShopSha256 + " --namespace=rearm-cd --instanceuri=ns-a",
 	}},
 	{name: "with credentials", file: "reposecret.yaml", phase: "SECRETS", credentials: true,
 		delsecrets: `{"deliverableDownloadSecrets":{"login":"u","password":"p","type":"CREDS"}}`, commands: []string{
 			"rearm devops exportinst",
-			"rearm devops delsecrets --deldigest=sha256:abc123 --namespace=rearm-cd --instanceuri=ns-a",
+			"rearm devops delsecrets --deldigest=sha256:" + cli.GoodShopSha256 + " --namespace=rearm-cd --instanceuri=ns-a",
 		}},
 	{name: "the ECR key pair", file: "ecrreposecret.yaml", phase: "SECRETS", credentials: true, delsecrets: refusedEcr, commands: []string{
 		"rearm devops exportinst",
-		"rearm devops delsecrets --deldigest=sha256:abc123 --namespace=rearm-cd --instanceuri=ns-a",
+		"rearm devops delsecrets --deldigest=sha256:" + cli.GoodShopSha256 + " --namespace=rearm-cd --instanceuri=ns-a",
 	}},
 	{name: "the Argo CD application", file: "argo-app.yaml", phase: "HELM_INSTALL", argo: true, commands: []string{
 		"rearm devops exportinst",
+		"rearm devops delsecrets --deldigest=sha256:" + cli.GoodShopSha256 + " --namespace=rearm-cd --instanceuri=ns-a",
 		"kubectl apply --filename=workspace/ns-a---shop/reposecret.yaml",
 		"kubectl get secret --namespace=rearm-cd -- ns-a---shop",
 		"rearm devops instprops --property=CUSTOM_VALUES --usenamespaceproduct=true --namespace=ns-a --product=shop",
@@ -100,7 +102,7 @@ func blockedPass(t *testing.T, i int, block bool) (*cli.PassRecorder, string) {
 		e = entry(group, ecrChartAddress)
 	}
 	if row.credentials {
-		e.HashAlg, e.Hash = "SHA-256", "abc123"
+		e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 	}
 	inWorkspace(t)
 	if row.argo {
@@ -214,7 +216,7 @@ func r2StderrOfBlockedPass(t *testing.T, i int) []string {
 		e = entry(group, ecrChartAddress)
 	}
 	if row.credentials {
-		e.HashAlg, e.Hash = "SHA-256", "abc123"
+		e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 	}
 	inWorkspace(t)
 	if row.argo {
@@ -257,9 +259,9 @@ func jsonAt(m map[string]any, keys ...string) any {
 func TestEveryManifestIsOnDiskWhenItIsApplied(t *testing.T) {
 	const group = "ns-a---shop"
 	creds := entry(group, chartAddress)
-	creds.HashAlg, creds.Hash = "SHA-256", "abc123"
+	creds.HashAlg, creds.Hash = "SHA-256", cli.GoodShopSha256
 	ecrCreds := entry(group, ecrChartAddress)
-	ecrCreds.HashAlg, ecrCreds.Hash = "SHA-256", "abc123"
+	ecrCreds.HashAlg, ecrCreds.Hash = "SHA-256", cli.GoodShopSha256
 	rows := []struct {
 		name       string
 		e          cli.TestEntry

@@ -105,9 +105,6 @@ func dueFixture(t *testing.T, group, chart, lastVersion string) []byte {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, chart+"-"+lastVersion+".tgz"), cli.GoodChartArchive(t, chart), 0600); err != nil {
-		t.Fatal(err)
-	}
 	cli.WriteRecord(t, group, "ns-a", chart, "registry.example.com/charts/"+chart)
 	record, err := os.ReadFile(filepath.Join(dir, "recorded-deployed-data.json"))
 	if err != nil {
