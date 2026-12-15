@@ -272,8 +272,9 @@ func TestWithoutTheEvidenceKnownRefusesAndLabelledAdopts(t *testing.T) {
 }
 
 // T-4137, T-4138: an object without both labels, with another name in its
-// label, or with the annotation of another agent is refused under both
-// settings; with this agent's namespace in the annotation it is adopted.
+// label, with another value of the type label, or with the annotation of
+// another agent is refused under both settings; with this agent's namespace
+// in the annotation it is adopted.
 func TestLabelsAndTheAgentsAnnotationDecideTheAdoption(t *testing.T) {
 	for _, row := range []struct {
 		name, metadata string
@@ -281,6 +282,7 @@ func TestLabelsAndTheAgentsAnnotationDecideTheAdoption(t *testing.T) {
 	}{
 		{"one label", `"labels":{"reliza.io/name":"ns-a---shop"}`, false},
 		{"another name", `"labels":{"reliza.io/type":"cdresource","reliza.io/name":"ns-a---cart"}`, false},
+		{"another type", `"labels":{"reliza.io/type":"other","reliza.io/name":"ns-a---shop"},"annotations":{"reliza.io/agent-namespace":"rearm-cd"}`, false},
 		{"another agent", `"labels":{"reliza.io/type":"cdresource","reliza.io/name":"ns-a---shop"},"annotations":{"reliza.io/agent-namespace":"other-ns"}`, false},
 		{"this agent", `"labels":{"reliza.io/type":"cdresource","reliza.io/name":"ns-a---shop"},"annotations":{"reliza.io/agent-namespace":"rearm-cd"}`, true},
 	} {
