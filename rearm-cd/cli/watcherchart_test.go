@@ -359,6 +359,47 @@ func TestAWatcherChartAddressThatBreaksTheRuleIsNotPulled(t *testing.T) {
 	}
 }
 
+// TPF-371 F-8: an HTTP(S) chart repository's URL with the chart's name as its
+// last part passes both rules, but the agent pulls it as one address with no
+// --repo, so Helm fetches that URL as a file (a 404 from a classic
+// repository). The pull fails on every pass and the watcher is not installed:
+// only an OCI registry can serve the watcher's chart, as the README says.
+func TestAnHTTPChartRepositoryAddressPassesTheRulesButFailsAtThePull(t *testing.T) {
+	const chart = "https://charts.example.com/rearm-watcher"
+	inWatcherWorkspace(t)
+	withWatcherConfig(t, "", "1.2.3", chart)
+	watcherHelmDigest = "sha256:" + watcherFixtureSha256
+	watcherPullLeaves = nil
+	withClusterNamespaces(t, []string{"ns-a"}, nil)
+	r := record(t, func(c command, _ int) (runResult, error) {
+		if isWatcherDeploymentRead(c) {
+			return watcherDeploymentAnswer("ns-b"), nil
+		}
+		if isWatcherPull(c) {
+			return failWith("", "Error: failed to fetch "+chart+" : 404 Not Found")
+		}
+		return runResult{}, nil
+	})
+	logs := observeLog(t)
+	for pass := 1; pass <= 2; pass++ {
+		InstallWatcher(namespaceSet("ns-a"))
+		got := helmOnly(r)
+		if len(got) != pass || !reflect.DeepEqual(got[pass-1], watcherPullOf("1.2.3", chart)) {
+			t.Fatalf("pass %d: helm %v, want only the pull of the address, with no --repo", pass, got)
+		}
+		// One line of the failed helm command and one of the watcher per pass.
+		if got := entriesWith(logs, "the watcher's chart could not be pulled; the watcher is not installed in this pass"); len(got) != pass {
+			t.Fatalf("pass %d: %d lines that the chart could not be pulled: %v", pass, len(got), logs.All())
+		}
+		if got := logs.FilterMessageSnippet("chart address is refused").All(); len(got) != 0 {
+			t.Fatalf("pass %d: the address was refused by a rule: %v", pass, got)
+		}
+		if exists(watcherRecordPath) || len(tgzNames(t)) != 0 {
+			t.Fatalf("pass %d: something was installed or stored", pass)
+		}
+	}
+}
+
 // T-4080: the agent's chart carries the digest beside the version and passes
 // it as it passes the version; its values hold the defaults of cli.go, read
 // from cli.go (TPF-371 F-1). The
@@ -468,10 +509,14 @@ func TestTheReadmePassageOnTheWatchersDigestSaysWhatTheAgentDoes(t *testing.T) {
 		"the reason `not a digest`, `only md5 or sha1` or `wrong length`",
 		"It reports nothing of this to ReARM.",
 		"not pulled again for ten minutes while the chart, the version and the digest stay the same",
-		"`watcherHelmChart` must be a repository or registry address whose last part is the chart's name",
-		"An address that breaks the rule `CHART_ADDRESS`, or whose last part breaks the rule `CHART_PART`, is not pulled and logs one error line",
+		"`watcherHelmChart` must be the address of the chart in an OCI registry, `oci://<registry>/<path>/<chart>`, whose last part is the chart's name",
+		"An address that breaks the rule `CHART_ADDRESS`, or whose last part breaks the rule `CHART_PART`, is not pulled and logs one error line on every pass on which an install of the watcher is due",
 		"This includes the URL of a chart archive, whose last part ends in `.tgz` (rule `CHART_PART`)",
-		"but it now refuses it. Point `watcherHelmChart` at the repository or registry that holds the chart instead.",
+		// TPF-371 F-8: an HTTP(S) chart repository cannot serve the
+		// watcher's chart (TestAnHTTPChartRepositoryAddressPassesTheRulesButFailsAtThePull).
+		"An HTTP(S) chart repository (an `index.yaml` beside the archives) cannot serve the watcher's chart",
+		"passes both rules but is pulled as the URL of a file, with no `--repo`, so the pull fails and logs `the watcher's chart could not be pulled` on every such pass",
+		"Push the chart to an OCI registry and point `watcherHelmChart` at it instead.",
 		"Under `DRY_RUN` the chart is neither pulled nor compared",
 	} {
 		if !strings.Contains(strings.Join(strings.Fields(passage), " "), phrase) {
