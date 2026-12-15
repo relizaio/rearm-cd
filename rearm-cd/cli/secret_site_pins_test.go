@@ -15,49 +15,6 @@ import (
 	"go.uber.org/zap"
 )
 
-func TestApplySecretManifestGivesTheManifestByteForByteAndReportsTheFailure(t *testing.T) {
-	withAgentState(t)
-	t.Cleanup(clearSecretSetsForTest)
-	clearSecretSetsForTest()
-	manifest := NewSecret(" \n MARKER-AS-1 \n\n")
-	fail := false
-	r := record(t, func(c command, n int) (runResult, error) {
-		if fail {
-			return failWith("MARKER-AS-OUT", "MARKER-AS-ERR")
-		}
-		return runResult{Stdout: "secret/x configured"}, nil
-	})
-	logs := observeLog(t)
-	if err := applySecretManifest(manifest, "the label"); err != nil {
-		t.Fatalf("a good apply: %v", err)
-	}
-	if len(r.cmds) != 1 {
-		t.Fatalf("%d commands", len(r.cmds))
-	}
-	got := r.cmds[0]
-	if got.Program != KubectlApp || strings.Join(got.Args, " ") != "apply --filename=-" || got.SecretInput != " \n MARKER-AS-1 \n\n" ||
-		got.InputLabel != "the label" || got.SecretOut || got.Stdin != nil || len(got.SecretEnvs) != 0 {
-		t.Fatalf("the command %+v", got)
-	}
-	fail = true
-	if err := applySecretManifest(manifest, "the label"); err == nil {
-		t.Fatal("a failed apply gave no error")
-	}
-	if r.cmds[1].SecretInput != " \n MARKER-AS-1 \n\n" || r.cmds[1].SecretOut {
-		t.Fatalf("the second command %+v", r.cmds[1])
-	}
-	r.reset()
-	DryRun = true
-	logs.TakeAll()
-	if err := applySecretManifest(manifest, "the label"); err != nil || len(r.cmds) != 0 {
-		t.Fatalf("a dry run: %v, %d commands", err, len(r.cmds))
-	}
-	if all := logs.All(); len(all) != 1 || all[0].Level != zap.InfoLevel ||
-		all[0].Message != "DRY_RUN: would execute: tools/kubectl apply --filename=- <input not shown: the label>" {
-		t.Fatalf("the dry run line %v", all)
-	}
-}
-
 // ecrAnswers answers the reads of the two Secrets the ECR path reads.
 func ecrAnswers(ecrName string) func(c command, n int) (runResult, error) {
 	return func(c command, _ int) (runResult, error) {
@@ -130,33 +87,32 @@ func TestTheEcrPathWorksInTheSecretsNamespaceAndTouchesOnlyTheOldFile(t *testing
 		t.Fatalf("the removal of the old file is logged as an error: %v", logs.All())
 	}
 
-	waits, reads := 0, 0
+	// Four reads (TPF-366): the sealed Secret, its poll, the controller's
+	// Secret and the plain Secret, all in the namespace of the Secrets.
+	reads := 0
 	for _, c := range r.cmds {
 		for _, a := range c.Args {
 			if strings.HasPrefix(a, "--namespace=") {
 				if a != "--namespace=pin-secrets-ns" {
 					t.Fatalf("%v is not in the namespace of the Secrets", c.Args)
 				}
-				if len(c.Args) > 2 && strings.HasPrefix(c.Args[2], "--output=") {
-					reads++
-				} else {
-					waits++
-				}
+				reads++
 			}
 		}
 	}
-	if waits != 1 || reads != 2 {
-		t.Fatalf("%d waits and %d reads of the Secrets", waits, reads)
+	if reads != 4 {
+		t.Fatalf("%d reads of the Secrets", reads)
 	}
 	sealed, err := os.ReadFile(goldenDir + "ecrreposecret.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(sealed), `"namespace": "pin-secrets-ns"`) || strings.Contains(string(sealed), "rearm-cd") {
+	// The agent's own namespace is named by its annotation only (TPF-366).
+	if !strings.Contains(string(sealed), `"namespace": "pin-secrets-ns"`) || strings.Contains(string(sealed), `"namespace": "rearm-cd"`) {
 		t.Fatalf("the sealed Secret is not in the namespace of the Secrets:\n%s", sealed)
 	}
-	if !strings.Contains(r.cmds[4].SecretInput, `"namespace":"pin-secrets-ns"`) {
-		t.Fatalf("the repository Secret %q", r.cmds[4].SecretInput)
+	if !strings.Contains(labelledInput(t, r, "repository Secret"), `"namespace":"pin-secrets-ns"`) {
+		t.Fatalf("the repository Secret %q", labelledInput(t, r, "repository Secret"))
 	}
 
 	// No old file now: nothing is said about it.
@@ -277,7 +233,7 @@ func TestTheEcrRepositorySecretFollowsTheAddressAndKeepsTheTokenAsIs(t *testing.
 		var manifest struct {
 			Data map[string][]byte `json:"data"`
 		}
-		if err := json.Unmarshal([]byte(r.cmds[4].SecretInput), &manifest); err != nil {
+		if err := json.Unmarshal([]byte(labelledInput(t, r, "repository Secret")), &manifest); err != nil {
 			t.Fatal(err)
 		}
 		if got := string(manifest.Data["url"]); got != c.wantUrl {
@@ -293,30 +249,6 @@ func TestTheEcrRepositorySecretFollowsTheAddressAndKeepsTheTokenAsIs(t *testing.
 		// repository Secret is not read back.
 		if creds.Password.reveal() != strings.TrimSpace(token) && creds.Password.reveal() != token || creds.Login != "AWS" || creds.Type != "ECR" || creds.Url != c.address {
 			t.Fatalf("%s: the credentials read back: %q %q %q", c.address, creds.Login, creds.Type, creds.Url)
-		}
-	}
-}
-
-func TestTheLoginReadBackIsTrimmedOfBlanksAndLineBreaksOnBothEndsAndNoOtherByte(t *testing.T) {
-	withAgentState(t)
-	t.Cleanup(clearSecretSetsForTest)
-	for _, c := range []struct{ in, want string }{
-		{" \t\r\nMARKER-LOGIN\r\n\t ", "MARKER-LOGIN"},
-		{"\n\nMARKER-LOGIN", "MARKER-LOGIN"},
-		{"MARKER-LOGIN \n", "MARKER-LOGIN"},
-		{"\vMARKER-LOGIN\f", "\vMARKER-LOGIN\f"},
-		{"xMARKER-LOGINx", "xMARKER-LOGINx"},
-		{"MARKER LOGIN", "MARKER LOGIN"},
-		{"\u00a0MARKER-LOGIN\u00a0", "\u00a0MARKER-LOGIN\u00a0"},
-	} {
-		record(t, func(cm command, n int) (runResult, error) {
-			if len(cm.args) > 2 && strings.HasPrefix(cm.args[2], "--output=jsonpath={.data.username}") {
-				return runResult{Stdout: b64(c.in)}, nil
-			}
-			return runResult{Stdout: b64("PW-LOGIN-TRIM")}, nil
-		})
-		if pa, _ := ResolveHelmAuthSecret("any-name", CredentialsCreds, uncheckedAddress(goldenChartUri)); pa.Login != c.want && c.want != "" {
-			t.Fatalf("%q gave %q, want %q", c.in, pa.Login, c.want)
 		}
 	}
 }
@@ -366,9 +298,10 @@ func TestTheEcrKeyIdIsMaskedWhileAwsIsAskedForTheTokenAndNotBefore(t *testing.T)
 	if given != "MARKER-E-5" || seenWhileAsked != "the library failed for [REDACTED] and [REDACTED]" {
 		t.Fatalf("the key id given %q, a line with it and the key while the token was asked for: %q", given, seenWhileAsked)
 	}
-	if before != 4 || strings.Join(applies, "|") != "apply --filename="+goldenDir+"ecrreposecret.yaml|get secret --namespace="+SecretsNamespace+" -- ecr-"+goldenName+
-		"|get secret --output=jsonpath={.data.username} --namespace="+SecretsNamespace+" -- ecr-"+goldenName+
-		"|get secret --output=jsonpath={.data.password} --namespace="+SecretsNamespace+" -- ecr-"+goldenName {
+	if before != 4 || strings.Join(applies, "|") != "get sealedsecrets.bitnami.com --namespace="+SecretsNamespace+" --ignore-not-found --output=json -- ecr-"+goldenName+
+		"|create --filename="+goldenDir+"ecrreposecret.yaml --output=jsonpath={.metadata.uid}/{.metadata.generation}"+
+		"|get sealedsecrets.bitnami.com --namespace="+SecretsNamespace+" --ignore-not-found --output=json -- ecr-"+goldenName+
+		"|get secret --namespace="+SecretsNamespace+" --ignore-not-found --output=json -- ecr-"+goldenName {
 		t.Fatalf("%d commands ran before AWS was asked: %v", before, applies)
 	}
 	if got := maskValues("after: MARKER-E-5"); got != "after: [REDACTED]" {

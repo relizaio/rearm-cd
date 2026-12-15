@@ -60,7 +60,7 @@ func TestAWriteReplacesALinkAndNeverFollowsIt(t *testing.T) {
 		},
 		ValuesDiffPrev: func(dir string, d *deploymentDir) error { return ResolvePreviousDiffFile(dir) },
 		RepositorySecretManifest: func(dir string, d *deploymentDir) error {
-			return WriteRepositorySecret(dir+RepositorySecretManifest, rd, ComponentAuth{}, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd))
+			return WriteRepositorySecret(dir+RepositorySecretManifest, rd, ComponentAuth{}, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd), "")
 		},
 		"shop/" + CustomValuesFile: func(dir string, d *deploymentDir) error {
 			return d.writeFile("shop/"+CustomValuesFile, []byte("a: 1\n"), 0644)

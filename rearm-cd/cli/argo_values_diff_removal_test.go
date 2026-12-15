@@ -33,7 +33,7 @@ func TestTheValuesFileOfThePassGoesAfterTheFailedApplyAndAloneInTheDirectory(t *
 	dir := argoDirectory(t)
 	var presentAtApply bool
 	r := record(t, func(c command, _ int) (runResult, error) {
-		if len(c.args) > 0 && c.args[0] == "apply" {
+		if writesObject(c) {
 			_, err := os.Lstat(dir + ValuesDiff)
 			presentAtApply = err == nil
 			return failWith("", applyForbidden)
@@ -56,7 +56,7 @@ func TestTheValuesFileOfThePassGoesAfterTheFailedApplyAndAloneInTheDirectory(t *
 		}
 	}
 	last := r.cmds[len(r.cmds)-1]
-	if last.Args[0] != "apply" {
+	if !isObjectWrite(last) {
 		t.Errorf("a command after the failed apply: %v", last)
 	}
 }
@@ -73,7 +73,7 @@ func TestALinkInPlaceOfTheValuesFileIsRemovedAndNotFollowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	record(t, func(c command, _ int) (runResult, error) {
-		if len(c.args) > 0 && c.args[0] == "apply" {
+		if writesObject(c) {
 			return failWith("", applyForbidden)
 		}
 		return runResult{}, nil
@@ -101,7 +101,7 @@ func TestAFailedRemovalOfTheValuesFileIsLoggedAndTheFailedApplyIsStillTheError(t
 	}
 	logs := observeLog(t)
 	r := record(t, func(c command, _ int) (runResult, error) {
-		if len(c.args) > 0 && c.args[0] == "apply" {
+		if writesObject(c) {
 			return failWith("", applyForbidden)
 		}
 		return runResult{}, nil
@@ -118,7 +118,7 @@ func TestAFailedRemovalOfTheValuesFileIsLoggedAndTheFailedApplyIsStillTheError(t
 	if _, err := os.Lstat(dir + ValuesDiff + "/inside"); err != nil {
 		t.Errorf("what the name held is gone: %v", err)
 	}
-	if last := r.cmds[len(r.cmds)-1]; last.Args[0] != "apply" {
+	if last := r.cmds[len(r.cmds)-1]; !isObjectWrite(last) {
 		t.Errorf("a command after the failed apply: %v", last)
 	}
 }

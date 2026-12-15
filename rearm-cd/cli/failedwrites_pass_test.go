@@ -45,7 +45,7 @@ func TestAFailedWriteOfTheSealedSecretFailsTheDeploymentAtOnce(t *testing.T) {
 	cli.WriteRecord(t, "ns-a---gone", "ns-a", "gone", "registry.example.com/charts/gone")
 	w := world{export: cli.ExportJSON(credsEntry("ns-a---shop", chartAddress)), delsecrets: hubCredsAnswer, namespaces: "ns-a"}
 	p := cli.RecordPassErr(t, func(program string, args []string) (string, string, bool) {
-		if program == string(cli.KubectlApp) && strings.Join(args, " ") == "apply --filename=workspace/ns-a---shop/reposecret.yaml" {
+		if program == string(cli.KubectlApp) && strings.Join(args, " ") == "create --filename=workspace/ns-a---shop/reposecret.yaml --output=jsonpath={.metadata.uid}/{.metadata.generation}" {
 			return "", forbiddenWrite, true
 		}
 		out, failed := w.answer(program, args)
@@ -58,7 +58,7 @@ func TestAFailedWriteOfTheSealedSecretFailsTheDeploymentAtOnce(t *testing.T) {
 		}
 	}
 	want := []cli.DeployFailure{{DeploymentName: "ns-a---shop", Namespace: "ns-a", Phase: "SECRETS", FailureClass: "RBAC_FORBIDDEN",
-		Message: "exit status 1", Detail: forbiddenWrite}}
+		Message: "the SealedSecret could not be created: exit status 1", Detail: forbiddenWrite}}
 	if got := eventsOf(p, "ns-a---shop"); len(got) != 1 || got[0] != want[0] {
 		t.Fatalf("events\n got %+v\nwant %+v", got, want)
 	}
@@ -81,10 +81,10 @@ func TestAFailedWriteOfTheApplicationIsNotRecordedAndIsDoneAgainOnTheNextPass(t 
 		t.Fatal(err)
 	}
 	w := world{export: cli.ExportJSON(entry(group, chartAddress)), namespaces: "ns-a"}
-	applyApp := "apply --filename=workspace/" + group + "/argo-app.yaml"
+	createApp := "create --filename=workspace/" + group + "/argo-app.yaml --save-config=true --output=jsonpath={.metadata.uid}"
 	failing := true
 	p := cli.RecordPassErr(t, func(program string, args []string) (string, string, bool) {
-		if failing && program == string(cli.KubectlApp) && strings.Join(args, " ") == applyApp {
+		if failing && program == string(cli.KubectlApp) && strings.Join(args, " ") == createApp {
 			return "", "Error from server (Forbidden): applications.argoproj.io is forbidden", true
 		}
 		out, failed := w.answer(program, args)
@@ -105,7 +105,7 @@ func TestAFailedWriteOfTheApplicationIsNotRecordedAndIsDoneAgainOnTheNextPass(t 
 	failing = false
 	p.Reset()
 	controller.RunPass()
-	if !holds(p.Commands(), cli.CmdOf(cli.KubectlApp, "apply", "--filename=workspace/"+group+"/argo-app.yaml")) {
+	if !holds(p.Commands(), cli.CmdOf(cli.KubectlApp, "create", "--filename=workspace/"+group+"/argo-app.yaml", "--save-config=true", "--output=jsonpath={.metadata.uid}")) {
 		t.Errorf("the Application was not written on the next pass: %v", p.Commands())
 	}
 	if !exists(t, "workspace/"+group+"/recorded-deployed-data.json") {
@@ -123,26 +123,25 @@ func TestTheSecretIsReadForLoginAndPasswordOnlyAndAFailedReadStopsTheEntry(t *te
 		fail  bool
 	}{
 		{"all reads good", "", false},
-		{"the read of the password fails", "password", true},
+		{"the read of the Secret fails", "password", true},
 		{"an empty login", "username", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			inWorkspace(t)
 			w := world{export: cli.ExportJSON(credsEntry("ns-a---shop", chartAddress)), delsecrets: hubCredsAnswer, namespaces: "ns-a"}
 			p := cli.RecordPassErr(t, func(program string, args []string) (string, string, bool) {
-				if program == string(cli.KubectlApp) && len(args) > 2 && args[0] == "get" && args[1] == "secret" && strings.HasPrefix(args[2], "--output=") {
-					field := strings.TrimSuffix(strings.TrimPrefix(args[2], "--output=jsonpath={.data."), "}")
-					if field == row.field && row.fail {
-						return "", "Error from server (Forbidden): secrets is forbidden", true
-					}
-					if field == row.field {
-						return "", "", false
-					}
-					return r2Base64(map[string]string{"username": "user", "password": "pass", "url": "other.example.net"}[field]), "", false
+				if row.fail && program == string(cli.KubectlApp) && len(args) > 1 && args[0] == "get" && args[1] == "secret" && args[len(args)-1] == "ns-a---shop" {
+					return "", "Error from server (Forbidden): secrets is forbidden", true
 				}
 				out, failed := w.answer(program, args)
 				return out, "", failed
 			})
+			// The controller's Secret holds a url that names another host.
+			unsealed := map[string]string{"username": "user", "password": "pass", "url": "other.example.net"}
+			if row.field == "username" {
+				unsealed["username"] = ""
+			}
+			p.Cluster().SetUnsealed(unsealed)
 			controller.RunPass()
 			for _, c := range p.Commands() {
 				if strings.Contains(strings.Join(c.Args, " "), "{.data.url}") {
@@ -195,7 +194,7 @@ func TestTheBranchTakenIsTheHubsTypeAndAnotherTypeWritesNothing(t *testing.T) {
 				}
 				return
 			}
-			if !holds(p.Commands(), cli.CmdOf(cli.KubectlApp, "apply", "--filename=workspace/ns-a---shop/"+row.file)) {
+			if !holds(p.Commands(), cli.CmdOf(cli.KubectlApp, "create", "--filename=workspace/ns-a---shop/"+row.file, "--output=jsonpath={.metadata.uid}/{.metadata.generation}")) {
 				t.Errorf("the file %s was not applied: %v", row.file, applies)
 			}
 			for _, e := range events {
@@ -250,14 +249,14 @@ func TestAFailedWriteOfTheWatchersSecretEndsTheWatcherStepForThePass(t *testing.
 	inWorkspace(t)
 	w := world{export: cli.ExportJSON(entry("ns-a---shop", chartAddress)), namespaces: "ns-a"}
 	p := cli.RecordPassErr(t, func(program string, args []string) (string, string, bool) {
-		if program == string(cli.KubectlApp) && strings.Join(args, " ") == "apply --filename=-" {
+		if program == string(cli.KubectlApp) && strings.Join(args, " ") == "create --filename=- --output=jsonpath={.metadata.uid}/{.metadata.generation}" {
 			return "", "Error from server (Forbidden): secrets is forbidden", true
 		}
 		out, failed := w.answer(program, args)
 		return out, "", failed
 	})
-	// The agent's own Secret in the pass is made for the watcher only (no
-	// credentials here), so the failing apply is the watcher's.
+	// The agent's only Secret from the standard input in the pass is made for
+	// the watcher (no credentials here), so the failing create is the watcher's.
 	controller.RunPass()
 	for _, c := range p.Commands() {
 		if c.Program == cli.HelmApp && len(c.Args) > 0 && c.Args[0] == "upgrade" && strings.Contains(strings.Join(c.Args, " "), "rearm-watcher") {
@@ -324,9 +323,16 @@ func TestUnderDryRunThePassNeitherAsksForCredentialsNorWritesNorWaitsForTheSecre
 	w := world{export: cli.ExportJSON(credsEntry("ns-a---shop", chartAddress)), delsecrets: hubCredsAnswer, namespaces: "ns-a"}
 	p := cli.RecordPass(t, w.answer)
 	controller.RunPass()
-	for _, c := range p.Commands() {
-		if c.Program == cli.KubectlApp && len(c.Args) > 0 && (c.Args[0] == "apply" || c.Args[0] == "get" && len(c.Args) > 1 && c.Args[1] == "secret") {
+	// No object of the deployment is read: the watcher's Secret is read, as
+	// reads run under dry run, and nothing is written.
+	for _, c := range naming(p.Commands(), "ns-a---shop") {
+		if c.Program == cli.KubectlApp {
 			t.Errorf("a secret step ran under dry run: %v", c)
+		}
+	}
+	for _, c := range p.Commands() {
+		if c.Program == cli.KubectlApp && len(c.Args) > 0 && (c.Args[0] == "apply" || c.Args[0] == "create" || c.Args[0] == "replace") {
+			t.Errorf("a write ran under dry run: %v", c)
 		}
 		if c.Program == cli.RearmCliApp && len(c.Args) > 1 && c.Args[1] == "delsecrets" {
 			t.Errorf("credentials were requested under dry run: %v", c)

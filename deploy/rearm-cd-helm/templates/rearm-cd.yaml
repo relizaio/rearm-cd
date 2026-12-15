@@ -34,6 +34,8 @@ spec:
             value: {{ .Values.argoHelmVersion }}
           - name: ENABLE_WATCHER
             value: {{ .Values.enableWatcher | quote }}
+          - name: ADOPT_OBJECTS
+            value: {{ .Values.adoptObjects | default "KNOWN" | quote }}
           {{- if .Values.watcherImage }}
           - name: WATCHER_IMAGE
             value: {{ .Values.watcherImage | quote }}

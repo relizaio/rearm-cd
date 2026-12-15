@@ -271,12 +271,18 @@ const maxReportNameBytes = 253
 // sentence with the rule names, so the same refusal sends the same bytes on
 // every pass. The phase and the class are words ReARM already knows.
 func RecordRefusal(key string, namespace string, phase string, rules []Rule) {
+	recordRefusalMessage(key, namespace, phase, refusalMessage(rules))
+}
+
+// recordRefusalMessage buffers the report of a refusal with its fixed
+// sentence, as RecordRefusal describes.
+func recordRefusalMessage(key string, namespace string, phase string, message string) {
 	f := DeployFailure{
 		DeploymentName: cutEscaped(escapeText(key), maxReportNameBytes),
 		Namespace:      asWrittenText(namespace, maxReportNameBytes),
 		Phase:          phase,
 		FailureClass:   ClassUnknown,
-		Message:        firstLine(refusalMessage(rules)),
+		Message:        firstLine(message),
 	}
 	failureMu.Lock()
 	defer failureMu.Unlock()

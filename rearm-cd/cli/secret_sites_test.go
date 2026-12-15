@@ -17,57 +17,6 @@ import (
 
 func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 
-func TestRegistryCredentialsAreReadBackWholeAndThePasswordAsASecret(t *testing.T) {
-	withAgentState(t)
-	clearSecretSetsForTest()
-	login, password := b64(loginMarker), b64("MARKER-04")
-	failPassword := false
-	r := record(t, func(c command, _ int) (runResult, error) {
-		switch c.args[2] {
-		case "--output=jsonpath={.data.username}":
-			return runResult{Stdout: login}, nil
-		case "--output=jsonpath={.data.password}":
-			if failPassword {
-				return failWith(password, "NotFound")
-			}
-			return runResult{Stdout: password}, nil
-		}
-		return runResult{Stdout: b64("registry.example.com/charts")}, nil
-	})
-	logs := observeLog(t)
-	for _, end := range []string{"", "\n", "\r\n", "\r"} {
-		login, password = b64(loginMarker+end), b64("MARKER-04"+end)
-		r.reset()
-		pa, err := ResolveHelmAuthSecret(goldenName, CredentialsCreds, uncheckedAddress(goldenChartUri))
-		if err != nil || pa.Login != loginMarker || pa.Password.reveal() != "MARKER-04" || pa.Url != goldenChartUri {
-			t.Fatalf("%q: login %q, password %q, %v", end, pa.Login, pa.Password.reveal(), err)
-		}
-		if !r.cmds[1].SecretOut || r.cmds[0].SecretOut {
-			t.Fatalf("%q: only the password is read as a secret: %v", end, r.cmds)
-		}
-	}
-	login, password = b64(loginMarker), b64("MARKER-04")
-	failPassword = true
-	if pa, err := ResolveHelmAuthSecret(goldenName, CredentialsCreds, uncheckedAddress(goldenChartUri)); err == nil || !pa.Password.IsEmpty() {
-		t.Fatal("a failed read gave a password")
-	}
-	failPassword = false
-	password = "MARKER-04 is not base64"
-	if pa, err := ResolveHelmAuthSecret(goldenName, CredentialsCreds, uncheckedAddress(goldenChartUri)); err == nil || !pa.Password.IsEmpty() {
-		t.Fatal("a text that is not base64 gave a password")
-	}
-	if logs.Len() != 0 {
-		t.Fatalf("the reads logged %v", logs.All())
-	}
-
-	run(newCommand(HelmApp, "pull").values("chart").build())
-	r.answer = func(command, int) (runResult, error) { return failWith("", "denied for "+loginMarker) }
-	run(newCommand(HelmApp, "pull").values("chart").build())
-	if held := logHolding(logs, loginMarker); len(held) != 1 {
-		t.Fatalf("the login is an identifier and is logged as it is: %v", logs.All())
-	}
-}
-
 func TestOciLoginTakesThePasswordByItsInputOrStartsNothing(t *testing.T) {
 	withAgentState(t)
 	r := record(t, nil)
@@ -148,7 +97,7 @@ func TestWatcherSecretIsAppliedFromTheInputAndNamedInADryRun(t *testing.T) {
 	decoded := func(t *testing.T) map[string]any {
 		t.Helper()
 		var m map[string]any
-		if err := json.Unmarshal([]byte(r.cmds[0].SecretInput), &m); err != nil {
+		if err := json.Unmarshal([]byte(r.cmds[1].SecretInput), &m); err != nil {
 			t.Fatal(err)
 		}
 		return m
@@ -160,11 +109,11 @@ func TestWatcherSecretIsAppliedFromTheInputAndNamedInADryRun(t *testing.T) {
 	if err := applyWatcherSecret(); err != nil {
 		t.Fatal(err)
 	}
-	assertCommands(t, r, cmdOf(KubectlApp, "apply", "--filename=-"))
+	assertCommands(t, r, watcherSecretRead(goldenAgentNs), createFromInput)
 	want := map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Secret",
-		"metadata":   map[string]any{"name": "rearm-watcher", "namespace": goldenAgentNs},
+		"metadata":   map[string]any{"name": "rearm-watcher", "namespace": goldenAgentNs, "annotations": map[string]any{"reliza.io/agent-namespace": goldenAgentNs}},
 		"data":       map[string]any{"rearm-api-id": b64("MARKER-01"), "rearm-api-key": b64("MARKER-02")},
 	}
 	if got := decoded(t); !reflect.DeepEqual(got, want) {
@@ -174,8 +123,9 @@ func TestWatcherSecretIsAppliedFromTheInputAndNamedInADryRun(t *testing.T) {
 	t.Setenv("REARM_APIKEYID", "")
 	readHubKey()
 	r.reset()
+	r.cluster = newFakeCluster(t)
 	applyWatcherSecret()
-	assertCommands(t, r, cmdOf(KubectlApp, "apply", "--filename=-"))
+	assertCommands(t, r, watcherSecretRead(goldenAgentNs), createFromInput)
 	if got := decoded(t)["data"].(map[string]any)["rearm-api-id"]; got != "" {
 		t.Fatalf("no key id gave %q", got)
 	}
@@ -192,7 +142,7 @@ func TestWatcherSecretIsAppliedFromTheInputAndNamedInADryRun(t *testing.T) {
 	buf := logToBuffer(t)
 	installWatcherRoutine("a")
 	if len(r.cmds) != 1 || r.cmds[0].Program != KubectlApp {
-		t.Fatalf("a failed apply must stop the install: %v", r.cmds)
+		t.Fatalf("a failed read must stop the install: %v", r.cmds)
 	}
 	if failures := DrainDeployFailures(); len(failures) != 1 || failures[0].Phase != PhaseWatcherInstall || failures[0].DeploymentName != "rearm-watcher" {
 		t.Fatalf("the failure of the watcher's Secret: %+v", failures)
@@ -212,13 +162,14 @@ func TestWatcherSecretIsAppliedFromTheInputAndNamedInADryRun(t *testing.T) {
 
 	r.reset()
 	r.answer = nil
+	r.cluster = newFakeCluster(t)
 	buf.Reset()
 	DryRun = true
 	applyWatcherSecret()
-	assertCommands(t, r)
+	assertCommands(t, r, watcherSecretRead(goldenAgentNs))
 	var entry struct{ Msg string }
 	json.Unmarshal(buf.Bytes(), &entry)
-	if entry.Msg != "DRY_RUN: would execute: tools/kubectl apply --filename=- <input not shown: Secret rearm-watcher>" {
+	if entry.Msg != "DRY_RUN: would execute: tools/kubectl create --filename=- --output=jsonpath={.metadata.uid}/{.metadata.generation} <input not shown: Secret rearm-watcher>" {
 		t.Fatalf("the dry run line %q", buf.String())
 	}
 }
@@ -230,27 +181,11 @@ func TestEcrCredentialsReachTheClusterByTheInputAndNoFileHoldsTheToken(t *testin
 	rd := ecrDeployment()
 	name := goldenName
 	ecrName := "ecr-" + goldenName
-	r := record(t, func(c command, _ int) (runResult, error) {
-		if len(c.args) > 2 && c.args[1] == "secret" && strings.HasPrefix(c.args[2], "--output=") {
-			values := map[string]string{"username": "AWS", "password": "MARKER-07", "url": ecrHost + "/charts"}
-			if c.args[len(c.args)-1] == ecrName {
-				values = map[string]string{"username": "MARKER-05", "password": "MARKER-06", "url": ecrHost}
-			}
-			field := strings.TrimSuffix(strings.TrimPrefix(c.args[2], "--output=jsonpath={.data."), "}")
-			return runResult{Stdout: b64(values[field])}, nil
-		}
-		return runResult{}, nil
-	})
-	reads := func(n string) []rec {
-		var out []rec
-		for _, f := range []string{"username", "password"} {
-			out = append(out, cmdOf(KubectlApp, "get", "secret", "--output=jsonpath={.data."+f+"}", "--namespace="+goldenAgentNs, "--", n))
-		}
-		return out
-	}
-	wait := func(n string) rec { return cmdOf(KubectlApp, "get", "secret", "--namespace="+goldenAgentNs, "--", n) }
-	applyFile := cmdOf(KubectlApp, "apply", "--filename="+goldenDir+"ecrreposecret.yaml")
-	applyInput := cmdOf(KubectlApp, "apply", "--filename=-")
+	r := record(t, nil)
+	r.cluster.unsealedByName = map[string]map[string]string{ecrName: {"username": "MARKER-05", "password": "MARKER-06", "url": ecrHost}}
+	readSealed := readOf(sealedRes, goldenAgentNs, ecrName)
+	readUnsealed := readOf(secretRes, goldenAgentNs, ecrName)
+	readPlain := readOf(secretRes, goldenAgentNs, name)
 
 	for _, dry := range []bool{false, true} {
 		DryRun = dry
@@ -262,10 +197,11 @@ func TestEcrCredentialsReachTheClusterByTheInputAndNoFileHoldsTheToken(t *testin
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := append([]rec{wait(ecrName)}, reads(ecrName)...)
+		// The first pass creates both objects; the dry pass reads them and
+		// logs the replaces.
+		want := []rec{readSealed, readSealed, readUnsealed, readPlain}
 		if !dry {
-			want = append([]rec{applyFile}, want...)
-			want = append(want, applyInput)
+			want = []rec{readSealed, createOf(goldenDir + "ecrreposecret.yaml"), readSealed, readUnsealed, readPlain, createFromInput}
 		}
 		assertCommands(t, r, want...)
 		if len(calls) != 1 || calls[0] != (tokenCall{region: "eu-west-1", keyID: "MARKER-05", key: "MARKER-06"}) {
@@ -281,19 +217,19 @@ func TestEcrCredentialsReachTheClusterByTheInputAndNoFileHoldsTheToken(t *testin
 			continue
 		}
 		var secret map[string]any
-		if err := json.Unmarshal([]byte(r.cmds[4].SecretInput), &secret); err != nil {
+		if err := json.Unmarshal([]byte(labelledInput(t, r, "repository Secret")), &secret); err != nil {
 			t.Fatal(err)
 		}
 		wantSecret := map[string]any{
 			"apiVersion": "v1",
 			"kind":       "Secret",
 			"type":       "Opaque",
-			"metadata": map[string]any{"name": name, "namespace": goldenAgentNs, "labels": map[string]any{
+			"metadata": map[string]any{"name": name, "namespace": goldenAgentNs, "annotations": map[string]any{"reliza.io/agent-namespace": goldenAgentNs}, "labels": map[string]any{
 				"argocd.argoproj.io/secret-type": "repository", "reliza.io/type": "cdresource", "reliza.io/name": name}},
 			"data": map[string]any{"type": b64("helm"), "url": b64(ecrHost + "/charts"), "name": b64(name),
 				"username": b64("AWS"), "enableOCI": b64("true"), "password": b64("MARKER-07")},
 		}
-		if !reflect.DeepEqual(secret, wantSecret) || r.cmds[4].InputLabel != "repository Secret" {
+		if !reflect.DeepEqual(secret, wantSecret) || r.cmds[5].InputLabel != "repository Secret" {
 			t.Fatalf("the repository Secret\n got: %v\nwant: %v", secret, wantSecret)
 		}
 	}

@@ -18,32 +18,39 @@ func TestEveryFailedStepOfTheRepositorySecretFailsTheDeploymentAndThePass(t *tes
 		group     = "ns-a---shop"
 		forbidden = "Error from server (Forbidden): sealedsecrets.bitnami.com is forbidden"
 		waited    = "timed out after 60s waiting for the sealed-secrets controller"
-		unread    = "the repository secret could not be read"
 	)
+	// TPF-366: the steps are the read and the create of the SealedSecret, the
+	// wait for the controller, the read of its Secret and, with ECR, the
+	// create of the plain Secret.
+	readSealed := func(args []string) bool {
+		return len(args) > 1 && args[0] == "get" && args[1] == "sealedsecrets.bitnami.com"
+	}
 	sealed := func(args []string) bool {
-		return len(args) > 1 && args[0] == "apply" && strings.HasSuffix(args[1], "reposecret.yaml")
+		return len(args) > 1 && args[0] == "create" && strings.HasSuffix(args[1], "reposecret.yaml")
 	}
-	plain := func(args []string) bool { return len(args) > 1 && args[0] == "apply" && args[1] == "--filename=-" }
-	wait := func(args []string) bool {
-		return len(args) > 2 && args[0] == "get" && args[1] == "secret" && !strings.HasPrefix(args[2], "--output=")
-	}
+	plain := func(args []string) bool { return len(args) > 1 && args[0] == "create" && args[1] == "--filename=-" }
+	// The first read of a Secret of the entry is the read of the controller's
+	// Secret: ns-a---shop with CREDS, ecr-ns-a---shop with ECR.
 	read := func(args []string) bool {
-		return len(args) > 2 && args[0] == "get" && args[1] == "secret" && strings.HasPrefix(args[2], "--output=")
+		return len(args) > 1 && args[0] == "get" && args[1] == "secret" && (args[len(args)-1] == group || args[len(args)-1] == "ecr-"+group)
 	}
+	never := func([]string) bool { return false }
 	for _, row := range []struct {
 		name, hubType, address string
 		fails                  func([]string) bool
+		controllerOff          bool
 		class, message, detail string
 	}{
-		{"CREDS, the write", "CREDS", chartAddress, sealed, "RBAC_FORBIDDEN", "exit status 1", forbidden},
-		{"CREDS, the wait", "CREDS", chartAddress, wait, "TIMEOUT", waited, ""},
-		{"CREDS, the read", "CREDS", chartAddress, read, "RBAC_FORBIDDEN", unread, forbidden},
-		{"NOCREDS, the write", "NOCREDS", chartAddress, sealed, "RBAC_FORBIDDEN", "exit status 1", forbidden},
-		{"NOCREDS, the wait", "NOCREDS", chartAddress, wait, "TIMEOUT", waited, ""},
-		{"ECR, the sealed Secret", "ECR", ecrChartAddress, sealed, "RBAC_FORBIDDEN", "exit status 1", forbidden},
-		{"ECR, the wait", "ECR", ecrChartAddress, wait, "TIMEOUT", waited, ""},
-		{"ECR, the read", "ECR", ecrChartAddress, read, "RBAC_FORBIDDEN", unread, forbidden},
-		{"ECR, the plain Secret", "ECR", ecrChartAddress, plain, "RBAC_FORBIDDEN", "exit status 1", forbidden},
+		{"CREDS, the read of the SealedSecret", "CREDS", chartAddress, readSealed, false, "RBAC_FORBIDDEN", "the SealedSecret could not be read", forbidden},
+		{"CREDS, the write", "CREDS", chartAddress, sealed, false, "RBAC_FORBIDDEN", "the SealedSecret could not be created: exit status 1", forbidden},
+		{"CREDS, the wait", "CREDS", chartAddress, never, true, "TIMEOUT", waited, ""},
+		{"CREDS, the read", "CREDS", chartAddress, read, false, "RBAC_FORBIDDEN", "the Secret could not be read", forbidden},
+		{"NOCREDS, the write", "NOCREDS", chartAddress, sealed, false, "RBAC_FORBIDDEN", "the SealedSecret could not be created: exit status 1", forbidden},
+		{"NOCREDS, the wait", "NOCREDS", chartAddress, never, true, "TIMEOUT", waited, ""},
+		{"ECR, the sealed Secret", "ECR", ecrChartAddress, sealed, false, "RBAC_FORBIDDEN", "the SealedSecret could not be created: exit status 1", forbidden},
+		{"ECR, the wait", "ECR", ecrChartAddress, never, true, "TIMEOUT", waited, ""},
+		{"ECR, the read", "ECR", ecrChartAddress, read, false, "RBAC_FORBIDDEN", "the Secret could not be read", forbidden},
+		{"ECR, the plain Secret", "ECR", ecrChartAddress, plain, false, "RBAC_FORBIDDEN", "the Secret could not be created: exit status 1", forbidden},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			inWorkspace(t)
@@ -67,14 +74,17 @@ func TestEveryFailedStepOfTheRepositorySecretFailsTheDeploymentAndThePass(t *tes
 					failedAt = true
 					return "", forbidden, true
 				}
-				if program == string(cli.KubectlApp) && read(args) {
-					return r2Base64("value"), "", false
-				}
 				out, failed := w.answer(program, args)
 				return out, "", failed
 			})
+			p.Cluster().SetControllerOff(row.controllerOff)
 			cli.FakeWaitClock(t)
 			controller.RunPass()
+			if row.controllerOff {
+				// The wait runs out: its polls are the failing step itself.
+				failedAt = true
+				after = nil
+			}
 			if !failedAt {
 				t.Fatalf("the step was not reached: %v", seen)
 			}
@@ -138,7 +148,7 @@ func TestAGoodEntryAfterAFailedOneDoesNotLetTheCleanupRun(t *testing.T) {
 	w := world{export: cli.ExportJSON(credsEntry(first, chartAddress), entry(second, "registry.example.com/charts/pets")),
 		delsecrets: hubCredsAnswer, namespaces: "ns-a"}
 	p := cli.RecordPassErr(t, func(program string, args []string) (string, string, bool) {
-		if program == string(cli.KubectlApp) && strings.Join(args, " ") == "apply --filename=workspace/"+first+"/reposecret.yaml" {
+		if program == string(cli.KubectlApp) && strings.Join(args, " ") == "create --filename=workspace/"+first+"/reposecret.yaml --output=jsonpath={.metadata.uid}/{.metadata.generation}" {
 			return "", "Error from server (Forbidden): sealedsecrets.bitnami.com is forbidden", true
 		}
 		out, failed := w.answer(program, args)

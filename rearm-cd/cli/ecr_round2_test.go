@@ -68,24 +68,9 @@ func TestTheEcrFlowOfANameAtTheLimitAppliesBothSecretsAsksAwsOnceAndDownloadsWit
 	}
 	ecr := "ecr-" + group
 	w := world{export: cli.ExportJSON(e), delsecrets: `{"deliverableDownloadSecrets":{"login":"AWS","password":"x","type":"ECR"}}`}
-	p := cli.RecordPass(t, func(program string, args []string) (string, bool) {
-		joined := strings.Join(args, " ")
-		if program == string(cli.KubectlApp) && strings.HasPrefix(joined, "get secret") && len(args) > 0 {
-			secret := args[len(args)-1]
-			field := map[string]string{"{.data.url}": r2EcrUrl}
-			if secret == ecr {
-				field["{.data.username}"], field["{.data.password}"] = "AKIDTEST", "sekret"
-			} else {
-				field["{.data.username}"], field["{.data.password}"] = "AWS", "tok-en"
-			}
-			for k, v := range field {
-				if strings.Contains(joined, k) {
-					return r2Base64(v), false
-				}
-			}
-		}
-		return w.answer(program, args)
-	})
+	p := cli.RecordPass(t, w.answer)
+	// The controller opens the ECR key pair; its Secret's url is not read.
+	p.Cluster().SetUnsealedFor(ecr, map[string]string{"username": "AKIDTEST", "password": "sekret", "url": r2EcrUrl})
 	controller.RunPass()
 	cmds := p.Commands()
 	at := func(want cli.Rec) int {
@@ -96,19 +81,23 @@ func TestTheEcrFlowOfANameAtTheLimitAppliesBothSecretsAsksAwsOnceAndDownloadsWit
 		}
 		return -1
 	}
-	read := func(secret, field string) cli.Rec {
-		return cli.CmdOf(cli.KubectlApp, "get", "secret", "--output=jsonpath={.data."+field+"}", "--namespace="+agentNs, "--", secret)
+	read := func(resource, name string) cli.Rec {
+		return cli.CmdOf(cli.KubectlApp, "get", resource, "--namespace="+agentNs, "--ignore-not-found", "--output=json", "--", name)
 	}
+	createInput := cli.CmdOf(cli.KubectlApp, "create", "--filename=-", "--output=jsonpath={.metadata.uid}/{.metadata.generation}")
 	steps := []cli.Rec{
-		cli.CmdOf(cli.KubectlApp, "apply", "--filename=workspace/"+group+"/ecrreposecret.yaml"),
-		cli.CmdOf(cli.KubectlApp, "get", "secret", "--namespace="+agentNs, "--", ecr),
-		read(ecr, "username"), read(ecr, "password"),
-		cli.CmdOf(cli.KubectlApp, "apply", "--filename=-"),
+		read("sealedsecrets.bitnami.com", ecr),
+		cli.CmdOf(cli.KubectlApp, "create", "--filename=workspace/"+group+"/ecrreposecret.yaml", "--output=jsonpath={.metadata.uid}/{.metadata.generation}"),
+		read("secret", ecr),
+		read("secret", group),
+		createInput,
 		cli.CmdOf(cli.HelmApp, "registry", "login", "--username=AWS", "--password-stdin", "--", "123456789012.dkr.ecr.us-east-1.amazonaws.com"),
 	}
-	// The plain Secret is neither waited for nor read back.
-	for _, c := range cmds {
-		if joined := strings.Join(c.Args, " "); strings.HasPrefix(joined, "get secret") && strings.HasSuffix(joined, "-- "+group) {
+	// The plain Secret is read once before its write (TPF-366) and neither
+	// waited for nor read back after it.
+	written := at(createInput)
+	for i, c := range cmds {
+		if joined := strings.Join(c.Args, " "); i > written && strings.HasPrefix(joined, "get secret") && strings.HasSuffix(joined, "-- "+group) {
 			t.Errorf("the repository Secret was read back: %v", c)
 		}
 	}
@@ -134,7 +123,7 @@ func TestTheEcrFlowOfANameAtTheLimitAppliesBothSecretsAsksAwsOnceAndDownloadsWit
 	// the apply; the token reaches the login by its input.
 	var repoInput, loginInput string
 	for _, c := range p.Full() {
-		if c.Program == cli.KubectlApp && len(c.Args) == 2 && c.Args[1] == "--filename=-" && c.InputLabel == "repository Secret" {
+		if c.Program == cli.KubectlApp && c.InputLabel == "repository Secret" {
 			repoInput = c.SecretInput
 		}
 		if c.Program == cli.HelmApp && len(c.Args) > 1 && c.Args[1] == "login" {

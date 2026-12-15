@@ -42,24 +42,8 @@ func blockManifest(t *testing.T, group, file string) string {
 // ecrAnswer answers the reads of the two Secrets of the ECR path, then as
 // the world does.
 func ecrAnswer(w world, group string) func(program string, args []string) (string, bool) {
-	ecr := "ecr-" + group
-	return func(program string, args []string) (string, bool) {
-		joined := strings.Join(args, " ")
-		if program == string(cli.KubectlApp) && strings.HasPrefix(joined, "get secret") && len(args) > 0 {
-			field := map[string]string{"{.data.url}": r2EcrUrl}
-			if args[len(args)-1] == ecr {
-				field["{.data.username}"], field["{.data.password}"] = "AKIDTEST", "sekret"
-			} else {
-				field["{.data.username}"], field["{.data.password}"] = "AWS", "tok-en"
-			}
-			for k, v := range field {
-				if strings.Contains(joined, k) {
-					return r2Base64(v), false
-				}
-			}
-		}
-		return w.answer(program, args)
-	}
+	// The cluster of the tests opens the ECR key pair (TPF-366).
+	return w.answer
 }
 
 func TestAManifestThatCannotBeWrittenFailsTheDeploymentWithOneEvent(t *testing.T) {

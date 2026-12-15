@@ -10,6 +10,14 @@ images:
 # start (README, The watcher: removing it by hand). The Secret rearm-watcher is
 # left in place.
 enableWatcher: true
+# adoptObjects: what a SealedSecret, Secret or Argo CD Application that is
+# there without a record of ReARM CD needs to be taken over (README, Objects
+# ReARM CD owns). KNOWN (the default): the labels of ReARM CD, no other agent's
+# annotation, and a chart of that deployment downloaded before by this
+# workspace. LABELLED: the labels and no other agent's annotation only; set it
+# for one start after a lost or new volume, check the lines "object adopted",
+# and set it back to KNOWN.
+adoptObjects: KNOWN
 watcherHelmVersion: "0.1.25"
 watcherHelmChart: "oci://registry.relizahub.com/library/rearm-watcher"
 # Adds --server-side=true --force-conflicts to helm upgrades issued by ReARM CD.

@@ -140,8 +140,8 @@ func TestEveryFunctionOfTheHelperClosesTheDirectoriesAndFilesItOpens(t *testing.
 	noLeak(t, "the last version", func(int) { GetLastHelmVersion(group) })
 	noLeak(t, "the app version", func(int) { SetHelmChartAppVersion(group, rd) })
 	noLeak(t, "a manifest", func(int) { writeManifest(group+"m.json", map[string]string{"a": "b"}) })
-	noLeak(t, "an argo application", func(int) { writeArgoApplication(group+"app.json", rd, "ns", group) })
-	noLeak(t, "an argo application without values", func(int) { writeArgoApplication(group+"app.json", rd, "ns", "workspace/none/") })
+	noLeak(t, "an argo application", func(int) { writeArgoApplication(group+"app.json", rd, "ns", group, "") })
+	noLeak(t, "an argo application without values", func(int) { writeArgoApplication(group+"app.json", rd, "ns", "workspace/none/", "") })
 	noLeak(t, "the custom values", func(int) {
 		answer, _ := json.Marshal(SecretPropsCliResponse{Properties: []ResolvedProperty{{Key: "CUSTOM_VALUES", Value: "a: b\n"}}})
 		record(t, func(c command, n int) (runResult, error) { return runResult{Stdout: string(answer)}, nil })

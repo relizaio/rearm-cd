@@ -29,6 +29,8 @@ var secretDoors = map[string][]string{
 	"secretEnvEntry":      {runnerFile},
 	"AWSCredentials":      {"cli/backup.go", "controller/aws.go"},
 	"plainSecretManifest": {"cli/watcher.go", "cli/cli.go"},
+	"decodeClusterObject": {"cli/owned.go"},
+	"loginFromBase64":     {"cli/owned.go"},
 }
 
 // secretVariableNames are read through secretFromEnv only.

@@ -12,56 +12,73 @@ import (
 
 const (
 	forbiddenPatch     = "Error from server (Forbidden): is forbidden: User cannot patch resource"
+	forbiddenUpdate    = "Error from server (Forbidden): is forbidden: User cannot update resource"
 	watcherDeploymentJ = `{"spec":{"template":{"spec":{"containers":[{"env":[{"name":"NAMESPACE","value":"ns-a"}]}]}}}}`
 )
 
 func isApplyOf(program string, args []string, file string) bool {
-	return program == "tools/kubectl" && len(args) == 2 && args[0] == "apply" && strings.HasSuffix(args[1], file)
+	return program == "tools/kubectl" && len(args) > 1 && args[0] == "apply" && strings.HasSuffix(args[1], file)
+}
+
+// isReplaceOf is the replace (an update) of a manifest file.
+func isReplaceOf(program string, args []string, file string) bool {
+	return program == "tools/kubectl" && len(args) > 1 && args[0] == "replace" && strings.HasSuffix(args[1], file)
 }
 
 // A role that lacks patch on Applications fails every deployment of the Argo
 // CD modes, of any credential type, with HELM_INSTALL and RBAC_FORBIDDEN, on
-// every pass.
+// every pass after the one that created the Application (TPF-366: the first
+// pass creates it).
 func TestInArgoModeAMissingPatchOnApplicationsFailsEveryDeploymentOfAnyCredentialType(t *testing.T) {
 	bullet := rolesBullet(t)
 	rig := newRolesRig(t, true, false)
-	for pass := 1; pass <= 2; pass++ {
+	for pass := 1; pass <= 3; pass++ {
 		p := rig.pass(func(program string, args []string) (string, bool) {
 			return forbiddenPatch, isApplyOf(program, args, "/argo-app.yaml")
 		})
 		for _, g := range []string{"ns-a---app1", "ns-a---app2", "ns-a---app3"} {
 			got := eventsOf(p, g)
+			if pass == 1 {
+				if len(got) != 0 {
+					t.Errorf("pass 1, %s: the create of the Application failed: %+v", g, got)
+				}
+				continue
+			}
 			if len(got) != 1 || got[0].Phase != "HELM_INSTALL" || got[0].FailureClass != "RBAC_FORBIDDEN" {
 				t.Errorf("pass %d, %s: events %+v", pass, g, got)
 				continue
 			}
 			// The bullet says so in the words of the event.
-			if !says(bullet, []string{"Applications", "every deployment, of any credential type", got[0].Phase, got[0].FailureClass}, []string{"patch"}) {
+			if !says(bullet, []string{"Applications", "every deployment, of any credential type", got[0].Phase, got[0].FailureClass, "after the one that created it"}, []string{"patch"}) {
 				t.Errorf("the bullet does not say that a missing patch on Applications fails every deployment with %s and %s", got[0].Phase, got[0].FailureClass)
 			}
 		}
 	}
 }
 
-// A role that lacks patch on the SealedSecrets fails the deployments with
-// credentials of type CREDS and ECR (whose sealed texts change on every pass)
-// with SECRETS and RBAC_FORBIDDEN; the deployment without credentials, whose
-// SealedSecret does not change, does not need the verb.
-func TestAMissingPatchOnSealedSecretsFailsTheDeploymentsWithCredentialsOnEveryPass(t *testing.T) {
+// TPF-366: a role that lacks update on the SealedSecrets fails every
+// deployment, of any credential type (the SealedSecret of each is replaced as
+// a whole on every pass), with SECRETS and RBAC_FORBIDDEN, on every pass after
+// the one that created it.
+func TestAMissingUpdateOnSealedSecretsFailsEveryDeploymentAfterTheFirstPass(t *testing.T) {
 	bullet := rolesBullet(t)
 	for _, argo := range []bool{false, true} {
 		rig := newRolesRig(t, argo, false)
-		for pass := 1; pass <= 2; pass++ {
+		for pass := 1; pass <= 3; pass++ {
 			p := rig.pass(func(program string, args []string) (string, bool) {
-				return forbiddenPatch, isApplyOf(program, args, "---app1/reposecret.yaml") || isApplyOf(program, args, "---app3/ecrreposecret.yaml")
+				return forbiddenUpdate, isReplaceOf(program, args, "/reposecret.yaml") || isReplaceOf(program, args, "/ecrreposecret.yaml")
 			})
-			for g, want := range map[string]int{"ns-a---app1": 1, "ns-a---app3": 1, "ns-a---app2": 0} {
+			want := 1
+			if pass == 1 {
+				want = 0
+			}
+			for _, g := range []string{"ns-a---app1", "ns-a---app2", "ns-a---app3"} {
 				got := eventsOf(p, g)
 				if len(got) != want || want == 1 && (got[0].Phase != "SECRETS" || got[0].FailureClass != "RBAC_FORBIDDEN") {
 					t.Errorf("argo %v, pass %d, %s: events %+v", argo, pass, g, got)
 				}
-				if want == 1 && len(got) == 1 && !says(bullet, []string{"`CREDS` or `ECR`", got[0].FailureClass, "on every pass"}, []string{"patch"}) {
-					t.Errorf("the bullet does not say that a missing patch fails CREDS and ECR with %s on every pass", got[0].FailureClass)
+				if want == 1 && len(got) == 1 && !says(bullet, []string{"every deployment, of any credential type", got[0].Phase, got[0].FailureClass, "after the one that created its SealedSecret"}, []string{"update"}) {
+					t.Errorf("the bullet does not say that a missing update fails every deployment with %s and %s", got[0].Phase, got[0].FailureClass)
 				}
 			}
 		}
@@ -110,7 +127,7 @@ func TestAMissingVerbOfHelmsStorageLeavesNoEventAndAMissingSecretVerbLeavesOne(t
 	}
 	rig = newRolesRig(t, false, false)
 	p = rig.pass(func(program string, args []string) (string, bool) {
-		return forbiddenPatch, program == "tools/kubectl" && len(args) == 2 && args[0] == "apply" && args[1] == "--filename=-"
+		return forbiddenUpdate, program == "tools/kubectl" && len(args) > 1 && args[0] == "create" && args[1] == "--filename=-"
 	})
 	got := eventsOf(p, "rearm-watcher")
 	if len(got) < 1 || got[0].Phase != "WATCHER_INSTALL" || got[0].FailureClass != "RBAC_FORBIDDEN" {

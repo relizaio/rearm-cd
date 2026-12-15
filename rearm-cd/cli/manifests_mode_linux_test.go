@@ -35,9 +35,9 @@ func TestANewManifestFileHasTheModeZeroSixHundredForEveryWriter(t *testing.T) {
 	dir := t.TempDir() + "/"
 	writeValues(t, dir, "a: 1\n")
 	for what, write := range map[string]func(path string) error{
-		"the repository secret": func(p string) error { return WriteRepositorySecret(p, rd, sealedAuth, goldenAgentNs, helmInfo) },
-		"the ECR key pair":      func(p string) error { return WriteEcrSecret(p, rd, sealedAuth, goldenAgentNs) },
-		"the Application":       func(p string) error { return writeArgoApplication(p, rd, "argocd", dir) },
+		"the repository secret": func(p string) error { return WriteRepositorySecret(p, rd, sealedAuth, goldenAgentNs, helmInfo, "") },
+		"the ECR key pair":      func(p string) error { return WriteEcrSecret(p, rd, sealedAuth, goldenAgentNs, "") },
+		"the Application":       func(p string) error { return writeArgoApplication(p, rd, "argocd", dir, "") },
 	} {
 		path := dir + "new-" + what
 		if err := write(path); err != nil {

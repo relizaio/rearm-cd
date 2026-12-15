@@ -16,6 +16,7 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN 
 package cli
 
 import (
+	"errors"
 	"os"
 	"time"
 )
@@ -67,9 +68,10 @@ func IsFirstArgoInstallDone(rd *RearmDeployment) bool {
 }
 
 func installArgoApplication(groupPath string, rd *RearmDeployment, argoNameSpace string) error {
-
 	applicationPath := groupPath + ArgoApplicationManifest
-	if err := writeArgoApplication(applicationPath, rd, SecretsNamespace, groupPath); err != nil {
+	// The manifest without a uid is written first: a values file that cannot
+	// be read fails the step before any command.
+	if err := writeArgoApplication(applicationPath, rd, SecretsNamespace, groupPath, ""); err != nil {
 		sugar.Errorw("Failed to write the Argo CD application",
 			"deploymentName", rd.Name.String(),
 			"namespace", rd.Namespace.String(),
@@ -77,17 +79,44 @@ func installArgoApplication(groupPath string, rd *RearmDeployment, argoNameSpace
 		return err
 	}
 	CreateNamespaceIfMissing(rd.Namespace.String())
-	if err := KubectlApply(applicationPath); err != nil {
-		// The Application was not written: the deployment is not recorded as
-		// installed, and the values file of the pass is removed so that the
-		// install stays due. The next pass has no earlier values to compare
-		// with, which counts as a change.
-		if rmErr := removeInDeployment(groupPath, ValuesDiff); rmErr != nil {
-			sugar.Error("Failed to remove the values diff file: ", rmErr)
-		}
-		return withPhase(err, PhaseHelmInstall)
+	_, err := ensureObject(objectSpec{
+		kind:      kindApplication,
+		namespace: SecretsNamespace,
+		name:      rd.Name.String(),
+		dir:       groupPath,
+		evidence:  LastVersionFile,
+		labelled:  true,
+		file:      applicationPath,
+		manifest: func(uid string) (Secret, error) {
+			if uid == "" {
+				// Written above.
+				return noSecret, nil
+			}
+			return noSecret, writeArgoApplication(applicationPath, rd, SecretsNamespace, groupPath, uid)
+		},
+	})
+	if err == nil {
+		return nil
 	}
-	return nil
+	var stepErr *PhaseError
+	if !IsObjectRefusal(err) && !errors.As(err, &stepErr) {
+		sugar.Errorw("Failed to write the Argo CD application",
+			"deploymentName", rd.Name.String(),
+			"namespace", rd.Namespace.String(),
+			"error", err)
+		return err
+	}
+	// The Application was not written: the deployment is not recorded as
+	// installed, and the values file of the pass is removed so that the
+	// install stays due. The next pass has no earlier values to compare
+	// with, which counts as a change.
+	if rmErr := removeInDeployment(groupPath, ValuesDiff); rmErr != nil {
+		sugar.Error("Failed to remove the values diff file: ", rmErr)
+	}
+	if IsObjectRefusal(err) {
+		return err
+	}
+	return withPhase(err, PhaseHelmInstall)
 }
 
 func installArgoCD() {

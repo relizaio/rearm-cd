@@ -124,7 +124,7 @@ func TestTheRepositorySealedSecretHoldsEveryFieldAsAJsonText(t *testing.T) {
 	dir := t.TempDir() + "/"
 	path := dir + RepositorySecretManifest
 	rd := goldenDeployment()
-	if err := WriteRepositorySecret(path, rd, sealedAuth, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd)); err != nil {
+	if err := WriteRepositorySecret(path, rd, sealedAuth, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd), ""); err != nil {
 		t.Fatal(err)
 	}
 	assertManifest(t, path, `{
@@ -133,20 +133,20 @@ func TestTheRepositorySealedSecretHoldsEveryFieldAsAJsonText(t *testing.T) {
   "metadata": {
     "name": "ns-a---shop",
     "namespace": "rearm-cd",
-    "annotations": {"sealedsecrets.bitnami.com/namespace-wide": "true"},
+    "annotations": {"sealedsecrets.bitnami.com/namespace-wide": "true", "reliza.io/agent-namespace": "rearm-cd"},
     "labels": {"reliza.io/type": "cdresource", "reliza.io/name": "ns-a---shop"}
   },
   "spec": {
     "encryptedData": {"username": "sealed-login", "password": "sealed-password"},
     "template": {
       "data": {"url": "registry.example.com/charts", "name": "ns-a---shop", "type": "helm", "enableOCI": "true"},
-      "metadata": {"labels": {"reliza.io/type": "cdresource", "reliza.io/name": "ns-a---shop", "argocd.argoproj.io/secret-type": "repository"}}
+      "metadata": {"annotations": {"reliza.io/agent-namespace": "rearm-cd"}, "labels": {"reliza.io/type": "cdresource", "reliza.io/name": "ns-a---shop", "argocd.argoproj.io/secret-type": "repository"}}
     }
   }
 }`)
 
 	classic := uncheckedDeployment(goldenName, goldenNs, goldenProduct, "https://charts.example.com/stable/shop", goldenVersion, goldenValues, goldenAppVer)
-	if err := WriteRepositorySecret(path, classic, sealedAuth, goldenAgentNs, GetHelmRepoInfoFromDeployment(classic)); err != nil {
+	if err := WriteRepositorySecret(path, classic, sealedAuth, goldenAgentNs, GetHelmRepoInfoFromDeployment(classic), ""); err != nil {
 		t.Fatal(err)
 	}
 	assertManifest(t, path, `{
@@ -155,14 +155,14 @@ func TestTheRepositorySealedSecretHoldsEveryFieldAsAJsonText(t *testing.T) {
   "metadata": {
     "name": "ns-a---shop",
     "namespace": "rearm-cd",
-    "annotations": {"sealedsecrets.bitnami.com/namespace-wide": "true"},
+    "annotations": {"sealedsecrets.bitnami.com/namespace-wide": "true", "reliza.io/agent-namespace": "rearm-cd"},
     "labels": {"reliza.io/type": "cdresource", "reliza.io/name": "ns-a---shop"}
   },
   "spec": {
     "encryptedData": {"username": "sealed-login", "password": "sealed-password"},
     "template": {
       "data": {"url": "https://charts.example.com/stable", "name": "ns-a---shop", "type": "helm", "enableOCI": "false"},
-      "metadata": {"labels": {"reliza.io/type": "cdresource", "reliza.io/name": "ns-a---shop", "argocd.argoproj.io/secret-type": "repository"}}
+      "metadata": {"annotations": {"reliza.io/agent-namespace": "rearm-cd"}, "labels": {"reliza.io/type": "cdresource", "reliza.io/name": "ns-a---shop", "argocd.argoproj.io/secret-type": "repository"}}
     }
   }
 }`)
@@ -171,7 +171,7 @@ func TestTheRepositorySealedSecretHoldsEveryFieldAsAJsonText(t *testing.T) {
 		e := goldenEntry()
 		e.Group = row.group
 		rd := decodedDeployment(t, e)
-		if err := WriteRepositorySecret(path, rd, sealedAuth, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd)); err != nil {
+		if err := WriteRepositorySecret(path, rd, sealedAuth, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd), ""); err != nil {
 			t.Fatalf("%q: %v", row.group, err)
 		}
 		m := manifestFile(t, path)
@@ -188,28 +188,24 @@ func TestTheRepositorySealedSecretHoldsEveryFieldAsAJsonText(t *testing.T) {
 	}
 }
 
-// T-3761: without credentials both sealed fields are present and null.
-func TestWithoutCredentialsTheSealedFieldsArePresentAndNull(t *testing.T) {
+// T-3761, as TPF-366 changes it (TPF-344 3.3): without credentials the
+// sealed data is an empty object, which is what the cluster stored for the
+// earlier nulls, and the text holds no null.
+func TestWithoutCredentialsTheSealedDataIsAnEmptyObject(t *testing.T) {
 	withAgentState(t)
 	path := t.TempDir() + "/" + RepositorySecretManifest
 	rd := goldenDeployment()
-	if err := WriteRepositorySecret(path, rd, ComponentAuth{Type: "NOCREDS"}, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd)); err != nil {
+	if err := WriteRepositorySecret(path, rd, ComponentAuth{Type: "NOCREDS"}, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd), ""); err != nil {
 		t.Fatal(err)
 	}
 	m := manifestFile(t, path)
 	enc, ok := field(m, "spec", "encryptedData").(map[string]any)
-	if !ok || len(enc) != 2 {
+	if !ok || len(enc) != 0 {
 		t.Fatalf("encryptedData %v", field(m, "spec", "encryptedData"))
 	}
-	for _, k := range []string{"username", "password"} {
-		v, present := enc[k]
-		if !present || v != nil {
-			t.Errorf("%s: present %v, value %v; want present and null", k, present, v)
-		}
-	}
 	data, _ := os.ReadFile(path)
-	if !strings.Contains(string(data), `"username": null`) || !strings.Contains(string(data), `"password": null`) {
-		t.Errorf("the nulls are not written as JSON null:\n%s", data)
+	if strings.Contains(string(data), "null") || !strings.Contains(string(data), `"encryptedData": {}`) {
+		t.Errorf("the sealed data is not an empty object:\n%s", data)
 	}
 }
 
@@ -217,7 +213,7 @@ func TestWithoutCredentialsTheSealedFieldsArePresentAndNull(t *testing.T) {
 func TestTheEcrSealedSecretIsNamedEcrAndHoldsTheWholeAddress(t *testing.T) {
 	withAgentState(t)
 	path := t.TempDir() + "/" + EcrSecretManifest
-	if err := WriteEcrSecret(path, goldenDeployment(), sealedAuth, goldenAgentNs); err != nil {
+	if err := WriteEcrSecret(path, goldenDeployment(), sealedAuth, goldenAgentNs, ""); err != nil {
 		t.Fatal(err)
 	}
 	assertManifest(t, path, `{
@@ -226,14 +222,14 @@ func TestTheEcrSealedSecretIsNamedEcrAndHoldsTheWholeAddress(t *testing.T) {
   "metadata": {
     "name": "ecr-ns-a---shop",
     "namespace": "rearm-cd",
-    "annotations": {"sealedsecrets.bitnami.com/namespace-wide": "true"},
+    "annotations": {"sealedsecrets.bitnami.com/namespace-wide": "true", "reliza.io/agent-namespace": "rearm-cd"},
     "labels": {"reliza.io/type": "cdresource", "reliza.io/name": "ecr-ns-a---shop"}
   },
   "spec": {
     "encryptedData": {"username": "sealed-login", "password": "sealed-password"},
     "template": {
       "data": {"url": "registry.example.com/charts/shop"},
-      "metadata": {"labels": {"reliza.io/name": "ecr-ns-a---shop", "reliza.io/type": "cdresource"}}
+      "metadata": {"annotations": {"reliza.io/agent-namespace": "rearm-cd"}, "labels": {"reliza.io/name": "ecr-ns-a---shop", "reliza.io/type": "cdresource"}}
     }
   }
 }`)
@@ -254,7 +250,7 @@ func TestTheArgoApplicationHoldsEveryFieldAndTheValuesText(t *testing.T) {
 	dir := t.TempDir() + "/"
 	path := dir + ArgoApplicationManifest
 	writeValues(t, dir, "\r\n\r\n  \r\na: 1\r\nb: 2\r\nc: 3\r\n\r\n \r\n")
-	if err := writeArgoApplication(path, goldenDeployment(), "argocd", dir); err != nil {
+	if err := writeArgoApplication(path, goldenDeployment(), "argocd", dir, ""); err != nil {
 		t.Fatal(err)
 	}
 	assertManifest(t, path, `{
@@ -263,6 +259,7 @@ func TestTheArgoApplicationHoldsEveryFieldAndTheValuesText(t *testing.T) {
   "metadata": {
     "name": "ns-a---shop",
     "namespace": "argocd",
+    "annotations": {"reliza.io/agent-namespace": "rearm-cd"},
     "finalizers": ["resources-finalizer.argocd.argoproj.io"],
     "labels": {"reliza.io/type": "cdresource", "reliza.io/name": "ns-a---shop"}
   },
@@ -280,7 +277,7 @@ func TestTheArgoApplicationHoldsEveryFieldAndTheValuesText(t *testing.T) {
 }`)
 
 	writeValues(t, dir, "")
-	if err := writeArgoApplication(path, goldenDeployment(), "argocd", dir); err != nil {
+	if err := writeArgoApplication(path, goldenDeployment(), "argocd", dir, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := field(manifestFile(t, path), "spec", "source", "helm", "values"); got != "" {
@@ -291,7 +288,7 @@ func TestTheArgoApplicationHoldsEveryFieldAndTheValuesText(t *testing.T) {
 	for _, row := range derivedNameRows {
 		e := goldenEntry()
 		e.Group = row.group
-		if err := writeArgoApplication(path, decodedDeployment(t, e), "argocd", dir); err != nil {
+		if err := writeArgoApplication(path, decodedDeployment(t, e), "argocd", dir, ""); err != nil {
 			t.Fatalf("%q: %v", row.group, err)
 		}
 		m := manifestFile(t, path)
@@ -344,7 +341,7 @@ func TestEveryShapeStaysOneStringInItsField(t *testing.T) {
 			}
 		}
 
-		if err := WriteRepositorySecret(path, rd, auth, s, oci); err != nil {
+		if err := WriteRepositorySecret(path, rd, auth, s, oci, ""); err != nil {
 			t.Fatal(err)
 		}
 		m := manifestFile(t, path)
@@ -353,13 +350,13 @@ func TestEveryShapeStaysOneStringInItsField(t *testing.T) {
 			{"spec", "template", "data", "name"}, {"spec", "template", "metadata", "labels", "reliza.io/name"}} {
 			check("the repository secret", m, s, keys...)
 		}
-		if err := WriteRepositorySecret(path, rd, auth, s, classic); err != nil {
+		if err := WriteRepositorySecret(path, rd, auth, s, classic, ""); err != nil {
 			t.Fatal(err)
 		}
 		check("the repository secret of a classic repository", manifestFile(t, path), s, "spec", "template", "data", "url")
 
 		ecr := uncheckedDeployment(goldenName, goldenNs, goldenProduct, s, goldenVersion, goldenValues, goldenAppVer)
-		if err := WriteEcrSecret(path, ecr, auth, s); err != nil {
+		if err := WriteEcrSecret(path, ecr, auth, s, ""); err != nil {
 			t.Fatal(err)
 		}
 		m = manifestFile(t, path)
@@ -369,7 +366,7 @@ func TestEveryShapeStaysOneStringInItsField(t *testing.T) {
 		}
 
 		writeValues(t, dir, s)
-		if err := writeArgoApplication(path, rd, s, dir); err != nil {
+		if err := writeArgoApplication(path, rd, s, dir, ""); err != nil {
 			t.Fatal(err)
 		}
 		m = manifestFile(t, path)
@@ -380,13 +377,13 @@ func TestEveryShapeStaysOneStringInItsField(t *testing.T) {
 		check("the application", m, s+"\n", "spec", "source", "helm", "values")
 		// The chart and the repository come from the address.
 		chartRd := uncheckedDeployment(goldenName, goldenNs, goldenProduct, "registry.example.com/"+s+"/x", goldenVersion, goldenValues, goldenAppVer)
-		if err := writeArgoApplication(path, chartRd, "argocd", dir); err != nil {
+		if err := writeArgoApplication(path, chartRd, "argocd", dir, ""); err != nil {
 			t.Fatal(err)
 		}
 		check("the application", manifestFile(t, path), "registry.example.com/"+s, "spec", "source", "repoURL")
 		if !strings.Contains(s, "/") {
 			chartRd = uncheckedDeployment(goldenName, goldenNs, goldenProduct, "registry.example.com/charts/"+s, goldenVersion, goldenValues, goldenAppVer)
-			if err := writeArgoApplication(path, chartRd, "argocd", dir); err != nil {
+			if err := writeArgoApplication(path, chartRd, "argocd", dir, ""); err != nil {
 				t.Fatal(err)
 			}
 			check("the application", manifestFile(t, path), s, "spec", "source", "chart")
@@ -401,7 +398,7 @@ func TestAValueThatLooksLikeANumberStaysAText(t *testing.T) {
 	path := dir + ArgoApplicationManifest
 	writeValues(t, dir, "a: 1\n")
 	rd := uncheckedDeployment("123---shop", "123", goldenProduct, goldenChartUri, "1.10", goldenValues, goldenAppVer)
-	if err := writeArgoApplication(path, rd, "argocd", dir); err != nil {
+	if err := writeArgoApplication(path, rd, "argocd", dir, ""); err != nil {
 		t.Fatal(err)
 	}
 	m := manifestFile(t, path)
@@ -441,14 +438,14 @@ func TestAManifestThatCannotBeWrittenIsAnErrorAndNoPanic(t *testing.T) {
 	helmInfo := GetHelmRepoInfoFromDeployment(rd)
 	writers := map[string]func(dir string) error{
 		RepositorySecretManifest: func(dir string) error {
-			return WriteRepositorySecret(dir+RepositorySecretManifest, rd, sealedAuth, goldenAgentNs, helmInfo)
+			return WriteRepositorySecret(dir+RepositorySecretManifest, rd, sealedAuth, goldenAgentNs, helmInfo, "")
 		},
 		EcrSecretManifest: func(dir string) error {
-			return WriteEcrSecret(dir+EcrSecretManifest, rd, sealedAuth, goldenAgentNs)
+			return WriteEcrSecret(dir+EcrSecretManifest, rd, sealedAuth, goldenAgentNs, "")
 		},
 		ArgoApplicationManifest: func(dir string) error {
 			writeValues(t, dir, "a: 1\n")
-			return writeArgoApplication(dir+ArgoApplicationManifest, rd, "argocd", dir)
+			return writeArgoApplication(dir+ArgoApplicationManifest, rd, "argocd", dir, "")
 		},
 	}
 	for what, write := range writers {

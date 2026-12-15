@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"go.uber.org/zap/zaptest/observer"
@@ -51,6 +52,7 @@ type PassRecorder struct {
 	r       *recorder
 	events  []DeployFailure
 	watched []string
+	cluster *fakeCluster
 }
 
 // RecordPass replaces the runner for one test. answer gives a command's
@@ -88,9 +90,81 @@ func RecordPassErr(t *testing.T, answer func(program string, args []string) (str
 		if failed {
 			return failWith(out, stderr)
 		}
+		// The objects of the agent live in the recorder's cluster, unless the
+		// test's answer gives an output of its own.
 		return runResult{Stdout: out}, nil
 	})
+	// One cluster per test: the passes of a test read what earlier passes
+	// wrote, as passes over one cluster do.
+	p.r.cluster = clusterOf(t)
+	p.cluster = p.r.cluster
 	return p
+}
+
+// testClusters holds the cluster of each test that records passes.
+var testClusters sync.Map
+
+func clusterOf(t *testing.T) *fakeCluster {
+	if v, ok := testClusters.Load(t); ok {
+		return v.(*fakeCluster)
+	}
+	fc := newFakeCluster(t)
+	testClusters.Store(t, fc)
+	t.Cleanup(func() { testClusters.Delete(t) })
+	return fc
+}
+
+// Cluster is the cluster of the tests that the pass reads and writes.
+func (p *PassRecorder) Cluster() *FakeCluster { return p.cluster }
+
+// FakeCluster is the cluster of the tests (owned_rig_test.go).
+type FakeCluster = fakeCluster
+
+// Put puts an object, given as JSON, into the cluster.
+func (fc *fakeCluster) Put(resource, namespace, name, text string) {
+	fc.put(resource, namespace, name, text)
+}
+
+// Get is an object of the cluster, or nil.
+func (fc *fakeCluster) Get(resource, namespace, name string) map[string]any {
+	return fc.get(resource, namespace, name)
+}
+
+// Remove takes an object out of the cluster.
+func (fc *fakeCluster) Remove(resource, namespace, name string) { fc.remove(resource, namespace, name) }
+
+// Writes are the writes of one verb: create, replace or apply.
+func (fc *fakeCluster) Writes(verb string) []ClusterWrite { return fc.writesOf(verb) }
+
+// ClusterWrite is one write the cluster received.
+type ClusterWrite = clusterWrite
+
+// SetUnsealed sets the data the controller puts into the Secrets it makes.
+func (fc *fakeCluster) SetUnsealed(data map[string]string) { fc.unsealed = data }
+
+// SetUnsealedFor sets the data the controller puts into the Secret of one name.
+func (fc *fakeCluster) SetUnsealedFor(name string, data map[string]string) {
+	if fc.unsealedByName == nil {
+		fc.unsealedByName = map[string]map[string]string{}
+	}
+	fc.unsealedByName[name] = data
+}
+
+// SetControllerOff makes the controller make no Secret and write no status.
+func (fc *fakeCluster) SetControllerOff(off bool) { fc.controllerOff = off }
+
+// ResetObjectState forgets the counts of the objects, as after a start, and
+// sets the adoption setting for one test.
+func ResetObjectState(t *testing.T, mode AdoptionMode) {
+	t.Helper()
+	// A new workspace stands beside a new cluster.
+	testClusters.Delete(t)
+	origAdopt := AdoptObjects
+	AdoptObjects = mode
+	objectCountsMu.Lock()
+	passObjectCounts, lastObjectCounts = objectCounts{}, nil
+	objectCountsMu.Unlock()
+	t.Cleanup(func() { AdoptObjects = origAdopt })
 }
 
 // WatcherLists are the namespace lists of the watcher's installs, read from

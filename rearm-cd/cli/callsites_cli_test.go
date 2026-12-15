@@ -90,45 +90,6 @@ func TestDeliverableSecretsAreAskedWithEachValueInItsFlag(t *testing.T) {
 	})
 }
 
-func TestSecretWaitRunsUntilTheSecretIsThereOrTheLimit(t *testing.T) {
-	withAgentState(t)
-	r := record(t, func(_ command, n int) (runResult, error) {
-		if n < 2 {
-			return failWith("", "NotFound")
-		}
-		return runResult{Stdout: "secret"}, nil
-	})
-	golden := func(name string) rec {
-		return cmdOf(KubectlApp, "get", "secret", "--namespace="+goldenAgentNs, "--", name)
-	}
-	WaitUntilSecretCreated(goldenName, goldenAgentNs)
-	assertCommands(t, r, golden(goldenName), golden(goldenName), golden(goldenName))
-
-	forShapes(t, func(t *testing.T, s string) {
-		r.reset()
-		r.answer = nil
-		WaitUntilSecretCreated(s, goldenAgentNs)
-		assertCommands(t, r, golden(s))
-	})
-
-	origTimeout := commandTimeout
-	commandTimeout = func() time.Duration { return 50 * time.Millisecond }
-	t.Cleanup(func() { commandTimeout = origTimeout })
-	waitBeforeRetry = func(time.Duration) { time.Sleep(time.Millisecond) }
-	r.reset()
-	r.answer = func(command, int) (runResult, error) { return failWith("", "NotFound") }
-	logs := observeLog(t)
-	start := time.Now()
-	WaitUntilSecretCreated(goldenName, goldenAgentNs)
-	if time.Since(start) < 50*time.Millisecond || len(r.cmds) < 2 {
-		t.Fatalf("returned after %s and %d tries", time.Since(start), len(r.cmds))
-	}
-	errs := logs.FilterLevelExact(zapcore.ErrorLevel).All()
-	if len(errs) != 1 || !strings.Contains(errs[0].Message, "timed out after") {
-		t.Fatalf("expected one error entry, got %v", logs.All())
-	}
-}
-
 func TestDeployFailuresAreReportedThroughAFileThatExistsDuringTheCall(t *testing.T) {
 	DrainDeployFailures()
 	seen := false

@@ -91,8 +91,9 @@ func snapshot(t *testing.T, dir string) map[string]string {
 			return err
 		}
 		rel, _ := filepath.Rel(dir, p)
-		// The manifests are the pass's own, written before the download.
-		if rel == "." || rel == "watcher" || strings.HasPrefix(rel, "watcher/") || rel == ".pull" || strings.HasPrefix(rel, ".pull/") || filepath.Base(rel) == "reposecret.yaml" || filepath.Base(rel) == "ecrreposecret.yaml" {
+		// The manifests and the record of the agent's objects (TPF-366) are the
+		// pass's own, written before the download.
+		if rel == "." || rel == "watcher" || strings.HasPrefix(rel, "watcher/") || rel == ".pull" || strings.HasPrefix(rel, ".pull/") || filepath.Base(rel) == "reposecret.yaml" || filepath.Base(rel) == "ecrreposecret.yaml" || filepath.Base(rel) == "objects.json" {
 			return nil
 		}
 		switch {

@@ -76,8 +76,8 @@ func TestTheBulletSaysTheApplicationOfEveryDeploymentIsAppliedOnEveryPass(t *tes
 			}
 		}
 	}
-	s := sentenceOf(t, bullet, "applies the Application")
-	mustHold(t, s, "With Argo CD the agent applies the "+strings.Join(kindWords["Application"], "")+" of every deployment on every pass, so there a missing `patch` on Applications fails every deployment, of any credential type, with `HELM_INSTALL` and `RBAC_FORBIDDEN`")
+	s := sentenceOf(t, bullet, "writes the Application")
+	mustHold(t, s, "With Argo CD the agent writes the "+strings.Join(kindWords["Application"], "")+" of every deployment on every pass, so there a missing `patch` on Applications fails every deployment, of any credential type, with `HELM_INSTALL` and `RBAC_FORBIDDEN`")
 }
 
 // The cleanup deletes with a selector, in the namespace of the registry
@@ -143,7 +143,7 @@ func TestTheBulletSaysWhereTheWatcherLivesAndWhatItsStepNeeds(t *testing.T) {
 		}
 	}
 	mustHold(t, sentenceOf(t, bullet, "The watcher is a separate matter"), "The watcher is a separate matter and lives in the agent's own namespace, which is the same as the namespace above only in standalone mode")
-	mustHold(t, sentenceOf(t, bullet, "`rearm-watcher`"), "the agent reads and writes the Secret `rearm-watcher` (`get`, `create` and `patch`)", "(Helm's release storage) in that namespace, besides what the watcher chart itself creates")
+	mustHold(t, sentenceOf(t, bullet, "`rearm-watcher`"), "the agent reads and writes the Secret `rearm-watcher` (`get`, `create` and `update`)", "(Helm's release storage) in that namespace, besides what the watcher chart itself creates")
 }
 
 // What a missing verb of the watcher's Secret does is the event of the pass;
@@ -152,7 +152,7 @@ func TestTheBulletSaysWhatAMissingVerbOfTheWatchersStepDoes(t *testing.T) {
 	bullet := rolesBullet(t)
 	rig := newRolesRig(t, false, false)
 	p := rig.pass(func(program string, args []string) (string, bool) {
-		return forbiddenPatch, program == "tools/kubectl" && len(args) == 2 && args[0] == "apply" && args[1] == "--filename=-"
+		return forbiddenUpdate, program == "tools/kubectl" && len(args) > 1 && args[0] == "create" && args[1] == "--filename=-"
 	})
 	got := eventsOf(p, "rearm-watcher")
 	if len(got) < 1 {

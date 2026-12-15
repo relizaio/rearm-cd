@@ -98,7 +98,7 @@ func TestNoCallOfTheAgentOpensAPipeWhereAFileBelongs(t *testing.T) {
 			DeleteObsoleteDeployment(uncheckedName("ns-a---web-shop"), ReleaseOwners{})
 		}},
 		{"the values of the Argo application", InstallValues, func(t *testing.T, dir string) {
-			if err := writeArgoApplication(dir+"app.json", rd, "ns", dir); err == nil {
+			if err := writeArgoApplication(dir+"app.json", rd, "ns", dir, ""); err == nil {
 				t.Error("an application was written from a pipe")
 			}
 		}},

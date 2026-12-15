@@ -10,7 +10,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 )
 
 const ecrAddressSentence = "refused by rearm-cd before any credentials are used, rule ECR_ADDRESS." +
@@ -27,7 +26,7 @@ func TestAFailedWriteOfTheApplicationIsAFailureAndLeavesTheInstallDue(t *testing
 	writeFile(t, dir+InstallValues, "a: 1\n")
 	writeFile(t, dir+ValuesDiff, "a: 1\n")
 	record(t, func(c command, _ int) (runResult, error) {
-		if len(c.args) > 0 && c.args[0] == "apply" {
+		if writesObject(c) {
 			return failWith("", "Error from server (Forbidden): applications.argoproj.io is forbidden")
 		}
 		return runResult{}, nil
@@ -52,84 +51,6 @@ func TestAFailedWriteOfTheApplicationIsAFailureAndLeavesTheInstallDue(t *testing
 	}
 	if _, statErr := os.Stat(dir + ValuesDiff); statErr != nil {
 		t.Fatalf("a good write removed the values file: %v", statErr)
-	}
-}
-
-// T-4102: the wait for the Secret ends after 60 seconds by the clock of the
-// test, with one error that says so, and the cause is TIMEOUT.
-func TestTheWaitForTheSecretEndsAfterSixtySecondsWithATimeout(t *testing.T) {
-	withAgentState(t)
-	r := record(t, func(command, int) (runResult, error) { return failWith("", "NotFound") })
-	base := time.Unix(1_700_000_000, 0)
-	now := base
-	origClock := clockNow
-	clockNow = func() time.Time { return now }
-	t.Cleanup(func() { clockNow = origClock })
-	waitBeforeRetry = func(d time.Duration) { now = now.Add(d) }
-
-	err := WaitUntilSecretCreated(goldenName, goldenAgentNs)
-	pe, ok := err.(*PhaseError)
-	if !ok || pe.Phase != PhaseSecrets || pe.Error() != "timed out after 60s waiting for the sealed-secrets controller" {
-		t.Fatalf("the error %#v", err)
-	}
-	if now.Sub(base) != 60*time.Second || len(r.cmds) != 60 {
-		t.Fatalf("the wait lasted %s with %d tries", now.Sub(base), len(r.cmds))
-	}
-	if got := ClassifyFailure(err.Error()); got != ClassTimeout {
-		t.Fatalf("the cause %s", got)
-	}
-}
-
-// T-4103: a read that fails, a login that is empty and a password that is
-// empty are errors of the phase SECRETS before any program of helm starts.
-func TestAReadThatFailsOrHoldsNoLoginOrPasswordIsAnError(t *testing.T) {
-	withAgentState(t)
-	t.Cleanup(clearSecretSetsForTest)
-	address := uncheckedAddress(goldenChartUri)
-	for name, answer := range map[string]func(c command) (runResult, error){
-		"the read of the password fails": func(c command) (runResult, error) {
-			if strings.Contains(c.args[2], ".data.password") {
-				return failWith("", "Error from server (Forbidden): secrets is forbidden")
-			}
-			return runResult{Stdout: b64("user")}, nil
-		},
-		"the read of the login fails": func(c command) (runResult, error) {
-			return failWith("", "Error from server (NotFound)")
-		},
-		"the login is empty": func(c command) (runResult, error) {
-			if strings.Contains(c.args[2], ".data.username") {
-				return runResult{Stdout: ""}, nil
-			}
-			return runResult{Stdout: b64("pass")}, nil
-		},
-		"the password is empty": func(c command) (runResult, error) {
-			if strings.Contains(c.args[2], ".data.password") {
-				return runResult{Stdout: ""}, nil
-			}
-			return runResult{Stdout: b64("user")}, nil
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := record(t, func(c command, _ int) (runResult, error) { return answer(c) })
-			creds, err := ResolveHelmAuthSecret(goldenName, CredentialsCreds, address)
-			pe, ok := err.(*PhaseError)
-			if !ok || pe.Phase != PhaseSecrets {
-				t.Fatalf("the error %#v", err)
-			}
-			if creds.Login != "" || !creds.Password.IsEmpty() || creds.Url != "" {
-				t.Fatalf("credentials came with the error: %+v", creds)
-			}
-			for _, c := range r.cmds {
-				if c.Program == HelmApp {
-					t.Fatalf("helm was started: %v", c)
-				}
-			}
-		})
-	}
-	// The one sentence of an empty login or password.
-	record(t, func(c command, _ int) (runResult, error) { return runResult{}, nil })
-	if _, err := ResolveHelmAuthSecret(goldenName, CredentialsEcr, address); err == nil || err.Error() != "the Secret holds no login or no password" {
-		t.Fatalf("the error %v", err)
 	}
 }
 
@@ -278,7 +199,7 @@ func TestTheDetailOfAFailedWritePassesTheOutputRule(t *testing.T) {
 	dir := t.TempDir() + "/"
 	writeFile(t, dir+InstallValues, "a: 1\n")
 	record(t, func(c command, _ int) (runResult, error) {
-		if len(c.args) > 0 && c.args[0] == "apply" {
+		if writesObject(c) {
 			return failWith("", "Error from server (Invalid): error when patching: patch: {\"spec\":{\"source\":{\"helm\":{\"values\":\"password: MARKER-04\"}}}}\n"+
 				"for: applications.argoproj.io is invalid")
 		}
@@ -305,33 +226,5 @@ func TestAMissingResourceTypeIsAMissingPrecondition(t *testing.T) {
 		if got := ClassifyFailure(text); got != ClassPreconditionMissing {
 			t.Errorf("%q gave %s", text, got)
 		}
-	}
-}
-
-// T-4113: under dry run the write is not run and not an error, and the wait
-// and the reads run: the download gets the login.
-func TestUnderDryRunTheWriteIsNotRunAndTheReadsAre(t *testing.T) {
-	withAgentState(t)
-	t.Cleanup(clearSecretSetsForTest)
-	DryRun = true
-	r := record(t, func(c command, _ int) (runResult, error) {
-		if len(c.args) > 2 && strings.HasPrefix(c.args[2], "--output=jsonpath={.data.password}") {
-			return runResult{Stdout: b64("pass")}, nil
-		}
-		return runResult{Stdout: b64("user")}, nil
-	})
-	logs := observeLog(t)
-	if err := KubectlApply(goldenDir + "reposecret.yaml"); err != nil {
-		t.Fatal(err)
-	}
-	if len(r.cmds) != 0 || len(logHolding(logs, "DRY_RUN: would execute: tools/kubectl apply --filename="+goldenDir+"reposecret.yaml")) != 1 {
-		t.Fatalf("%d commands, log %v", len(r.cmds), logs.All())
-	}
-	if err := WaitUntilSecretCreated(goldenName, goldenAgentNs); err != nil {
-		t.Fatal(err)
-	}
-	creds, err := ResolveHelmAuthSecret(goldenName, CredentialsCreds, uncheckedAddress(goldenChartUri))
-	if err != nil || creds.Login != "user" || creds.Password.reveal() != "pass" {
-		t.Fatalf("%+v %v", creds, err)
 	}
 }
