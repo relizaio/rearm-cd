@@ -211,7 +211,7 @@ func TestTheWatchersSecretIsCreatedReplacedAdoptedOrRefused(t *testing.T) {
 // T-4186: the watcher's Secret after a switch-off: no record and no version
 // file. KNOWN: no write, no helm, no version file, one event WATCHER_INSTALL
 // with the sentence of OBJECT_NOT_OWN for a Secret. LABELLED: adopted, the
-// replace by stdin with its uid, then the install.
+// replace by stdin with its uid, then the pull of the chart and the install.
 func TestTheWatchersSecretAfterASwitchOffIsRefusedUnlessLabelled(t *testing.T) {
 	for _, mode := range []AdoptionMode{AdoptKnown, AdoptLabelled} {
 		t.Run(string(mode), func(t *testing.T) {
@@ -241,7 +241,8 @@ func TestTheWatchersSecretAfterASwitchOffIsRefusedUnlessLabelled(t *testing.T) {
 				}
 				return
 			}
-			if len(logHolding(logs, "object adopted")) != 1 || len(helm) != 1 || len(events) != 0 {
+			// The pull of the watcher's chart (TPF-371), then the install.
+			if len(logHolding(logs, "object adopted")) != 1 || len(helm) != 2 || helm[0].Args[0] != "pull" || helm[1].Args[0] != "upgrade" || len(events) != 0 {
 				t.Fatalf("adopted lines %d, helm %v, events %+v", len(logHolding(logs, "object adopted")), helm, events)
 			}
 			var m map[string]any

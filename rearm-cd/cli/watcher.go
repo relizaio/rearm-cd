@@ -274,10 +274,12 @@ func writeWatcherValues(namespaces, rearmUri string) error {
 	return writeErr
 }
 
-// installWatcherRoutine applies the watcher's Secret, writes the values file
-// and runs helm upgrade --install, up to three times. It says whether Helm
-// was tried: when the values file cannot be written, Helm is not started in
-// this pass and the next pass tries again.
+// installWatcherRoutine applies the watcher's Secret, puts the watcher's chart
+// in place (ensureWatcherChart), writes the values file and runs helm upgrade
+// --install with the stored chart archive, up to three times. It says whether
+// Helm was tried: when the chart is refused or cannot be pulled, or the values
+// file cannot be written, Helm is not started in this pass and the next pass
+// tries again.
 func installWatcherRoutine(namespacesForWatcherStr string) bool {
 	if err := applyWatcherSecret(); err != nil {
 		// The Secret is the watcher's key to the hub: without it the upgrade
@@ -296,6 +298,13 @@ func installWatcherRoutine(namespacesForWatcherStr string) bool {
 	if len(rearmUri) < 1 {
 		sugar.Fatal("URI environment variable must be defined for watcher installation")
 	}
+	// The chart is pulled and compared with watcherHelmDigest before the
+	// values file is written. A chart that is refused, or that could not be
+	// pulled, writes no values file, starts no Helm and leaves no record.
+	chartFile, ok := ensureWatcherChart()
+	if !ok {
+		return false
+	}
 	// Under dry run the values file is not written: the install is named in
 	// the log once and nothing is started.
 	if !DryRun {
@@ -311,8 +320,7 @@ func installWatcherRoutine(namespacesForWatcherStr string) bool {
 			words(helmForceConflictsArgs()...).
 			opt("--namespace", RearmCdNamespace).
 			opt("--values", watcherValuesFile).
-			opt("--version", watcherHelmVersion).
-			values(watcherReleaseName, watcherHelmChart).
+			values(watcherReleaseName, chartFile).
 			build())
 		if err == nil {
 			watcherInstalled = true
@@ -513,4 +521,167 @@ func onlyExistingNamespaces(namespacesForWatcher *map[string]bool) *map[string]b
 		}
 	}
 	return &filtered
+}
+
+// watcherChartKey is the key of the watcher's chart on the line chart refused.
+const watcherChartKey = "watcher"
+
+// reasonNotADigest is the reason of a watcherHelmDigest that is no
+// <algorithm>:<hexadecimal value> text at all.
+const reasonNotADigest = "not a digest"
+
+// watcherDigests reads watcherHelmDigest, <algorithm>:<hexadecimal value>. It
+// gives the digest, or the reason it cannot be compared: a text that is no
+// digest, only md5 or sha1, or a value of the wrong length. No text is read as
+// "no digest": the variable absent or empty is the default of cli.go.
+func watcherDigests(text string) (Digests, string) {
+	ds, err := parseWatcherDigest(text)
+	if err != nil {
+		return ds, reasonNotADigest
+	}
+	if reason, none := noUsableDigestReason(ds); none {
+		return ds, reason
+	}
+	return ds, ""
+}
+
+// watcherRefusal is a pulled watcher chart that matched no digest: what was
+// asked for and when, for the ten-minute limit.
+type watcherRefusal struct {
+	address, version, digest string
+	at                       time.Time
+	err                      *digestMismatchError
+}
+
+var (
+	watcherRefusalMu sync.Mutex
+	watcherRefused   *watcherRefusal
+)
+
+// heldWatcherRefusal gives the refusal of a pull of the same chart, version
+// and digest less than ten minutes ago, during which nothing is pulled.
+func heldWatcherRefusal(address string) (*digestMismatchError, bool) {
+	watcherRefusalMu.Lock()
+	defer watcherRefusalMu.Unlock()
+	r := watcherRefused
+	if r == nil || r.address != address || r.version != watcherHelmVersion || r.digest != watcherHelmDigest ||
+		chartClock().Sub(r.at) >= refusedPullWait {
+		return nil, false
+	}
+	return r.err, true
+}
+
+func rememberWatcherRefusal(address string, err *digestMismatchError) {
+	watcherRefusalMu.Lock()
+	defer watcherRefusalMu.Unlock()
+	if err == nil {
+		watcherRefused = nil
+		return
+	}
+	watcherRefused = &watcherRefusal{address: address, version: watcherHelmVersion, digest: watcherHelmDigest,
+		at: chartClock(), err: err}
+}
+
+// ensureWatcherChart puts the watcher's chart in place before an install: it
+// pulls the chart at watcherHelmVersion into workspace/watcher/.pull/pad/out,
+// looks at what came out (one regular .tgz of at most maxArchiveBytes),
+// compares it with watcherHelmDigest and only then stores it as
+// workspace/watcher/<chart>.tgz. It gives that path and true when the watcher
+// may be installed from it. A digest that cannot be compared refuses the
+// chart before the pull; an archive that matches no digest is refused and not
+// pulled again for ten minutes while chart, version and digest stay the same.
+// A refusal is one line chart refused with the key watcher and the rule
+// CHART_DIGEST, on every pass; it is not reported to ReARM. Under DRY_RUN nothing is pulled or compared and
+// the path is given for the logged install.
+func ensureWatcherChart() (string, bool) {
+	address, err := parseChartAddress(watcherHelmChart, false)
+	if err != nil {
+		sugar.Errorw("the watcher's chart address is refused; the watcher is not installed in this pass",
+			"error", err)
+		return "", false
+	}
+	chart := address.Part().String()
+	stored := watcherPath + chart + ".tgz"
+	if DryRun {
+		return stored, true
+	}
+	ds, reason := watcherDigests(watcherHelmDigest)
+	if reason != "" {
+		// The watcher's chart always has a digest (D17): a text that cannot be
+		// compared refuses it under CHART_DIGEST, with the reason, and is never
+		// read as "no digest".
+		sugar.Warnw("chart refused",
+			"key", watcherChartKey,
+			"namespace", RearmCdNamespace,
+			"rule", string(RuleChartDigest),
+			"reason", reason)
+		return "", false
+	}
+	if held, ok := heldWatcherRefusal(address.String()); ok {
+		logWatcherMismatch(held)
+		return "", false
+	}
+	d, err := ensureDeployment(watcherPath)
+	if err == nil {
+		defer d.Close()
+		err = d.downloadWatcherChart(address, chart, ds)
+	}
+	var mismatch *digestMismatchError
+	if errors.As(err, &mismatch) {
+		rememberWatcherRefusal(address.String(), mismatch)
+		logWatcherMismatch(mismatch)
+		return "", false
+	}
+	if err != nil {
+		sugar.Errorw("the watcher's chart could not be pulled; the watcher is not installed in this pass",
+			"error", err)
+		return "", false
+	}
+	rememberWatcherRefusal(address.String(), nil)
+	return stored, true
+}
+
+// downloadWatcherChart pulls the watcher's chart into the download directory,
+// looks at what came out, compares it with the digests and stores it as
+// <chart>.tgz. The download directory goes on every way out; nothing of the
+// watcher's directory changes before the archive matched.
+func (d *deploymentDir) downloadWatcherChart(address ChartAddress, chart string, ds Digests) error {
+	defer d.removeAll(downloadDirName)
+	if err := d.freshDownloadDir(); err != nil {
+		return err
+	}
+	if _, err := run(newCommand(HelmApp, "pull").
+		opt("--version", watcherHelmVersion).
+		opt("--destination", d.path+downloadDestination).
+		values(address.String()).
+		build()); err != nil {
+		return err
+	}
+	pulled, err := d.checkDownload()
+	if err != nil {
+		return err
+	}
+	data, err := d.readArchive(downloadDestination + "/" + pulled)
+	if err != nil {
+		return err
+	}
+	if _, err := compareArchive(data, ds); err != nil {
+		return err
+	}
+	return d.storeDownload(pulled, chart)
+}
+
+// logWatcherMismatch is the line of a watcher chart that matched no digest,
+// with the computed digest and the named one in full.
+func logWatcherMismatch(e *digestMismatchError) {
+	var named []string
+	for _, n := range e.named {
+		named = append(named, n.Algorithm()+":"+strings.ToLower(n.Hex()))
+	}
+	sugar.Warnw("chart refused",
+		"key", watcherChartKey,
+		"namespace", RearmCdNamespace,
+		"rule", string(RuleChartDigest),
+		"computed", e.algorithm+":"+e.computed,
+		"named", named)
 }

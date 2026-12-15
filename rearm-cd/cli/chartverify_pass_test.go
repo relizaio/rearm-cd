@@ -223,8 +223,10 @@ func ofTheDeployment(cmds []cli.Rec) []cli.Rec {
 	return out
 }
 
+// isPull tells whether a command is the pull of a deployment's chart; the pull
+// of the watcher's chart is not one.
 func isPull(c cli.Rec) bool {
-	return c.Program == cli.HelmApp && len(c.Args) > 0 && c.Args[0] == "pull"
+	return c.Program == cli.HelmApp && len(c.Args) > 0 && c.Args[0] == "pull" && !cli.IsWatcherPull(c)
 }
 
 func pullsIn(cmds []cli.Rec) int {

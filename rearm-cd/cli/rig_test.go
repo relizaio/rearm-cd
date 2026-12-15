@@ -193,6 +193,9 @@ func record(t *testing.T, answer func(c command, n int) (runResult, error)) *rec
 			Env:         c.environment(),
 			SecretOut:   c.secretOut,
 		})
+		if watcherPullLeaves != nil && isWatcherPull(c) {
+			return leaveWatcherChart(c)
+		}
 		res, err := runResult{}, error(nil)
 		if r.answer != nil {
 			res, err = r.answer(c, n)
@@ -324,6 +327,7 @@ func withAgentState(t *testing.T) {
 	ForceConflicts = false
 	argoInfo = ArgoInfo{}
 	resetWalkedCharts()
+	withWatcherChartRig(t)
 	t.Cleanup(func() {
 		SecretsNamespace, RearmCdNamespace, DryRun, ForceConflicts, argoInfo = origSecrets, origAgent, origDry, origForce, origArgo
 	})

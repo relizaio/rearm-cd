@@ -273,6 +273,10 @@ var markerRows = []markerRow{
 		withWatcherConfig(t, "", "0.1.25", "oci://registry.example.com/library/rearm-watcher")
 		installWatcherRoutine("a")
 	}},
+	{"cli/watcher.go", "downloadWatcherChart", 1, func(t *testing.T, _ *markerRun) {
+		withWatcherConfig(t, "", "0.1.25", "oci://registry.example.com/library/rearm-watcher")
+		ensureWatcherChart()
+	}},
 	{"cli/watcher.go", "listClusterNamespaces", 1, func(t *testing.T, _ *markerRun) { listClusterNamespaces() }},
 	{"cli/watcher.go", "uninstallRecordedWatcher", 1, func(t *testing.T, _ *markerRun) { uninstallRecordedWatcher() }},
 	{"cli/watcher.go", "watcherDeploymentPresent", 1, func(t *testing.T, _ *markerRun) { watcherDeploymentPresent() }},

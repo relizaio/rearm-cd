@@ -86,7 +86,7 @@ func TestAnEmptyAddressEndsTheAgentAfterTheSecretStepAndBeforeAnyFile(t *testing
 		if got := readWatcherValues(t)["rearmUri"]; got != uri {
 			t.Fatalf("address %q, want %q", got, uri)
 		}
-		if got := helmOnly(r); len(got) != 1 {
+		if got := watcherInstalls(r); len(got) != 1 {
 			t.Fatalf("helm commands %v", got)
 		}
 	}
@@ -229,8 +229,9 @@ func TestEveryWatcherStepIsInTheNamespaceOfTheAgentNotOfTheSecrets(t *testing.T)
 		cmdOf(KubectlApp, "get", "deployment", "rearm-watcher-deployment", "--namespace=agents-1", "--output=json"),
 		watcherSecretRead("agents-1"),
 		createFromInput,
+		watcherPullOf("0.1.25", goldenWatcherChart),
 		cmdOf(HelmApp, "upgrade", "--install", "--namespace=agents-1", "--values=workspace/watcher/values.json",
-			"--version=0.1.25", "--", "rearm-watcher", goldenWatcherChart))
+			"--", "rearm-watcher", "workspace/watcher/rearm-watcher.tgz"))
 	assertWatcherSecretInput(t, r.cmds[2].SecretInput, "agents-1", "id-1", "key-1")
 
 	withWatcherSwitch(t, false)
@@ -273,10 +274,12 @@ func TestEveryWatcherStepIsInTheNamespaceOfTheAgentNotOfTheSecrets(t *testing.T)
 }
 
 // The chart, the version and the key as a real deployment writes them reach
-// the install command, the record and the Secret's manifest as they are; a
-// pass with the same version and list that follows starts nothing.
+// the pull, the install command, the record and the Secret's manifest as they
+// are; a pass with the same version and list that follows starts nothing.
+// Since TPF-371 the install takes the stored archive named by the address's
+// last part; an address that breaks CHART_ADDRESS is T-4079's.
 func TestTheChartTheVersionAndTheKeyOfRealShapesReachTheCommandsAsTheyAre(t *testing.T) {
-	passWith := func(version, chart string, force bool) {
+	passWith := func(version, chart, stored string, force bool) {
 		inWatcherWorkspace(t)
 		withWatcherConfig(t, "", version, chart)
 		ForceConflicts = force
@@ -289,7 +292,12 @@ func TestTheChartTheVersionAndTheKeyOfRealShapesReachTheCommandsAsTheyAre(t *tes
 			return runResult{}, nil
 		})
 		InstallWatcher(namespaceSet("ns-a"))
-		if got, want := watcherInstalls(r), []rec{watcherUpgradeOf(version, chart, force)}; !reflect.DeepEqual(got, want) {
+		upgrade := []string{"upgrade", "--install"}
+		if force {
+			upgrade = append(upgrade, "--server-side=true", "--force-conflicts")
+		}
+		upgrade = append(upgrade, "--namespace=rearm-cd", "--values=workspace/watcher/values.json", "--", "rearm-watcher", stored)
+		if got, want := helmOnly(r), []rec{watcherPullOf(version, chart), cmdOf(HelmApp, upgrade...)}; !reflect.DeepEqual(got, want) {
 			t.Errorf("chart %q version %q force %v:\n got %v\nwant %v", chart, version, force, got, want)
 		}
 		if got := readFile(t, watcherRecordPath); got != version {
@@ -303,11 +311,16 @@ func TestTheChartTheVersionAndTheKeyOfRealShapesReachTheCommandsAsTheyAre(t *tes
 		}
 	}
 	for _, version := range []string{"0.1.25", "V1.2.3", "1.0.0-RC.1+Build.5", "v0.1.25-beta.2", "10.20.30", "1.0.0", "1.2.0", "2.0.0", "0.0.0", " 1.0.0 ", "1.0.0\n", "1", "1.0.0-0"} {
-		passWith(version, goldenWatcherChart, false)
-		passWith(version, goldenWatcherChart, true)
+		passWith(version, goldenWatcherChart, "workspace/watcher/rearm-watcher.tgz", false)
+		passWith(version, goldenWatcherChart, "workspace/watcher/rearm-watcher.tgz", true)
 	}
-	for _, chart := range append(shapedTexts(), "./charts/rearm-watcher", "https://charts.example.com/Rearm-Watcher-0.1.25.tgz") {
-		passWith("0.1.25", chart, false)
+	for chart, stored := range map[string]string{
+		"oci://registry.example.com:5000/Team/rearm-watcher": "workspace/watcher/rearm-watcher.tgz",
+		"registry.example.com/library/rearm-watcher":         "workspace/watcher/rearm-watcher.tgz",
+		"https://charts.example.com/Rearm-Watcher":           "workspace/watcher/Rearm-Watcher.tgz",
+		"oci://mirror.example.com/charts/watcher-mirror":     "workspace/watcher/watcher-mirror.tgz",
+	} {
+		passWith("0.1.25", chart, stored, false)
 	}
 
 	for _, key := range []string{"AbC+/Zz=", "eyJwYXlsb2FkIjoiK/8rIn0=AbC+/Zz", "Id-ABC_def.123", "k=v", "a b\tc", " k ", "k\n", strings.Repeat("Ab+/", 40) + "==", "\xffk"} {

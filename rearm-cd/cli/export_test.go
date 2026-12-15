@@ -205,6 +205,21 @@ func WriteRecord(t *testing.T, name, ns, product, address string) {
 	RecordDeployedData(rd.Name.Dir(), rd)
 }
 
+// IsWatcherPull tells whether a recorded command is the pull of the watcher's
+// chart (TPF-371), which every install of the watcher starts with and which
+// is no pull of a deployment.
+func IsWatcherPull(c Rec) bool {
+	if c.Program != HelmApp || len(c.Args) == 0 || c.Args[0] != "pull" {
+		return false
+	}
+	for _, a := range c.Args {
+		if a == "--destination="+watcherDestination {
+			return true
+		}
+	}
+	return false
+}
+
 // Commands are the recorded commands, without their input.
 func (p *PassRecorder) Commands() []Rec { return p.r.lists() }
 

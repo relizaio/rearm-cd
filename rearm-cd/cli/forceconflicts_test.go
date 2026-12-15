@@ -48,7 +48,13 @@ func TestHelmForceConflictsComposesIntoValidCommand(t *testing.T) {
 		r.reset()
 		InstallHelmChart(goldenDir, goldenDeployment())
 		installWatcherRoutine("a")
-		upgrades := helmOnly(r)
+		var upgrades []rec
+		for _, c := range helmOnly(r) {
+			// The pull of the watcher's chart (TPF-371) is no upgrade.
+			if c.Args[0] == "upgrade" {
+				upgrades = append(upgrades, c)
+			}
+		}
 		if len(upgrades) != 2 {
 			t.Fatalf("expected two upgrades, got %v", upgrades)
 		}

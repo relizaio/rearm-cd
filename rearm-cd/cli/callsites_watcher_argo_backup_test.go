@@ -65,15 +65,22 @@ func withWatcherConfig(t *testing.T, image, version, chart string) {
 	t.Cleanup(func() { watcherImage, watcherHelmVersion, watcherHelmChart = origImage, origVersion, origChart })
 }
 
-// watcherUpgradeOf is the watcher's install: the settings are in the values
-// file, and no argument begins with --set.
-func watcherUpgradeOf(version, chart string, force bool) rec {
+// watcherPullOf is the pull of the watcher's chart at the version into its
+// download directory (TPF-371).
+func watcherPullOf(version, chart string) rec {
+	return cmdOf(HelmApp, "pull", "--version="+version, "--destination=workspace/watcher/.pull/pad/out", "--", chart)
+}
+
+// watcherUpgradeOf is the watcher's install from the stored chart archive
+// rearm-watcher.tgz, without --version (TPF-371): the settings are in the
+// values file, and no argument begins with --set.
+func watcherUpgradeOf(force bool) rec {
 	args := []string{"upgrade", "--install"}
 	if force {
 		args = append(args, "--server-side=true", "--force-conflicts")
 	}
 	args = append(args, "--namespace="+goldenAgentNs, "--values=workspace/watcher/values.json",
-		"--version="+version, "--", "rearm-watcher", chart)
+		"--", "rearm-watcher", "workspace/watcher/rearm-watcher.tgz")
 	return cmdOf(HelmApp, args...)
 }
 
@@ -101,9 +108,10 @@ func helmOnly(r *recorder) []rec {
 	return out
 }
 
-// T-3649 (adapted): the watcher's settings reach Helm in the values file;
-// the command carries the file, the version and, after the dash, the release
-// and the chart, each in one argument.
+// T-3649 (adapted; TPF-371): the watcher's settings reach Helm in the values
+// file; the pull carries the version and the address, the install the file
+// and, after the dash, the release and the stored archive, each in one
+// argument.
 func TestWatcherUpgradeCarriesEachSettingInOneArgument(t *testing.T) {
 	withAgentState(t)
 	t.Chdir(t.TempDir())
@@ -142,20 +150,21 @@ func TestWatcherUpgradeCarriesEachSettingInOneArgument(t *testing.T) {
 			t.Fatalf("values file %v, want %v", got, want)
 		}
 	}
+	pull := watcherPullOf("0.1.25", chart)
 	installWatcherRoutine("ns-a,ns-b")
-	check(t, watcherUpgradeOf("0.1.25", chart, false))
+	check(t, pull, watcherUpgradeOf(false))
 	values(t, "ns-a,ns-b", uri, "")
 
 	r.reset()
 	installWatcherRoutine("")
-	check(t, watcherUpgradeOf("0.1.25", chart, false))
+	check(t, pull, watcherUpgradeOf(false))
 	values(t, "", uri, "")
 
 	r.reset()
 	watcherImage = "registry.example.com/watcher"
 	ForceConflicts = true
 	installWatcherRoutine("a")
-	check(t, watcherUpgradeOf("0.1.25", chart, true))
+	check(t, pull, watcherUpgradeOf(true))
 	values(t, "a", uri, "registry.example.com/watcher")
 	ForceConflicts = false
 	watcherImage = ""
@@ -163,15 +172,19 @@ func TestWatcherUpgradeCarriesEachSettingInOneArgument(t *testing.T) {
 	r.reset()
 	failures = 2
 	installWatcherRoutine("a")
-	w := watcherUpgradeOf("0.1.25", chart, false)
-	check(t, w, w, w)
+	w := watcherUpgradeOf(false)
+	check(t, pull, w, w, w)
 
+	// Every shape of the version, the address and the image reaches its
+	// argument or the values file as it is. The chart address is checked
+	// (rule CHART_ADDRESS) since its last part names the stored archive, so it
+	// stays the golden one here.
 	forShapes(t, func(t *testing.T, s string) {
 		r.reset()
 		t.Setenv("REARM_URI", s)
-		withWatcherConfig(t, s, s, s)
+		withWatcherConfig(t, s, s, chart)
 		installWatcherRoutine("a")
-		check(t, watcherUpgradeOf(s, s, false))
+		check(t, watcherPullOf(s, chart), watcherUpgradeOf(false))
 		values(t, "a", s, s)
 	})
 }
