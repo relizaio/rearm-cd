@@ -54,7 +54,26 @@ The private keys of eight eMudhra intermediate CAs were compromised (https://emu
 
 ## RBAC Configuration
 
-By default, ReARM CD is installed with cluster-wide permissions (ClusterRole and ClusterRoleBinding). You can customize the RBAC configuration via Helm values:
+ReARM CD can be installed in two forms. The chart's default is the
+cluster-wide form.
+
+| | Cluster-wide (the chart's default) | Namespace-scoped (`rbac.namespaces`) |
+|---|---|---|
+| What ReARM CD may do | everything on every object of the cluster | everything inside the listed namespaces, their Secrets and roles included; nothing outside them, nothing cluster-wide |
+| Namespaces of deployments | created when missing | must exist and be listed before a deployment is planned; adding one is a `helm upgrade` of ReARM CD by a cluster administrator |
+| Charts with cluster-wide objects (CRDs, ClusterRoles, webhooks, classes) | installed | cannot be installed |
+| `mode: EXISTING_ARGO` | works | works when `argoNamespace` is set and that namespace is listed |
+| `mode: NEW_ARGO` | works | does not work |
+| Sealing certificate | read directly | needs `deploy/sealed-secrets-rbac.yaml` applied once (below) |
+| Watcher | watches the planned namespaces that exist | is updated only while every planned namespace exists and is listed |
+
+**We recommend the namespace-scoped install wherever these limits fit.** A
+mistake in a plan, a chart or its values, or a misuse of ReARM CD's service
+account, then reaches the listed namespaces and not the whole cluster. The
+default stays cluster-wide so that existing installations keep working. After
+`helm install` and `helm upgrade` the chart prints which form is installed.
+
+You can customize the RBAC configuration via Helm values:
 
 ### Disable RBAC Resource Creation
 

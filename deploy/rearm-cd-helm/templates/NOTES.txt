@@ -1,0 +1,16 @@
+{{- if .Values.rbac.namespaces }}
+ReARM CD is installed namespace-scoped. It may act in these namespaces only:
+{{ join ", " .Values.rbac.namespaces }}
+It cannot create namespaces or install charts that hold cluster-wide objects.
+Reading the sealing certificate needs deploy/sealed-secrets-rbac.yaml, applied once.
+{{- else if and .Values.rbac.createClusterRole .Values.rbac.createClusterRoleBinding }}
+ReARM CD is installed cluster-wide (the chart's default).
+It may act on every object of the cluster.
+Where its limits fit, we recommend the namespace-scoped install (rbac.namespaces).
+{{- else }}
+ReARM CD is installed without the chart's cluster-wide role or its binding.
+What its service account {{ include "rearm-cd.serviceAccountName" . }} may do
+is decided by the roles bound to it.
+{{- end }}
+What works in each form: README, "RBAC Configuration"
+https://github.com/relizaio/rearm-cd#rbac-configuration
