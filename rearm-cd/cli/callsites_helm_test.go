@@ -14,30 +14,31 @@ import (
 
 func TestRepositorySecretFieldsAreReadByNameBehindTheDash(t *testing.T) {
 	withAgentState(t)
-	answers := []string{encodeBase64([]byte("user")), encodeBase64([]byte("pass")), encodeBase64([]byte("https://charts.example.com"))}
+	answers := []string{encodeBase64([]byte("user")), encodeBase64([]byte("pass"))}
 	r := record(t, func(_ command, n int) (runResult, error) {
-		return runResult{Stdout: answers[n%3]}, nil
+		return runResult{Stdout: answers[n%2]}, nil
 	})
 	golden := func(name string) []rec {
 		var out []rec
-		for _, f := range []string{"username", "password", "url"} {
+		for _, f := range []string{"username", "password"} {
 			out = append(out, cmdOf(KubectlApp, "get", "secret", "--output=jsonpath={.data."+f+"}", "--namespace="+goldenAgentNs, "--", name))
 		}
 		return out
 	}
-	pa := ResolveHelmAuthSecret(goldenName)
-	if pa.Login != "user" || pa.Password.reveal() != "pass" || pa.Url != "https://charts.example.com" || pa.Type != "CREDS" {
-		t.Fatalf("%+v", pa)
+	address := uncheckedAddress(goldenChartUri)
+	pa, err := ResolveHelmAuthSecret(goldenName, CredentialsCreds, address)
+	if err != nil || pa.Login != "user" || pa.Password.reveal() != "pass" || pa.Url != goldenChartUri || pa.Type != "CREDS" {
+		t.Fatalf("%+v %v", pa, err)
 	}
 	assertCommands(t, r, golden(goldenName)...)
 
-	answers[2] = encodeBase64([]byte("123.dkr.ecr.eu-west-1.amazonaws.com"))
-	if pa := ResolveHelmAuthSecret(goldenName); pa.Type != "ECR" {
-		t.Fatalf("%+v", pa)
+	// The type is the caller's, whatever the Secret holds.
+	if pa, err := ResolveHelmAuthSecret(goldenName, CredentialsEcr, address); err != nil || pa.Type != "ECR" {
+		t.Fatalf("%+v %v", pa, err)
 	}
 	forShapes(t, func(t *testing.T, s string) {
 		r.reset()
-		ResolveHelmAuthSecret(s)
+		ResolveHelmAuthSecret(s, CredentialsCreds, address)
 		assertCommands(t, r, golden(s)...)
 	})
 }
@@ -45,11 +46,15 @@ func TestRepositorySecretFieldsAreReadByNameBehindTheDash(t *testing.T) {
 func TestManifestApplyIsOneMutatingCommand(t *testing.T) {
 	withAgentState(t)
 	r := record(t, nil)
-	KubectlApply(goldenDir + "reposecret.yaml")
+	if err := KubectlApply(goldenDir + "reposecret.yaml"); err != nil {
+		t.Fatal(err)
+	}
 	assertCommands(t, r, cmdOf(KubectlApp, "apply", "--filename="+goldenDir+"reposecret.yaml"))
 	r.reset()
 	DryRun = true
-	KubectlApply(goldenDir + "reposecret.yaml")
+	if err := KubectlApply(goldenDir + "reposecret.yaml"); err != nil {
+		t.Fatal(err)
+	}
 	assertCommands(t, r)
 }
 

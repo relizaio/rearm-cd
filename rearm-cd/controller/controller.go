@@ -16,6 +16,7 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN 
 package controller
 
 import (
+	"errors"
 	"sort"
 	"time"
 
@@ -316,7 +317,7 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 	namespace := rd.Namespace.String()
 	if rd.ArtHash.IsZero() {
 		// No hash means public repo, assume NOCREDS
-		compAuth.Type = "NOCREDS"
+		compAuth.Type = cli.CredentialsNone.String()
 	} else {
 		var caErr error
 		compAuth, caErr = cli.GetComponentAuthByDeliverableDigest(rd.ArtHash.String(), namespace)
@@ -353,9 +354,15 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 
 	doInstall := false
 	isError := false
-	helmDownloadPa.Type = compAuth.Type
+	// The type is the hub's answer, parsed once. An answer this agent does
+	// not know is a failure before anything is written.
+	credType, typeErr := cli.ParseCredentialType(compAuth.Type)
+	if typeErr != nil {
+		return secretsFailed(name, namespace, typeErr)
+	}
+	helmDownloadPa.Type = credType.String()
 	helmInfo := cli.GetHelmRepoInfoFromDeployment(rd)
-	if compAuth.Type == "ECR" {
+	if credType == cli.CredentialsEcr {
 		// The ECR name is checked where it is made: ecr-<name> is a label
 		// value too, at most 63.
 		if _, ecrErr := rd.Name.EcrSecretName(); ecrErr != nil {
@@ -367,11 +374,23 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 		var ecrErr error
 		helmDownloadPa, ecrErr = cli.ResolveEcrCredentials(rd, compAuth, helmInfo, getEcrToken)
 		if ecrErr != nil {
+			var ruleErr *cli.RuleError
+			if errors.As(ecrErr, &ruleErr) && ruleErr.Rule == cli.RuleEcrAddress {
+				// A refusal: the entry is left as it runs and the pass goes on.
+				cli.RecordRefusal(name, namespace, cli.PhaseSecrets, []cli.Rule{cli.RuleEcrAddress})
+				sugar.Warnw("deployment refused", "key", name, "namespace", namespace, "rules", string(cli.RuleEcrAddress))
+				return false, nil
+			}
+			var stepErr *cli.PhaseError
+			if errors.As(ecrErr, &stepErr) {
+				return secretsFailed(name, namespace, ecrErr)
+			}
+			// Not a step of the cluster or of AWS: a manifest that could not be written.
 			return manifestFailed(name, namespace, ecrErr)
 		}
 	}
 
-	if compAuth.Type == "CREDS" {
+	if credType == cli.CredentialsCreds {
 		sugar.Debug("CREDS auth type detected for deployment: ", name, ", namespace: ", namespace)
 		secretPath := groupPath + cli.RepositorySecretManifest
 		sugar.Debug("Creating sealed secret at: ", secretPath)
@@ -379,21 +398,33 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 			return manifestFailed(name, namespace, err)
 		}
 		sugar.Debug("Applying sealed secret for: ", name)
-		cli.KubectlApply(secretPath)
+		if err := cli.KubectlApply(secretPath); err != nil {
+			return secretsFailed(name, namespace, err)
+		}
 		sugar.Debug("Waiting for secret to be created: ", name, " in namespace: ", cli.SecretsNamespace)
-		cli.WaitUntilSecretCreated(name, cli.SecretsNamespace)
+		if err := cli.WaitUntilSecretCreated(name, cli.SecretsNamespace); err != nil {
+			return secretsFailed(name, namespace, err)
+		}
 		sugar.Debug("Resolving helm auth secret for: ", name)
-		helmDownloadPa = cli.ResolveHelmAuthSecret(name)
+		var resolveErr error
+		helmDownloadPa, resolveErr = cli.ResolveHelmAuthSecret(name, credType, rd.ArtUri)
+		if resolveErr != nil {
+			return secretsFailed(name, namespace, resolveErr)
+		}
 		sugar.Debug("Helm download auth resolved, type: ", helmDownloadPa.Type)
 	}
 
-	if compAuth.Type == "NOCREDS" {
+	if credType == cli.CredentialsNone {
 		secretPath := groupPath + cli.RepositorySecretManifest
 		if err := cli.WriteRepositorySecret(secretPath, rd, compAuth, cli.SecretsNamespace, helmInfo); err != nil {
 			return manifestFailed(name, namespace, err)
 		}
-		cli.KubectlApply(secretPath)
-		cli.WaitUntilSecretCreated(name, cli.SecretsNamespace)
+		if err := cli.KubectlApply(secretPath); err != nil {
+			return secretsFailed(name, namespace, err)
+		}
+		if err := cli.WaitUntilSecretCreated(name, cli.SecretsNamespace); err != nil {
+			return secretsFailed(name, namespace, err)
+		}
 		helmDownloadPa.Url = rd.ArtUri.String()
 	}
 	var err error
@@ -471,6 +502,19 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 // manifestFailed ends a deployment whose repository secret could not be
 // written: it is logged and reported in the phase SECRETS, and nothing is
 // applied.
+// secretsFailed ends a deployment whose write, wait or read of a repository
+// secret failed or ran out: it is logged and reported in the phase SECRETS,
+// and no further command is started for the entry in this pass. The error is
+// returned, so the pass counts it.
+func secretsFailed(name, namespace string, err error) (bool, error) {
+	sugar.Errorw("A step of the repository secret failed",
+		"deploymentName", name,
+		"namespace", namespace,
+		"error", err)
+	cli.RecordDeployFailure(name, namespace, cli.PhaseSecrets, err)
+	return false, err
+}
+
 func manifestFailed(name, namespace string, err error) (bool, error) {
 	sugar.Errorw("Failed to write a manifest of the deployment",
 		"deploymentName", name,

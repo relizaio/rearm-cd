@@ -38,22 +38,22 @@ func TestRegistryCredentialsAreReadBackWholeAndThePasswordAsASecret(t *testing.T
 	for _, end := range []string{"", "\n", "\r\n", "\r"} {
 		login, password = b64(loginMarker+end), b64("MARKER-04"+end)
 		r.reset()
-		pa := ResolveHelmAuthSecret(goldenName)
-		if pa.Login != loginMarker || pa.Password.reveal() != "MARKER-04" || pa.Url != "registry.example.com/charts" {
-			t.Fatalf("%q: login %q, password %q", end, pa.Login, pa.Password.reveal())
+		pa, err := ResolveHelmAuthSecret(goldenName, CredentialsCreds, uncheckedAddress(goldenChartUri))
+		if err != nil || pa.Login != loginMarker || pa.Password.reveal() != "MARKER-04" || pa.Url != goldenChartUri {
+			t.Fatalf("%q: login %q, password %q, %v", end, pa.Login, pa.Password.reveal(), err)
 		}
-		if !r.cmds[1].SecretOut || r.cmds[0].SecretOut || r.cmds[2].SecretOut {
+		if !r.cmds[1].SecretOut || r.cmds[0].SecretOut {
 			t.Fatalf("%q: only the password is read as a secret: %v", end, r.cmds)
 		}
 	}
 	login, password = b64(loginMarker), b64("MARKER-04")
 	failPassword = true
-	if pa := ResolveHelmAuthSecret(goldenName); !pa.Password.IsEmpty() {
+	if pa, err := ResolveHelmAuthSecret(goldenName, CredentialsCreds, uncheckedAddress(goldenChartUri)); err == nil || !pa.Password.IsEmpty() {
 		t.Fatal("a failed read gave a password")
 	}
 	failPassword = false
 	password = "MARKER-04 is not base64"
-	if pa := ResolveHelmAuthSecret(goldenName); !pa.Password.IsEmpty() {
+	if pa, err := ResolveHelmAuthSecret(goldenName, CredentialsCreds, uncheckedAddress(goldenChartUri)); err == nil || !pa.Password.IsEmpty() {
 		t.Fatal("a text that is not base64 gave a password")
 	}
 	if logs.Len() != 0 {
@@ -191,8 +191,11 @@ func TestWatcherSecretIsAppliedFromTheInputAndNamedInADryRun(t *testing.T) {
 	}
 	buf := logToBuffer(t)
 	installWatcherRoutine("a")
-	if len(r.cmds) != 2 || r.cmds[1].Program != HelmApp || r.cmds[1].Args[0] != "upgrade" {
-		t.Fatalf("a failed apply must not stop the install: %v", r.cmds)
+	if len(r.cmds) != 1 || r.cmds[0].Program != KubectlApp {
+		t.Fatalf("a failed apply must stop the install: %v", r.cmds)
+	}
+	if failures := DrainDeployFailures(); len(failures) != 1 || failures[0].Phase != PhaseWatcherInstall || failures[0].DeploymentName != "rearm-watcher" {
+		t.Fatalf("the failure of the watcher's Secret: %+v", failures)
 	}
 	errors := 0
 	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
@@ -203,7 +206,7 @@ func TestWatcherSecretIsAppliedFromTheInputAndNamedInADryRun(t *testing.T) {
 			t.Fatalf("%s in %s", m, line)
 		}
 	}
-	if errors != 1 {
+	if errors != 2 {
 		t.Fatalf("%d error lines: %s", errors, buf.String())
 	}
 
@@ -240,7 +243,7 @@ func TestEcrCredentialsReachTheClusterByTheInputAndNoFileHoldsTheToken(t *testin
 	})
 	reads := func(n string) []rec {
 		var out []rec
-		for _, f := range []string{"username", "password", "url"} {
+		for _, f := range []string{"username", "password"} {
 			out = append(out, cmdOf(KubectlApp, "get", "secret", "--output=jsonpath={.data."+f+"}", "--namespace="+goldenAgentNs, "--", n))
 		}
 		return out
@@ -264,9 +267,8 @@ func TestEcrCredentialsReachTheClusterByTheInputAndNoFileHoldsTheToken(t *testin
 			want = append([]rec{applyFile}, want...)
 			want = append(want, applyInput)
 		}
-		want = append(append(want, wait(name)), reads(name)...)
 		assertCommands(t, r, want...)
-		if len(calls) != 1 || calls[0] != (tokenCall{keyID: "MARKER-05", key: "MARKER-06", url: ecrHost}) {
+		if len(calls) != 1 || calls[0] != (tokenCall{region: "eu-west-1", keyID: "MARKER-05", key: "MARKER-06"}) {
 			t.Fatalf("the token function was given %v", calls)
 		}
 		if pa.Login != "AWS" || pa.Password.reveal() != "MARKER-07" {
@@ -279,7 +281,7 @@ func TestEcrCredentialsReachTheClusterByTheInputAndNoFileHoldsTheToken(t *testin
 			continue
 		}
 		var secret map[string]any
-		if err := json.Unmarshal([]byte(r.cmds[5].SecretInput), &secret); err != nil {
+		if err := json.Unmarshal([]byte(r.cmds[4].SecretInput), &secret); err != nil {
 			t.Fatal(err)
 		}
 		wantSecret := map[string]any{
@@ -291,7 +293,7 @@ func TestEcrCredentialsReachTheClusterByTheInputAndNoFileHoldsTheToken(t *testin
 			"data": map[string]any{"type": b64("helm"), "url": b64(ecrHost + "/charts"), "name": b64(name),
 				"username": b64("AWS"), "enableOCI": b64("true"), "password": b64("MARKER-07")},
 		}
-		if !reflect.DeepEqual(secret, wantSecret) || r.cmds[5].InputLabel != "repository Secret" {
+		if !reflect.DeepEqual(secret, wantSecret) || r.cmds[4].InputLabel != "repository Secret" {
 			t.Fatalf("the repository Secret\n got: %v\nwant: %v", secret, wantSecret)
 		}
 	}

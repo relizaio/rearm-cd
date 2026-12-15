@@ -102,11 +102,15 @@ func TestTheEcrFlowOfANameAtTheLimitAppliesBothSecretsAsksAwsOnceAndDownloadsWit
 	steps := []cli.Rec{
 		cli.CmdOf(cli.KubectlApp, "apply", "--filename=workspace/"+group+"/ecrreposecret.yaml"),
 		cli.CmdOf(cli.KubectlApp, "get", "secret", "--namespace="+agentNs, "--", ecr),
-		read(ecr, "username"), read(ecr, "password"), read(ecr, "url"),
+		read(ecr, "username"), read(ecr, "password"),
 		cli.CmdOf(cli.KubectlApp, "apply", "--filename=-"),
-		cli.CmdOf(cli.KubectlApp, "get", "secret", "--namespace="+agentNs, "--", group),
-		read(group, "username"), read(group, "password"), read(group, "url"),
-		cli.CmdOf(cli.HelmApp, "registry", "login", "--username=AWS", "--password-stdin", "--", "registry.example.com"),
+		cli.CmdOf(cli.HelmApp, "registry", "login", "--username=AWS", "--password-stdin", "--", "123456789012.dkr.ecr.us-east-1.amazonaws.com"),
+	}
+	// The plain Secret is neither waited for nor read back.
+	for _, c := range cmds {
+		if joined := strings.Join(c.Args, " "); strings.HasPrefix(joined, "get secret") && strings.HasSuffix(joined, "-- "+group) {
+			t.Errorf("the repository Secret was read back: %v", c)
+		}
 	}
 	last := -1
 	for _, step := range steps {

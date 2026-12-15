@@ -117,8 +117,9 @@ func TestAPassOverAnEcrDeploymentMakesTheTokenAndHandsItOnByTheInput(t *testing.
 		string(manifest.Data["url"]) != passEcrHost+"/charts" || string(manifest.Data["enableOCI"]) != "true" {
 		t.Fatalf("the repository Secret %+v", manifest)
 	}
-	// The login of the pass is made with what the cluster gave back.
-	if login.SecretInput != "PW-READBACK-0003" || !strings.Contains(strings.Join(login.Args, " "), "--username=AWS --password-stdin") {
+	// The login of the pass is made with the token held in memory: the
+	// repository Secret is not read back.
+	if login.SecretInput != "TOKEN-FROM-SERVER-1" || !strings.Contains(strings.Join(login.Args, " "), "--username=AWS --password-stdin") {
 		t.Fatalf("the login %v", login.Args)
 	}
 }
@@ -153,11 +154,11 @@ func TestThePassSetIsEmptiedAtTheTopOfEveryPassAndNotBefore(t *testing.T) {
 	cli.ResetPassSecrets()
 }
 
-// A pass over an ECR deployment in which the apply of the repository Secret
-// fails goes on as it did before the typed secrets: it waits for the Secret,
-// reads it back and logs in with what it read; the failure of the apply is not
-// the end of the path.
-func TestAPassOverAnEcrDeploymentGoesOnAfterTheApplyOfTheRepositorySecretFailed(t *testing.T) {
+// T-4107 (the apply of the repository Secret in a pass): a pass over an ECR
+// deployment in which the apply of the repository Secret fails ends the entry:
+// one event in the phase SECRETS, no wait and no read of the Secret after the
+// apply, and no login.
+func TestAPassOverAnEcrDeploymentEndsAfterTheApplyOfTheRepositorySecretFailed(t *testing.T) {
 	inWorkspace(t)
 	seen := ecrService(t, "TOKEN-FROM-SERVER-2")
 	e := cli.GoldenEntry()
@@ -176,20 +177,20 @@ func TestAPassOverAnEcrDeploymentGoesOnAfterTheApplyOfTheRepositorySecretFailed(
 		t.Fatalf("%d failed applies, %d requests to the registry service", failedApplies, len(*seen))
 	}
 	cmds := p.Commands()
-	failedAt, loginAt, readsAfter := -1, -1, 0
+	failedAt := -1
 	for i, c := range cmds {
 		joined := strings.Join(c.Args, " ")
 		if c.Program == cli.KubectlApp && joined == "apply --filename=-" && failedAt < 0 {
 			failedAt = i
 		}
-		if failedAt >= 0 && i > failedAt && loginAt < 0 && c.Program == cli.KubectlApp && strings.HasPrefix(joined, "get secret") && strings.HasSuffix(joined, "-- ns-a---shop") {
-			readsAfter++
-		}
-		if c.Program == cli.HelmApp && strings.HasPrefix(joined, "registry login") {
-			loginAt = i
+		if failedAt >= 0 && i > failedAt && (strings.HasSuffix(joined, "-- ns-a---shop") || c.Program == cli.HelmApp && strings.HasPrefix(joined, "registry login")) {
+			t.Errorf("a command after the failed apply: %v", c)
 		}
 	}
-	if failedAt < 0 || loginAt < failedAt || readsAfter != 4 {
-		t.Fatalf("the failed apply ran at %d, the login at %d, the reads of the Secret between them %d: %v", failedAt, loginAt, readsAfter, cmds)
+	if failedAt < 0 {
+		t.Fatalf("the repository Secret was not applied: %v", cmds)
+	}
+	if events := p.Events(); len(events) != 1 || events[0].Phase != cli.PhaseSecrets || events[0].DeploymentName != "ns-a---shop" {
+		t.Fatalf("events %+v", events)
 	}
 }

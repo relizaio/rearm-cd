@@ -77,7 +77,16 @@ func installArgoApplication(groupPath string, rd *RearmDeployment, argoNameSpace
 		return err
 	}
 	CreateNamespaceIfMissing(rd.Namespace.String())
-	KubectlApply(applicationPath)
+	if err := KubectlApply(applicationPath); err != nil {
+		// The Application was not written: the deployment is not recorded as
+		// installed, and the values file of the pass is removed so that the
+		// install stays due. The next pass has no earlier values to compare
+		// with, which counts as a change.
+		if rmErr := removeInDeployment(groupPath, ValuesDiff); rmErr != nil {
+			sugar.Error("Failed to remove the values diff file: ", rmErr)
+		}
+		return withPhase(err, PhaseHelmInstall)
+	}
 	return nil
 }
 

@@ -310,7 +310,7 @@ func TestADeploymentThatPassesEveryPhaseReportsNothingAndRecordsItself(t *testin
 
 func r2EcrEntry(productLength int) (string, cli.TestEntry) {
 	group := "ns-a---" + strings.Repeat("p", productLength)
-	e := entry(group, chartAddress)
+	e := entry(group, ecrChartAddress)
 	e.HashAlg, e.Hash = "SHA-256", "abc123"
 	return group, e
 }

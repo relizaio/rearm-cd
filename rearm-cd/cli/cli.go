@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	cdx "github.com/CycloneDX/cyclonedx-go"
 	"go.uber.org/zap"
@@ -497,13 +498,30 @@ func GetComponentAuthByDeliverableDigest(delDigest, releaseNamespace string) (Co
 	return componentAuth["deliverableDownloadSecrets"], nil
 }
 
-func WaitUntilSecretCreated(name string, namespace string) {
-	// The Secret is waited for by name, whoever made it: kept unchanged by this change.
-	runUntil(newCommand(KubectlApp, "get", "secret").
+// unsealWaitLimit is how long the agent waits for the sealed-secrets
+// controller to make the Secret of a SealedSecret. A healthy controller
+// answers within a second, and the loop of the agent is single-threaded.
+const unsealWaitLimit = 60 * time.Second
+
+// WaitUntilSecretCreated waits for the Secret of the name, one second between
+// tries, for at most unsealWaitLimit and never longer than the limit of a
+// command. The error says that the wait ran out, or
+// why the command could not be built. The Secret is waited for by name,
+// whoever made it: who made it is checked by the next design step.
+func WaitUntilSecretCreated(name string, namespace string) error {
+	limit := unsealWaitLimit
+	if ceiling := commandTimeout(); ceiling < limit {
+		limit = ceiling
+	}
+	err := runUntilWithin(newCommand(KubectlApp, "get", "secret").
 		opt("--namespace", namespace).
 		values(name).
 		quiet().
-		build(), succeeded, "the repository secret")
+		build(), succeeded, "the sealed-secrets controller", limit)
+	if err != nil {
+		return NewPhaseError(PhaseSecrets, err, "", "")
+	}
+	return nil
 }
 
 func IsFirstInstallDone(rd *RearmDeployment) bool {
@@ -560,6 +578,31 @@ type ComponentAuth struct {
 	Url          string
 }
 
+// CredentialType is the kind of credentials the hub answers for a chart.
+type CredentialType string
+
+const (
+	CredentialsCreds CredentialType = "CREDS"
+	CredentialsEcr   CredentialType = "ECR"
+	CredentialsNone  CredentialType = "NOCREDS"
+)
+
+func (t CredentialType) String() string { return string(t) }
+
+// errUnknownCredentialType is the failure of a type that this agent does not
+// know: it holds nothing of the hub's word.
+var errUnknownCredentialType = errors.New("the hub answered a credential type that this rearm-cd does not know")
+
+// ParseCredentialType reads the hub's answer once. An empty word and a word
+// that is not one of the three types are errors.
+func ParseCredentialType(answer string) (CredentialType, error) {
+	switch t := CredentialType(answer); t {
+	case CredentialsCreds, CredentialsEcr, CredentialsNone:
+		return t, nil
+	}
+	return "", NewPhaseError(PhaseSecrets, errUnknownCredentialType, "", "")
+}
+
 // RegistryCredentials are the plain credentials of a chart registry, read
 // back from the repository Secret in the cluster. The login is an identifier;
 // the password is a Secret and reaches helm by its standard input only.
@@ -574,21 +617,63 @@ type RegistryCredentials struct {
 // its standard input, and a log line names it by label. It is the one
 // statement that applies a manifest from memory.
 func applySecretManifest(manifest Secret, label word) error {
-	_, err := runMutating(newCommand(KubectlApp, "apply", "--filename=-").secretInput(manifest, label).build())
-	return err
+	res, err := runMutating(newCommand(KubectlApp, "apply", "--filename=-").secretInput(manifest, label).build())
+	if err != nil {
+		return NewPhaseError("", err, res.Stdout, res.Stderr)
+	}
+	return nil
 }
 
-// EcrTokenFunc asks AWS for a registry token with the ECR key pair.
-type EcrTokenFunc func(keyID string, key Secret, registryURL string) Secret
+// EcrTokenFunc asks AWS for a registry token with the ECR key pair, in the
+// region of the registry.
+type EcrTokenFunc func(region string, keyID string, key Secret) (Secret, error)
+
+// ecrAddressRe is the host name of an ECR registry, in lower case and without
+// the port: the account, the region in the bracket, the partition's suffix.
+var ecrAddressRe = regexp.MustCompile(`^[0-9]{12}\.dkr\.ecr(-fips)?\.([a-z0-9-]+)\.amazonaws\.com(\.cn)?$`)
+
+// ecrRegion is the region of the ECR registry that a chart address names. The
+// host name of the address, without the scheme and the port and in lower
+// case, must be that of an ECR registry; any other address is refused with
+// ECR_ADDRESS, and the refusal holds nothing of the address. The region comes
+// from the entry's chart address only: nothing the cluster holds takes part.
+func ecrRegion(address ChartAddress) (string, error) {
+	host := address.String()
+	if i := strings.Index(host, "://"); i >= 0 {
+		host = host[i+3:]
+	}
+	if i := strings.Index(host, "/"); i >= 0 {
+		host = host[:i]
+	}
+	if i := strings.LastIndex(host, ":"); i >= 0 {
+		host = host[:i]
+	}
+	m := ecrAddressRe.FindStringSubmatch(strings.ToLower(host))
+	if m == nil {
+		return "", refused(RuleEcrAddress)
+	}
+	return m[2], nil
+}
+
+// ecrTokenFailed is the failure of the request for the token: the library's
+// text is the detail of the report, after the output rule.
+func ecrTokenFailed(err error) error {
+	return NewPhaseError(PhaseSecrets, errors.New("the ECR token request failed"), "", err.Error())
+}
 
 // ResolveEcrCredentials makes the repository Secret of a chart in ECR and
-// reads the credentials back: the sealed ecr-<name> Secret is applied from its
-// file and read back, AWS is asked for a token with that key pair, and the
-// plain repository Secret is given to kubectl by its standard input. The
-// steps and their order are as before; nothing holding the token is written to
-// the volume.
+// reads the credentials back: the region comes first, from the chart address;
+// the sealed ecr-<name> Secret is applied from its file and read back, AWS is
+// asked for a token with that key pair, and the plain repository Secret is
+// given to kubectl by its standard input. The login is AWS and the token is
+// held in memory: nothing holding the token is written to the volume, and the
+// Secret is not read back. Every result is used: a failed step ends the entry.
 func ResolveEcrCredentials(rd *RearmDeployment, sealed ComponentAuth, helmInfo HelmRepoInfo, token EcrTokenFunc) (RegistryCredentials, error) {
 	ecrName, err := rd.Name.EcrSecretName()
+	if err != nil {
+		return RegistryCredentials{}, err
+	}
+	region, err := ecrRegion(rd.ArtUri)
 	if err != nil {
 		return RegistryCredentials{}, err
 	}
@@ -597,12 +682,22 @@ func ResolveEcrCredentials(rd *RearmDeployment, sealed ComponentAuth, helmInfo H
 	if err := WriteEcrSecret(ecrSecretPath, rd, sealed, SecretsNamespace); err != nil {
 		return RegistryCredentials{}, err
 	}
-	KubectlApply(ecrSecretPath)
-	WaitUntilSecretCreated(ecrName, SecretsNamespace)
-	ecrAuth := ResolveHelmAuthSecret(ecrName)
+	if err := KubectlApply(ecrSecretPath); err != nil {
+		return RegistryCredentials{}, err
+	}
+	if err := WaitUntilSecretCreated(ecrName, SecretsNamespace); err != nil {
+		return RegistryCredentials{}, err
+	}
+	ecrAuth, err := ResolveHelmAuthSecret(ecrName, CredentialsEcr, rd.ArtUri)
+	if err != nil {
+		return RegistryCredentials{}, err
+	}
 	// The key id is made by AWS: it is masked by value for this pass.
 	maskInLogs(ecrAuth.Login)
-	ecrToken := token(ecrAuth.Login, ecrAuth.Password, ecrAuth.Url)
+	ecrToken, err := token(region, ecrAuth.Login, ecrAuth.Password)
+	if err != nil {
+		return RegistryCredentials{}, ecrTokenFailed(err)
+	}
 
 	// An earlier version wrote the token into this file: removed on every
 	// pass that is not a dry run. A dry run does not enter the deployment
@@ -637,9 +732,12 @@ func ResolveEcrCredentials(rd *RearmDeployment, sealed ComponentAuth, helmInfo H
 	if err != nil {
 		return RegistryCredentials{}, err
 	}
-	applySecretManifest(manifest, "repository Secret")
-	WaitUntilSecretCreated(name, SecretsNamespace)
-	return ResolveHelmAuthSecret(name), nil
+	if err := applySecretManifest(manifest, "repository Secret"); err != nil {
+		return RegistryCredentials{}, err
+	}
+	// Argo CD reads the Secret the agent has just written; the agent does not
+	// wait for it and does not read it back: the login and the token are held.
+	return RegistryCredentials{Login: "AWS", Password: ecrToken, Url: rd.ArtUri.String(), Type: CredentialsEcr.String()}, nil
 }
 
 type appConfig struct {

@@ -66,6 +66,8 @@ func TestAManifestThatCannotBeWrittenFailsTheDeploymentWithOneEvent(t *testing.T
 	const group = "ns-a---shop"
 	creds := entry(group, chartAddress)
 	creds.HashAlg, creds.Hash = "SHA-256", "abc123"
+	ecrCreds := entry(group, ecrChartAddress)
+	ecrCreds.HashAlg, ecrCreds.Hash = "SHA-256", "abc123"
 	rows := []struct {
 		name, file, delsecrets, phase string
 		e                             cli.TestEntry
@@ -74,7 +76,7 @@ func TestAManifestThatCannotBeWrittenFailsTheDeploymentWithOneEvent(t *testing.T
 		{name: "without credentials", file: "reposecret.yaml", e: entry(group, chartAddress), phase: "SECRETS"},
 		{name: "with credentials", file: "reposecret.yaml", e: creds, phase: "SECRETS",
 			delsecrets: `{"deliverableDownloadSecrets":{"login":"u","password":"p","type":"CREDS"}}`},
-		{name: "the ECR key pair", file: "ecrreposecret.yaml", e: creds, phase: "SECRETS", delsecrets: refusedEcr},
+		{name: "the ECR key pair", file: "ecrreposecret.yaml", e: ecrCreds, phase: "SECRETS", delsecrets: refusedEcr},
 		{name: "the Argo CD application", file: "argo-app.yaml", e: entry(group, chartAddress), phase: "HELM_INSTALL", argo: true},
 	}
 	for _, row := range rows {
