@@ -10,7 +10,9 @@ package cli
 //	Q2 a call of a function or method whose name begins with Fatal, Panic or
 //	   DPanic;
 //	Q3 os.Exit, or a use of exitProcess, outside cli/startup.go; in that file
-//	   exactly one os.Exit and exactly one call of exitProcess;
+//	   exactly one os.Exit and exactly one call of exitProcess. os.Exit is
+//	   found under the name the file gives the import "os": its own name, a
+//	   renamed import (xos.Exit), or a dot import (a bare Exit);
 //	Q4 a call of a function whose name begins with Must, other than
 //	   regexp.MustCompile with one fixed text as its argument;
 //	Q5 a call of the builtin recover outside processGuarded, runPass and
@@ -97,6 +99,33 @@ func processEndFindings(sources map[string][]byte) ([]string, error) {
 		inStartup := pf.name == startupFile
 		var osExits, exitCalls []ast.Node
 
+		// The names under which this file reaches the package os: "os" for a
+		// plain import, the new name of a renamed import; a dot import makes
+		// a bare Exit the package's own. A blank import reaches nothing.
+		osNames := map[string]bool{}
+		osDot := false
+		for _, imp := range pf.file.Imports {
+			if strings.Trim(imp.Path.Value, "`\"") != "os" {
+				continue
+			}
+			switch {
+			case imp.Name == nil:
+				osNames["os"] = true
+			case imp.Name.Name == ".":
+				osDot = true
+			case imp.Name.Name != "_":
+				osNames[imp.Name.Name] = true
+			}
+		}
+		// The name after the dot of a selector is no bare identifier.
+		selected := map[*ast.Ident]bool{}
+		ast.Inspect(pf.file, func(n ast.Node) bool {
+			if x, ok := n.(*ast.SelectorExpr); ok {
+				selected[x.Sel] = true
+			}
+			return true
+		})
+
 		// The declaration of exitProcess is no use of it.
 		declared := map[*ast.Ident]bool{}
 		for _, d := range pf.file.Decls {
@@ -116,12 +145,15 @@ func processEndFindings(sources map[string][]byte) ([]string, error) {
 			ast.Inspect(root, func(n ast.Node) bool {
 				switch x := n.(type) {
 				case *ast.SelectorExpr:
-					if id, ok := x.X.(*ast.Ident); ok && id.Name == "os" && x.Sel.Name == "Exit" {
+					if id, ok := x.X.(*ast.Ident); ok && osNames[id.Name] && x.Sel.Name == "Exit" {
 						osExits = append(osExits, x)
 					}
 				case *ast.Ident:
 					if x.Name == "exitProcess" && !declared[x] {
 						exitCalls = append(exitCalls, x)
+					}
+					if osDot && x.Name == "Exit" && !selected[x] && !declared[x] {
+						osExits = append(osExits, x)
 					}
 				case *ast.CallExpr:
 					name := ""
@@ -281,6 +313,35 @@ func runPass() {
 	defer func() { recover() }()
 }
 `),
+		// os.Exit under a renamed import, through a variable of it, and
+		// under a dot import (F-1 of tester run 3); a blank import, an Exit
+		// of another package and a method Exit are not os.Exit.
+		"cli/c.go": []byte(`package cli
+
+import (
+	xos "os"
+	_ "os"
+)
+
+var zzExit = xos.Exit
+
+func c(o other) {
+	xos.Exit(4)
+	zzExit(4)
+	o.Exit(4)
+	pkg.Exit(4)
+}
+`),
+		"controller/d.go": []byte(`package controller
+
+import . "os"
+
+func d() {
+	Exit(5)
+	f := Exit
+	_ = f
+}
+`),
 		"cli/x_test.go": []byte(`package cli
 
 import "testing"
@@ -304,7 +365,11 @@ func TestX(t *testing.T) {
 		"cli/a.go:21: Q4 MustCompile",
 		"cli/a.go:22: Q4 Must",
 		"cli/a.go:26: Q5 recover",
+		"cli/c.go:8: Q3 os.Exit outside cli/startup.go",
+		"cli/c.go:11: Q3 os.Exit outside cli/startup.go",
 		"cli/startup.go:9: Q3 a second os.Exit in cli/startup.go",
+		"controller/d.go:6: Q3 os.Exit outside cli/startup.go",
+		"controller/d.go:7: Q3 os.Exit outside cli/startup.go",
 	}
 	if strings.Join(found, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("findings:\n%s\nwant:\n%s", strings.Join(found, "\n"), strings.Join(want, "\n"))
