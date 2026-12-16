@@ -44,21 +44,26 @@ var failedWriteRows = []struct {
 	{name: "without credentials", file: "reposecret.yaml", phase: "SECRETS", commands: []string{
 		"rearm devops exportinst",
 		"rearm devops delsecrets --deldigest=sha256:" + cli.GoodShopSha256 + " --namespace=rearm-cd --instanceuri=ns-a",
+		"kubectl get sealedsecrets.bitnami.com --namespace=rearm-cd --ignore-not-found --output=json -- ns-a---shop",
 	}},
 	{name: "with credentials", file: "reposecret.yaml", phase: "SECRETS", credentials: true,
 		delsecrets: `{"deliverableDownloadSecrets":{"login":"u","password":"p","type":"CREDS"}}`, commands: []string{
 			"rearm devops exportinst",
 			"rearm devops delsecrets --deldigest=sha256:" + cli.GoodShopSha256 + " --namespace=rearm-cd --instanceuri=ns-a",
+			"kubectl get sealedsecrets.bitnami.com --namespace=rearm-cd --ignore-not-found --output=json -- ns-a---shop",
 		}},
 	{name: "the ECR key pair", file: "ecrreposecret.yaml", phase: "SECRETS", credentials: true, delsecrets: refusedEcr, commands: []string{
 		"rearm devops exportinst",
 		"rearm devops delsecrets --deldigest=sha256:" + cli.GoodShopSha256 + " --namespace=rearm-cd --instanceuri=ns-a",
+		"kubectl get sealedsecrets.bitnami.com --namespace=rearm-cd --ignore-not-found --output=json -- ecr-ns-a---shop",
 	}},
 	{name: "the Argo CD application", file: "argo-app.yaml", phase: "HELM_INSTALL", argo: true, commands: []string{
 		"rearm devops exportinst",
 		"rearm devops delsecrets --deldigest=sha256:" + cli.GoodShopSha256 + " --namespace=rearm-cd --instanceuri=ns-a",
-		"kubectl apply --filename=workspace/ns-a---shop/reposecret.yaml",
-		"kubectl get secret --namespace=rearm-cd -- ns-a---shop",
+		"kubectl get sealedsecrets.bitnami.com --namespace=rearm-cd --ignore-not-found --output=json -- ns-a---shop",
+		"kubectl create --filename=workspace/ns-a---shop/reposecret.yaml --output=jsonpath={.metadata.uid}/{.metadata.generation}",
+		"kubectl get sealedsecrets.bitnami.com --namespace=rearm-cd --ignore-not-found --output=json -- ns-a---shop",
+		"kubectl get secret --namespace=rearm-cd --ignore-not-found --output=json -- ns-a---shop",
 		"rearm devops instprops --property=CUSTOM_VALUES --usenamespaceproduct=true --namespace=ns-a --product=shop",
 		"rearm devops helmvalues --values=values.yaml --outfile=workspace/ns-a---shop/work-values.yaml -- workspace/ns-a---shop/shop",
 		"rearm devops replacetags --infile=workspace/ns-a---shop/work-values.yaml --outfile=workspace/ns-a---shop/values-diff.yaml --fordiff=true --resolveprops=true --namespace=ns-a",
@@ -73,7 +78,8 @@ func watcherCommands(t *testing.T) []string {
 	return []string{
 		"kubectl get namespaces --output=jsonpath={.items[*].metadata.name}",
 		"kubectl get deployment rearm-watcher-deployment --namespace=rearm-cd --output=json",
-		"kubectl apply --filename=-",
+		"kubectl get secret --namespace=rearm-cd --ignore-not-found --output=json -- rearm-watcher",
+		"kubectl create --filename=- --output=jsonpath={.metadata.uid}/{.metadata.generation}",
 		"helm pull --version=" + cli.DefaultOfCliGo(t, "watcherHelmVersion") + " --destination=workspace/watcher/.pull/pad/out -- oci://registry.relizahub.com/library/rearm-watcher",
 		"helm upgrade --install --namespace=rearm-cd --values=workspace/watcher/values.json -- rearm-watcher workspace/watcher/rearm-watcher.tgz",
 		"rearm devops instevent --eventsfile=EVENTS",
@@ -319,7 +325,7 @@ func TestEveryManifestIsOnDiskWhenItIsApplied(t *testing.T) {
 			var applied []appliedFile
 			answer := ecrAnswer(w, group)
 			cli.RecordPass(t, func(program string, args []string) (string, bool) {
-				if program == string(cli.KubectlApp) && len(args) == 2 && args[0] == "apply" {
+				if program == string(cli.KubectlApp) && len(args) > 1 && (args[0] == "apply" || args[0] == "create" || args[0] == "replace") {
 					if path, ok := strings.CutPrefix(args[1], "--filename="); ok && path != "-" {
 						data, _ := os.ReadFile(path)
 						applied = append(applied, appliedFile{path, string(data)})

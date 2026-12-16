@@ -59,6 +59,7 @@ const repositorySecretBytes = `{
     "name": "ns-a---shop",
     "namespace": "rearm-cd",
     "annotations": {
+      "reliza.io/agent-namespace": "rearm-cd",
       "sealedsecrets.bitnami.com/namespace-wide": "true"
     },
     "labels": {
@@ -79,6 +80,9 @@ const repositorySecretBytes = `{
         "url": "registry.example.com/charts"
       },
       "metadata": {
+        "annotations": {
+          "reliza.io/agent-namespace": "rearm-cd"
+        },
         "labels": {
           "argocd.argoproj.io/secret-type": "repository",
           "reliza.io/name": "ns-a---shop",
@@ -97,6 +101,7 @@ const classicSecretBytes = `{
     "name": "ns-a---shop",
     "namespace": "rearm-cd",
     "annotations": {
+      "reliza.io/agent-namespace": "rearm-cd",
       "sealedsecrets.bitnami.com/namespace-wide": "true"
     },
     "labels": {
@@ -105,10 +110,7 @@ const classicSecretBytes = `{
     }
   },
   "spec": {
-    "encryptedData": {
-      "username": null,
-      "password": null
-    },
+    "encryptedData": {},
     "template": {
       "data": {
         "enableOCI": "false",
@@ -117,6 +119,9 @@ const classicSecretBytes = `{
         "url": "https://charts.example.com/a&b"
       },
       "metadata": {
+        "annotations": {
+          "reliza.io/agent-namespace": "rearm-cd"
+        },
         "labels": {
           "argocd.argoproj.io/secret-type": "repository",
           "reliza.io/name": "ns-a---shop",
@@ -135,6 +140,7 @@ const ecrSecretBytes = `{
     "name": "ecr-ns-a---shop",
     "namespace": "rearm-cd",
     "annotations": {
+      "reliza.io/agent-namespace": "rearm-cd",
       "sealedsecrets.bitnami.com/namespace-wide": "true"
     },
     "labels": {
@@ -152,6 +158,9 @@ const ecrSecretBytes = `{
         "url": "registry.example.com/charts/shop"
       },
       "metadata": {
+        "annotations": {
+          "reliza.io/agent-namespace": "rearm-cd"
+        },
         "labels": {
           "reliza.io/name": "ecr-ns-a---shop",
           "reliza.io/type": "cdresource"
@@ -168,6 +177,9 @@ const argoApplicationBytes = `{
   "metadata": {
     "name": "ns-a---shop",
     "namespace": "argocd",
+    "annotations": {
+      "reliza.io/agent-namespace": "rearm-cd"
+    },
     "finalizers": [
       "resources-finalizer.argocd.argoproj.io"
     ],
@@ -214,16 +226,16 @@ func TestEveryManifestIsWrittenAsTheseBytes(t *testing.T) {
 		write      func(path string) error
 	}{
 		{"the repository secret", repositorySecretBytes, func(p string) error {
-			return WriteRepositorySecret(p, rd, ComponentAuth{Login: "l<>&", Password: "p"}, goldenAgentNs, registry)
+			return WriteRepositorySecret(p, rd, ComponentAuth{Login: "l<>&", Password: "p"}, goldenAgentNs, registry, "", "")
 		}},
 		{"the repository secret of a classic repository without credentials", classicSecretBytes, func(p string) error {
-			return WriteRepositorySecret(p, classic, ComponentAuth{}, goldenAgentNs, GetHelmRepoInfoFromDeployment(classic))
+			return WriteRepositorySecret(p, classic, ComponentAuth{}, goldenAgentNs, GetHelmRepoInfoFromDeployment(classic), "", "")
 		}},
 		{"the ECR key pair", ecrSecretBytes, func(p string) error {
-			return WriteEcrSecret(p, rd, ComponentAuth{Login: "u<1>", Password: "&p"}, goldenAgentNs)
+			return WriteEcrSecret(p, rd, ComponentAuth{Login: "u<1>", Password: "&p"}, goldenAgentNs, "", "")
 		}},
 		{"the Application", argoApplicationBytes, func(p string) error {
-			return writeArgoApplication(p, rd, "argocd", dir)
+			return writeArgoApplication(p, rd, "argocd", dir, "")
 		}},
 	} {
 		if got := writtenBytes(t, c.write); got != c.want {
@@ -238,9 +250,9 @@ func TestEveryManifestEndsWithOneLineFeed(t *testing.T) {
 	rd := goldenDeployment()
 	for what, write := range map[string]func(path string) error{
 		"repository": func(p string) error {
-			return WriteRepositorySecret(p, rd, sealedAuth, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd))
+			return WriteRepositorySecret(p, rd, sealedAuth, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd), "", "")
 		},
-		"ecr": func(p string) error { return WriteEcrSecret(p, rd, sealedAuth, goldenAgentNs) },
+		"ecr": func(p string) error { return WriteEcrSecret(p, rd, sealedAuth, goldenAgentNs, "", "") },
 	} {
 		got := writtenBytes(t, write)
 		if !strings.HasSuffix(got, "}\n") || strings.HasSuffix(got, "\n\n") || strings.Contains(got, "\\u003c") || strings.Contains(got, "\\u00") {
@@ -258,7 +270,7 @@ func TestAWriterReplacesALongerFileWholly(t *testing.T) {
 		t.Fatal(err)
 	}
 	rd := goldenDeployment()
-	if err := WriteRepositorySecret(path, rd, ComponentAuth{Login: "l<>&", Password: "p"}, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd)); err != nil {
+	if err := WriteRepositorySecret(path, rd, ComponentAuth{Login: "l<>&", Password: "p"}, goldenAgentNs, GetHelmRepoInfoFromDeployment(rd), "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := readFile(t, path); got != repositorySecretBytes {

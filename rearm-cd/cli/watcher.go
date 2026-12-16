@@ -298,7 +298,11 @@ func installWatcherRoutine(namespacesForWatcherStr string) bool {
 	if err := applyWatcherSecret(); err != nil {
 		// The Secret is the watcher's key to the hub: without it the upgrade
 		// would start a watcher that cannot report. No upgrade, and no record,
-		// so that the step is due again on the next pass.
+		// so that the step is due again on the next pass. A Secret of the name
+		// that is not the agent's own is refused and never written.
+		if ReportObjectRefusal(watcherReleaseName, RearmCdNamespace, PhaseWatcherInstall, err) {
+			return false
+		}
 		sugar.Errorw("the watcher's Secret could not be applied; the watcher is not installed in this pass",
 			"error", err)
 		RecordDeployFailure(watcherReleaseName, RearmCdNamespace, PhaseWatcherInstall, err)
@@ -351,21 +355,37 @@ func readHubKey() {
 	hubKey = secretFromEnv("REARM_APIKEY", "REARM_API_KEY")
 }
 
-// applyWatcherSecret makes the watcher's Secret from the agent's key: the
-// manifest is made in memory and given to kubectl on its standard input, so
-// the key is on no argument list and on no log line. A key id that is not set
-// gives an empty value, and the Secret is still applied. Under DRY_RUN the
-// command is logged with its input named, and nothing starts.
+// watcherSecretName is the name of the watcher's Secret.
+const watcherSecretName = "rearm-watcher"
+
+// applyWatcherSecret makes the watcher's Secret from the agent's key the
+// agent's own and writes it: the manifest is made in memory and given to
+// kubectl on its standard input, so the key is on no argument list and on no
+// log line. Its record is workspace/watcher/objects.json, and the evidence of
+// the adoption rule is the watcher's version file; the Secret carries no
+// labels. A key id that is not set gives an empty value, and the Secret is
+// still written. Under DRY_RUN the command is logged with its input named,
+// and nothing starts.
 func applyWatcherSecret() error {
-	manifest, err := plainSecretManifest(
-		secretMeta{Name: "rearm-watcher", Namespace: RearmCdNamespace},
-		nil,
-		map[string]Secret{"rearm-api-id": hubKeyID, "rearm-api-key": hubKey})
-	if err != nil {
-		sugar.Error(err.Error())
-		return err
-	}
-	return applySecretManifest(manifest, "Secret rearm-watcher")
+	_, err := ensureObject(objectSpec{
+		kind:      kindSecret,
+		namespace: RearmCdNamespace,
+		name:      watcherSecretName,
+		dir:       watcherPath,
+		evidence:  "lastKnownWatcherHelmVersion",
+		label:     "Secret rearm-watcher",
+		manifest: func(uid string) (Secret, error) {
+			manifest, err := plainSecretManifest(
+				secretMeta{Name: watcherSecretName, Namespace: RearmCdNamespace, UID: uid, Annotations: agentAnnotation()},
+				nil,
+				map[string]Secret{"rearm-api-id": hubKeyID, "rearm-api-key": hubKey})
+			if err != nil {
+				sugar.Error(err.Error())
+			}
+			return manifest, err
+		},
+	})
+	return err
 }
 
 // The lines the agent writes with the switch off. The look's two warnings

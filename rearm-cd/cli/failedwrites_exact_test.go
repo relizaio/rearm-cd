@@ -7,7 +7,6 @@ package cli
 import (
 	"errors"
 	"os"
-	"strings"
 	"testing"
 	"time"
 )
@@ -21,72 +20,6 @@ func wantPhaseError(t *testing.T, err error, phase, message, detail string) {
 	}
 	if pe.Phase != phase || pe.Error() != message || pe.Detail != detail {
 		t.Fatalf("the failure\n got %q %q %q\nwant %q %q %q", pe.Phase, pe.Error(), pe.Detail, phase, message, detail)
-	}
-}
-
-// A read that fails ends at that read, says that the Secret could not be read
-// and keeps kubectl's standard error as the detail; a password that is not
-// base64 says that it could not be decoded and holds nothing of the text.
-func TestEachFailedReadSaysSoAndNothingIsReadAfterIt(t *testing.T) {
-	const forbidden = "Error from server (Forbidden): secrets is forbidden"
-	const unread = "the repository secret could not be read"
-	for name, row := range map[string]struct {
-		field           string
-		answer          func() (runResult, error)
-		message, detail string
-		reads           int
-	}{
-		"the login":    {".data.username", func() (runResult, error) { return failWith("", forbidden) }, unread, forbidden, 1},
-		"the password": {".data.password", func() (runResult, error) { return failWith("", forbidden) }, unread, forbidden, 2},
-		"a password that is not base64": {".data.password", func() (runResult, error) { return runResult{Stdout: "!MARKER-NOT-BASE64"}, nil },
-			"the repository secret could not be decoded", "", 2},
-	} {
-		t.Run(name, func(t *testing.T) {
-			withAgentState(t)
-			t.Cleanup(clearSecretSetsForTest)
-			r := record(t, func(c command, _ int) (runResult, error) {
-				if strings.Contains(c.args[2], row.field) {
-					return row.answer()
-				}
-				return runResult{Stdout: b64("user")}, nil
-			})
-			_, err := ResolveHelmAuthSecret(goldenName, CredentialsCreds, uncheckedAddress(goldenChartUri))
-			wantPhaseError(t, err, PhaseSecrets, row.message, row.detail)
-			if len(r.cmds) != row.reads {
-				t.Fatalf("%d reads: %v", len(r.cmds), r.cmds)
-			}
-		})
-	}
-}
-
-// The detail of a failed write is kubectl's standard error, and its standard
-// output when the error stream is empty.
-func TestTheDetailOfAFailedWriteIsTheErrorStreamOrTheOutput(t *testing.T) {
-	for name, row := range map[string]struct{ stdout, stderr, detail string }{
-		"both":            {"out-text", "err-text", "err-text"},
-		"the output only": {"out-text", "", "out-text"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			withAgentState(t)
-			record(t, func(command, int) (runResult, error) { return failWith(row.stdout, row.stderr) })
-			wantPhaseError(t, KubectlApply("workspace/x/reposecret.yaml"), "", "exit status 1", row.detail)
-		})
-	}
-}
-
-// The wait is not longer than the limit of a command when that is shorter than
-// 60 seconds.
-func TestTheWaitForTheSecretIsNeverLongerThanTheCommandLimit(t *testing.T) {
-	withAgentState(t)
-	origTimeout := commandTimeout
-	commandTimeout = func() time.Duration { return 5 * time.Second }
-	t.Cleanup(func() { commandTimeout = origTimeout })
-	r := record(t, func(command, int) (runResult, error) { return failWith("", "NotFound") })
-	FakeWaitClock(t)
-	err := WaitUntilSecretCreated(goldenName, goldenAgentNs)
-	wantPhaseError(t, err, PhaseSecrets, "timed out after 5s waiting for the sealed-secrets controller", "")
-	if len(r.cmds) != 5 {
-		t.Fatalf("%d tries", len(r.cmds))
 	}
 }
 
@@ -178,17 +111,17 @@ func TestTheEcrPathEndsAtTheStepThatFails(t *testing.T) {
 		fails         func(c command) bool
 		tokens        int
 	}{
-		{"the sealed Secret", "exit status 1", func(c command) bool {
-			return c.args[0] == "apply" && c.args[1] != "--filename=-"
+		{"the read of the sealed Secret", "the SealedSecret could not be read", func(c command) bool {
+			return c.args[0] == "get" && c.args[1] == "sealedsecrets.bitnami.com"
 		}, 0},
-		{"the wait", "timed out after 60s waiting for the sealed-secrets controller", func(c command) bool {
-			return c.args[0] == "get" && !strings.HasPrefix(c.args[2], "--output=")
+		{"the sealed Secret", "the SealedSecret could not be created: exit status 1", func(c command) bool {
+			return c.args[0] == "create" && c.args[1] != "--filename=-"
 		}, 0},
-		{"the read", "the repository secret could not be read", func(c command) bool {
-			return c.args[0] == "get" && strings.HasPrefix(c.args[2], "--output=")
+		{"the read of the controller's Secret", "the Secret could not be read", func(c command) bool {
+			return c.args[0] == "get" && c.args[1] == "secret" && c.args[len(c.args)-1] == name
 		}, 0},
-		{"the plain Secret", "exit status 1", func(c command) bool {
-			return c.args[0] == "apply" && c.args[1] == "--filename=-"
+		{"the plain Secret", "the Secret could not be created: exit status 1", func(c command) bool {
+			return c.args[0] == "create" && c.args[1] == "--filename=-"
 		}, 1},
 	} {
 		t.Run(row.step, func(t *testing.T) {
@@ -231,7 +164,7 @@ func TestAMissingValuesFileOfThePassIsNoFailedRemoval(t *testing.T) {
 	dir := t.TempDir() + "/"
 	writeFile(t, dir+InstallValues, "a: 1\n")
 	record(t, func(c command, _ int) (runResult, error) {
-		if c.args[0] == "apply" {
+		if writesObject(c) {
 			return failWith("", "is forbidden")
 		}
 		return runResult{}, nil

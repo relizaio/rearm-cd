@@ -30,23 +30,26 @@ func TestWatcherDeploymentAndNamespacesAreRead(t *testing.T) {
 		cmdOf(KubectlApp, "get", "namespaces", "--output=jsonpath={.items[*].metadata.name}"))
 }
 
-// The watcher's Secret is one apply from the input; its input holds each key
-// whole, for every shape. The rest of this call is in secret_sites_test.go.
+// The watcher's Secret is one read and one create from the input; its input
+// holds each key whole, for every shape. The rest of this call is in
+// secret_sites_test.go.
 func TestWatcherSecretInputHoldsEachKeyWhole(t *testing.T) {
 	withAgentState(t)
 	withHubKey(t)
 	r := record(t, nil)
 	forShapes(t, func(t *testing.T, s string) {
+		t.Chdir(t.TempDir())
 		r.reset()
+		r.cluster = newFakeCluster(t)
 		t.Setenv("REARM_APIKEYID", s+"-id")
 		t.Setenv("REARM_APIKEY", s+"-key")
 		readHubKey()
 		applyWatcherSecret()
-		assertCommands(t, r, cmdOf(KubectlApp, "apply", "--filename=-"))
+		assertCommands(t, r, watcherSecretRead(goldenAgentNs), createFromInput)
 		var m struct {
 			Data map[string][]byte `json:"data"`
 		}
-		if err := json.Unmarshal([]byte(r.cmds[0].SecretInput), &m); err != nil {
+		if err := json.Unmarshal([]byte(r.cmds[1].SecretInput), &m); err != nil {
 			t.Fatal(err)
 		}
 		if string(m.Data["rearm-api-id"]) != s+"-id" || string(m.Data["rearm-api-key"]) != s+"-key" || len(m.Data) != 2 {

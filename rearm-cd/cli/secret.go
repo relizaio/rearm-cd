@@ -137,6 +137,17 @@ func secretFromBase64(encoded Secret) (Secret, error) {
 	return NewSecret(string(decoded)), nil
 }
 
+// loginFromBase64 decodes the login of a Secret the agent accepted and trims
+// the blanks, tabs and line breaks at its ends. A login is an identifier: it
+// is a plain text and is not registered for masking. Called in owned.go only.
+func loginFromBase64(encoded Secret) (string, error) {
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded.reveal()))
+	if err != nil {
+		return "", errNotBase64
+	}
+	return strings.Trim(string(decoded), trimmedBytes), nil
+}
+
 // maskInLogs registers a key id that a machine made, for this pass: the ECR
 // key id. Never a registry login, which somebody chose and can equal an
 // ordinary name.
@@ -161,19 +172,85 @@ func AWSCredentials(id string, key Secret) credentials.StaticCredentialsProvider
 	return credentials.NewStaticCredentialsProvider(id, key.reveal(), "")
 }
 
+// decodeClusterObject reads the JSON of one object that kubectl printed as a
+// secret (get --output=json): its uid, generation, labels, annotations, owner
+// references, the status fields of a SealedSecret and, for a Secret, its data
+// as Secret values, still in base64 and not registered. An empty text is an
+// object that is not there. A text that is not one object is an error that
+// holds nothing of the text. Called in owned.go only.
+func decodeClusterObject(text Secret) (clusterObject, bool, error) {
+	raw := strings.TrimSpace(text.reveal())
+	if raw == "" {
+		return clusterObject{}, false, nil
+	}
+	var doc struct {
+		Metadata struct {
+			UID             string            `json:"uid"`
+			Generation      int64             `json:"generation"`
+			Labels          map[string]string `json:"labels"`
+			Annotations     map[string]string `json:"annotations"`
+			OwnerReferences []ownerReference  `json:"ownerReferences"`
+		} `json:"metadata"`
+		Status *struct {
+			ObservedGeneration int64 `json:"observedGeneration"`
+			Conditions         []struct {
+				Type    string `json:"type"`
+				Status  string `json:"status"`
+				Message string `json:"message"`
+			} `json:"conditions"`
+		} `json:"status"`
+		Data map[string]string `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		return clusterObject{}, false, errNotAnObject
+	}
+	obj := clusterObject{
+		UID:             doc.Metadata.UID,
+		Generation:      doc.Metadata.Generation,
+		Labels:          doc.Metadata.Labels,
+		Annotations:     doc.Metadata.Annotations,
+		OwnerReferences: doc.Metadata.OwnerReferences,
+	}
+	if doc.Status != nil {
+		obj.HasStatus = true
+		obj.ObservedGeneration = doc.Status.ObservedGeneration
+		for _, c := range doc.Status.Conditions {
+			if c.Type == "Synced" {
+				obj.Synced = conditionStatus(c.Status)
+				obj.SyncedMessage = c.Message
+			}
+		}
+	}
+	if len(doc.Data) > 0 {
+		obj.Data = make(map[string]Secret, len(doc.Data))
+		for k, v := range doc.Data {
+			obj.Data[k] = Secret{v: holding(v)}
+		}
+	}
+	return obj, true, nil
+}
+
+// errNotAnObject is the error of a text that is not the JSON of one object.
+var errNotAnObject = errors.New("the cluster's answer is not one object")
+
 // secretMeta is the metadata of a plain Secret the agent applies. An empty
-// Type leaves the field out, as kubectl create secret generic does.
+// Type leaves the field out, as kubectl create secret generic does. An empty
+// UID leaves the field out; a UID is set on every write over an own object.
 type secretMeta struct {
-	Name      string
-	Namespace string
-	Type      string
-	Labels    map[string]string
+	Name        string
+	Namespace   string
+	UID         string
+	Type        string
+	Labels      map[string]string
+	Annotations map[string]string
 }
 
 type secretManifestMetadata struct {
-	Name      string            `json:"name"`
-	Namespace string            `json:"namespace"`
-	Labels    map[string]string `json:"labels,omitempty"`
+	Name        string            `json:"name"`
+	Namespace   string            `json:"namespace"`
+	UID         string            `json:"uid,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty"`
+	Labels      map[string]string `json:"labels,omitempty"`
 }
 
 type secretManifest struct {
@@ -201,7 +278,7 @@ func plainSecretManifest(m secretMeta, plain map[string]string, secret map[strin
 	out, err := json.Marshal(secretManifest{
 		APIVersion: "v1",
 		Kind:       "Secret",
-		Metadata:   secretManifestMetadata{Name: m.Name, Namespace: m.Namespace, Labels: m.Labels},
+		Metadata:   secretManifestMetadata{Name: m.Name, Namespace: m.Namespace, UID: m.UID, Annotations: m.Annotations, Labels: m.Labels},
 		Type:       m.Type,
 		Data:       data,
 	})

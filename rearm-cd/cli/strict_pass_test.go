@@ -53,7 +53,9 @@ func (s *strictWorld) answer(program string, args []string) (string, string, boo
 	}
 	switch {
 	case program == string(cli.KubectlApp) && strings.HasPrefix(joined, "get applications.argoproj.io "):
-		return dueUid, "", false
+		// No output: the recorder's cluster answers the read (TPF-366), so the
+		// Application is written by the checked create of cli/owned.go.
+		return "", "", false
 	case program == string(cli.RearmCliApp) && strings.HasPrefix(joined, "devops replacetags"):
 		// The values of the diff and of the install, the same on every pass.
 		for _, a := range args {
@@ -162,6 +164,11 @@ func strictStillDue(logs *observer.ObservedLogs) []string {
 	return words
 }
 
+// createApp is the write of the Application of ns-a---shop: the create of
+// cli/owned.go, as no Application of that name is in the cluster (TPF-366).
+var createApp = cli.CmdOf(cli.KubectlApp, "create", "--filename=workspace/ns-a---shop/argo-app.yaml",
+	"--save-config=true", "--output=jsonpath={.metadata.uid}")
+
 func recorded(t *testing.T, group string) bool {
 	t.Helper()
 	return exists(t, filepath.Join("workspace", group, "recorded-deployed-data.json"))
@@ -190,8 +197,8 @@ func TestWithTheModeOffAPassIsTodays(t *testing.T) {
 				t.Errorf("makeCheckDir called %d times", dirs.Calls())
 			}
 			if argo {
-				if !holds(p.Commands(), cli.CmdOf(cli.KubectlApp, "apply", "--filename=workspace/ns-a---shop/argo-app.yaml")) {
-					t.Errorf("the Application was not applied: %v", p.Commands())
+				if !holds(p.Commands(), createApp) {
+					t.Errorf("the Application was not created: %v", p.Commands())
 				}
 			} else if ups := deploymentUpgrades(p.Commands()); len(ups) != 1 {
 				t.Errorf("upgrades: %v", ups)
@@ -210,11 +217,10 @@ func TestInAnArgoModeEveryInstallWaitsWhileTheModeIsOn(t *testing.T) {
 	cli.WithStrictImages(t, strictHub)
 	logs := cli.ObserveLog(t)
 	s := newStrictWorld(t, cli.ExportJSON(entry("ns-a---shop", chartAddress)))
-	applyApp := cli.CmdOf(cli.KubectlApp, "apply", "--filename=workspace/ns-a---shop/argo-app.yaml")
 	for i := 1; i <= 2; i++ {
 		p := strictPass(t, s)
-		if holds(p.Commands(), applyApp) {
-			t.Errorf("pass %d: the Application was applied", i)
+		if holds(p.Commands(), createApp) {
+			t.Errorf("pass %d: the Application was created", i)
 		}
 		events := p.Events()
 		if len(events) != 1 || events[0].Phase != cli.PhaseHelmInstall || events[0].Message != cli.ModeNotSupportedMessage {
@@ -232,8 +238,8 @@ func TestInAnArgoModeEveryInstallWaitsWhileTheModeIsOn(t *testing.T) {
 	}
 	cli.SetStrictImagesOff()
 	p := strictPass(t, s)
-	if !holds(p.Commands(), applyApp) || !recorded(t, "ns-a---shop") {
-		t.Errorf("pass 3: applied %v, recorded %v", holds(p.Commands(), applyApp), recorded(t, "ns-a---shop"))
+	if !holds(p.Commands(), createApp) || !recorded(t, "ns-a---shop") {
+		t.Errorf("pass 3: created %v, recorded %v", holds(p.Commands(), createApp), recorded(t, "ns-a---shop"))
 	}
 }
 

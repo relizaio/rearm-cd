@@ -84,8 +84,8 @@ func TestTheReadmeSaysWhatAFailedWriteDoesAndHowLongTheWaitIs(t *testing.T) {
 func TestTheReadmeNamesEveryVerbAndEveryClassOfTheRolesBullet(t *testing.T) {
 	bullet := readmeBullets(t)["roles"]
 	for _, want := range []string{
-		"It sends no `update` there.",
-		"A role that lacks `patch` fails every deployment with credentials of type `CREDS` or `ECR` with the class `RBAC_FORBIDDEN` on every pass.",
+		"It sends no `patch` on Secrets and SealedSecrets and no `update` on Applications.",
+		"A role that lacks `update` fails every deployment, of any credential type, with `SECRETS` and `RBAC_FORBIDDEN` on every pass after the one that created its SealedSecret.",
 		"(`kubectl delete --selector`), which needs `list` and `delete` on Secrets, SealedSecrets and Applications in that namespace;",
 		"without them every cleanup fails with `HELM_UNINSTALL` and `RBAC_FORBIDDEN` and the directory is kept.",
 		"Helm keeps its release records as Secrets:",
@@ -96,11 +96,12 @@ func TestTheReadmeNamesEveryVerbAndEveryClassOfTheRolesBullet(t *testing.T) {
 			t.Errorf("the roles bullet does not say %q:\n%s", want, bullet)
 		}
 	}
-	// The verbs of the writes, once, with no verb that apply does not send.
-	if n := strings.Count(bullet, "`patch`"); n != 4 {
-		t.Errorf("`patch` is named %d times, want 4 (the verbs of the writes, the role that lacks it, the Argo CD Applications, the Secret rearm-watcher)", n)
+	// TPF-366: patch is the verb of the apply of an Application only; update
+	// the verb of the replace of a SealedSecret or a Secret.
+	if n := strings.Count(bullet, "`patch`"); n != 3 {
+		t.Errorf("`patch` is named %d times, want 3 (the verbs on Applications, the kinds it is not sent on, the role that lacks it on Applications)", n)
 	}
-	if n := strings.Count(bullet, "`update`"); n != 3 {
-		t.Errorf("`update` is named %d times, want 3 (the sentence that says it is not sent, Helm's storage, the cut-short upgrade)", n)
+	if n := strings.Count(bullet, "`update`"); n != 6 {
+		t.Errorf("`update` is named %d times, want 6 (the verbs on Secrets and SealedSecrets, the kind it is not sent on, the role that lacks it, the Secret rearm-watcher, Helm's storage, the cut-short upgrade)", n)
 	}
 }

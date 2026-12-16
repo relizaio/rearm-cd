@@ -25,7 +25,7 @@ func TestAFailedWriteOfTheApplicationHoldsBackTheCleanup(t *testing.T) {
 	}
 	w := world{export: cli.ExportJSON(entry(group, chartAddress)), namespaces: "ns-a"}
 	p := cli.RecordPassErr(t, func(program string, args []string) (string, string, bool) {
-		if program == string(cli.KubectlApp) && strings.Join(args, " ") == "apply --filename=workspace/"+group+"/argo-app.yaml" {
+		if program == string(cli.KubectlApp) && strings.HasPrefix(strings.Join(args, " "), "create --filename=workspace/"+group+"/argo-app.yaml ") {
 			return "", "Error from server (Forbidden): applications.argoproj.io is forbidden", true
 		}
 		out, failed := w.answer(program, args)

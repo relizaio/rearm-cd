@@ -74,7 +74,7 @@ func shapeApplication(t *testing.T, rd *RearmDeployment, values string) map[stri
 	if err := os.WriteFile(dir+InstallValues, []byte(values), 0600); err != nil {
 		t.Fatal(err)
 	}
-	return shapeDecode(t, func(path string) error { return writeArgoApplication(path, rd, goldenAgentNs, dir) })
+	return shapeDecode(t, func(path string) error { return writeArgoApplication(path, rd, goldenAgentNs, dir, "") })
 }
 
 // shapeText decodes a field of a plain Secret.
@@ -120,14 +120,14 @@ func TestAnAddressWithCapitalsReachesEveryUrlAndTheChartAsItIs(t *testing.T) {
 		rd := shapeDeployment(row.address, "V1.2.3-RC.1+Build.5")
 		hi := GetHelmRepoInfoFromDeployment(rd)
 		auth := ComponentAuth{Login: "AgBy3i4OJSWK+/Qz9aZ+k==", Password: "AgCz9x8Q+/AAbCdEfGh/Z="}
-		repo := shapeDecode(t, func(p string) error { return WriteRepositorySecret(p, rd, auth, goldenAgentNs, hi) })
+		repo := shapeDecode(t, func(p string) error { return WriteRepositorySecret(p, rd, auth, goldenAgentNs, hi, "", "") })
 		if got := shapeField(repo, "spec/template/data/url"); got != row.url {
 			t.Errorf("%s: the url of the repository secret is %v, want %s", row.address, got, row.url)
 		}
 		if got := shapeField(repo, "spec/template/data/enableOCI"); got != row.oci {
 			t.Errorf("%s: enableOCI of the repository secret is %v, want %s", row.address, got, row.oci)
 		}
-		ecr := shapeDecode(t, func(p string) error { return WriteEcrSecret(p, rd, auth, goldenAgentNs) })
+		ecr := shapeDecode(t, func(p string) error { return WriteEcrSecret(p, rd, auth, goldenAgentNs, "", "") })
 		if got := shapeField(ecr, "spec/template/data/url"); got != row.address {
 			t.Errorf("%s: the url of the ECR secret is %v", row.address, got)
 		}
@@ -155,8 +155,8 @@ func TestSealedTextsOfTheHubReachBothSealedSecretsAsTheyAre(t *testing.T) {
 		rd := shapeDeployment("Registry.Example.com/Charts/Shop-UI", "1.2.3")
 		hi := GetHelmRepoInfoFromDeployment(rd)
 		for kind, write := range map[string]func(p string) error{
-			"repository secret": func(p string) error { return WriteRepositorySecret(p, rd, auth, goldenAgentNs, hi) },
-			"ECR secret":        func(p string) error { return WriteEcrSecret(p, rd, auth, goldenAgentNs) },
+			"repository secret": func(p string) error { return WriteRepositorySecret(p, rd, auth, goldenAgentNs, hi, "", "") },
+			"ECR secret":        func(p string) error { return WriteEcrSecret(p, rd, auth, goldenAgentNs, "", "") },
 		} {
 			data := writtenBytes(t, write)
 			m := map[string]any{}
@@ -266,14 +266,14 @@ func TestAHostileTextStaysOneStringInEveryFieldOfEveryManifest(t *testing.T) {
 			want(kind, m, "namespace", agentNs, "metadata", "namespace")
 			want(kind, m, "label name", n, "metadata", "labels", "reliza.io/name")
 		}
-		repo := shapeDecode(t, func(p string) error { return WriteRepositorySecret(p, rd, auth, agentNs, hi) })
+		repo := shapeDecode(t, func(p string) error { return WriteRepositorySecret(p, rd, auth, agentNs, hi, "", "") })
 		check("repository secret", repo, false)
 		want("repository secret", repo, "login", h, "spec", "encryptedData", "username")
 		want("repository secret", repo, "password", h+"2", "spec", "encryptedData", "password")
 		want("repository secret", repo, "url", h+"/Team", "spec", "template", "data", "url")
 		want("repository secret", repo, "name", name, "spec", "template", "data", "name")
 		want("repository secret", repo, "template label", name, "spec", "template", "metadata", "labels", "reliza.io/name")
-		ecr := shapeDecode(t, func(p string) error { return WriteEcrSecret(p, rd, auth, agentNs) })
+		ecr := shapeDecode(t, func(p string) error { return WriteEcrSecret(p, rd, auth, agentNs, "", "") })
 		check("ECR secret", ecr, true)
 		want("ECR secret", ecr, "login", h, "spec", "encryptedData", "username")
 		want("ECR secret", ecr, "password", h+"2", "spec", "encryptedData", "password")
@@ -283,7 +283,7 @@ func TestAHostileTextStaysOneStringInEveryFieldOfEveryManifest(t *testing.T) {
 		if err := os.WriteFile(dir+InstallValues, []byte("k: ["+h+"]\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		app := shapeDecode(t, func(p string) error { return writeArgoApplication(p, rd, agentNs, dir) })
+		app := shapeDecode(t, func(p string) error { return writeArgoApplication(p, rd, agentNs, dir, "") })
 		check("application", app, false)
 		want("application", app, "destination namespace", ns, "spec", "destination", "namespace")
 		want("application", app, "chart", "Shop", "spec", "source", "chart")

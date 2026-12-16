@@ -117,6 +117,7 @@ func inWorkspace(t *testing.T) {
 	cli.WithAgentState(t)
 	cli.ResetChartWalks()
 	cli.ResetExportSummary()
+	cli.ResetObjectState(t, cli.AdoptKnown)
 }
 
 // pass runs one pass against the world and returns the recorder.
@@ -215,8 +216,8 @@ func TestDerivedNamesReachTheWorkspaceAndKubectlAsBefore(t *testing.T) {
 			}
 			cmds := p.Commands()
 			for _, want := range []cli.Rec{
-				cli.CmdOf(cli.KubectlApp, "apply", "--filename=workspace/"+row.name+"/reposecret.yaml"),
-				cli.CmdOf(cli.KubectlApp, "get", "secret", "--namespace="+agentNs, "--", row.name),
+				cli.CmdOf(cli.KubectlApp, "create", "--filename=workspace/"+row.name+"/reposecret.yaml", "--output=jsonpath={.metadata.uid}/{.metadata.generation}"),
+				cli.CmdOf(cli.KubectlApp, "get", "secret", "--namespace="+agentNs, "--ignore-not-found", "--output=json", "--", row.name),
 			} {
 				if !holds(cmds, want) {
 					t.Fatalf("no command %v in %v", want, cmds)

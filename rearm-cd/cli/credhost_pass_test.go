@@ -55,22 +55,24 @@ func credsAnswer(typ, hostField string) string {
 
 func hostField(text string) string { return `,"registryHost":"` + text + `"` }
 
-// credsWorld answers the hub with delsecrets and reads the Secret back as a
-// pass with credentials does.
+// credsWorld answers the hub with delsecrets.
 func credsWorld(export, delsecrets string) func(program string, args []string) (string, bool) {
-	w := world{export: export, delsecrets: delsecrets}
-	return func(program string, args []string) (string, bool) {
-		joined := strings.Join(args, " ")
-		if program == string(cli.KubectlApp) && strings.HasPrefix(joined, "get secret") {
-			switch {
-			case strings.Contains(joined, "{.data.username}"):
-				return r2Base64("alice"), false
-			case strings.Contains(joined, "{.data.password}"):
-				return r2Base64("s3cret"), false
-			}
-		}
-		return w.answer(program, args)
-	}
+	return world{export: export, delsecrets: delsecrets}.answer
+}
+
+// recordCreds records a pass with credentials: the controller opens the
+// repository SealedSecret into the login alice and the password s3cret.
+func recordCreds(t *testing.T, export, delsecrets string) *cli.PassRecorder {
+	t.Helper()
+	p := cli.RecordPass(t, credsWorld(export, delsecrets))
+	p.Cluster().SetUnsealed(map[string]string{"username": "alice", "password": "s3cret"})
+	return p
+}
+
+// isManifestWrite says whether a command writes an object from a manifest.
+func isManifestWrite(c cli.Rec) bool {
+	joined := strings.Join(c.Args, " ")
+	return c.Program == cli.KubectlApp && (strings.HasPrefix(joined, "apply --filename=") || strings.HasPrefix(joined, "create --filename=") || strings.HasPrefix(joined, "replace --filename="))
 }
 
 // credentialsUsed lists the commands that apply a manifest, log in to a
@@ -80,7 +82,7 @@ func credentialsUsed(cmds []cli.Rec) []cli.Rec {
 	for _, c := range cmds {
 		joined := strings.Join(c.Args, " ")
 		switch {
-		case c.Program == cli.KubectlApp && strings.HasPrefix(joined, "apply") && c.InputLabel != "Secret rearm-watcher":
+		case isManifestWrite(c) && c.InputLabel != "Secret rearm-watcher":
 			used = append(used, c)
 		case cli.IsWatcherPull(c):
 			// The watcher's chart is pulled without credentials.
@@ -128,7 +130,7 @@ func TestACredentialForAnotherHostThanTheEntrysIsRefusedBeforeAnythingIsDone(t *
 	inWorkspace(t)
 	e := entry("ns-a---shop", otherAddress)
 	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
-	p := cli.RecordPass(t, credsWorld(cli.ExportJSON(e), credsAnswer("CREDS", hostField("registry.example.com"))))
+	p := recordCreds(t, cli.ExportJSON(e), credsAnswer("CREDS", hostField("registry.example.com")))
 	controller.RunPass()
 	checkRefusedBeforeAnything(t, p)
 }
@@ -138,7 +140,7 @@ func TestARefusedHostIsNoErrorOfThePassAndLogsOneWarning(t *testing.T) {
 	logs := cli.ObserveLog(t)
 	e := entry("ns-a---shop", otherAddress)
 	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
-	cli.RecordPass(t, credsWorld(cli.ExportJSON(e), credsAnswer("CREDS", hostField("registry.example.com"))))
+	recordCreds(t, cli.ExportJSON(e), credsAnswer("CREDS", hostField("registry.example.com")))
 	controller.RunPass()
 	refused, skipped := 0, 0
 	for _, l := range logs.All() {
@@ -163,12 +165,12 @@ func TestTheHostThatMatchesLetsTheCredentialsBeUsed(t *testing.T) {
 	logs := cli.ObserveLog(t)
 	e := entry("ns-a---shop", chartAddress)
 	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
-	p := cli.RecordPass(t, credsWorld(cli.ExportJSON(e), credsAnswer("CREDS", hostField("registry.example.com"))))
+	p := recordCreds(t, cli.ExportJSON(e), credsAnswer("CREDS", hostField("registry.example.com")))
 	controller.RunPass()
 	if len(refusalEvents(p)) != 0 {
 		t.Errorf("refused: %+v", p.Events())
 	}
-	apply := cli.CmdOf(cli.KubectlApp, "apply", "--filename=workspace/ns-a---shop/reposecret.yaml")
+	apply := cli.CmdOf(cli.KubectlApp, "create", "--filename=workspace/ns-a---shop/reposecret.yaml", "--output=jsonpath={.metadata.uid}/{.metadata.generation}")
 	applied := 0
 	for _, c := range credentialsUsed(p.Commands()) {
 		if strings.Join(c.Args, " ") == strings.Join(apply.Args, " ") {
@@ -212,7 +214,7 @@ func TestAnAnswerWithoutTheHostKeyWorksAsBeforeAndIsCounted(t *testing.T) {
 			logs := cli.ObserveLog(t)
 			e := entry("ns-a---shop", chartAddress)
 			e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
-			p := cli.RecordPass(t, credsWorld(cli.ExportJSON(e), answer))
+			p := recordCreds(t, cli.ExportJSON(e), answer)
 			controller.RunPass()
 			if len(refusalEvents(p)) != 0 || !exists(t, "workspace/ns-a---shop/reposecret.yaml") {
 				t.Errorf("not as before: %+v", p.Events())
@@ -240,7 +242,7 @@ func TestANamedHostThatIsMalformedIsRefusedAndNeverReadAsNotNamed(t *testing.T) 
 			inWorkspace(t)
 			e := entry("ns-a---shop", chartAddress)
 			e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
-			p := cli.RecordPass(t, credsWorld(cli.ExportJSON(e), credsAnswer("CREDS", hostField(named))))
+			p := recordCreds(t, cli.ExportJSON(e), credsAnswer("CREDS", hostField(named)))
 			controller.RunPass()
 			checkRefusedBeforeAnything(t, p)
 		})
@@ -293,11 +295,11 @@ func TestInAnArgoModeAHostThatDiffersWritesNoRepositorySecretAndNoApplication(t 
 	cli.WithArgo(t)
 	e := entry("ns-a---shop", otherAddress)
 	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
-	p := cli.RecordPass(t, credsWorld(cli.ExportJSON(e), credsAnswer("CREDS", hostField("registry.example.com"))))
+	p := recordCreds(t, cli.ExportJSON(e), credsAnswer("CREDS", hostField("registry.example.com")))
 	controller.RunPass()
 	checkRefusedBeforeAnything(t, p)
 	for _, c := range p.Full() {
-		if c.Program == cli.KubectlApp && strings.HasPrefix(strings.Join(c.Args, " "), "apply") && c.InputLabel != "Secret rearm-watcher" {
+		if isManifestWrite(c) && c.InputLabel != "Secret rearm-watcher" {
 			t.Errorf("a manifest was applied: %v", c)
 		}
 	}
@@ -308,7 +310,7 @@ func TestAnAnswerWithNoCredentialsIsNotRefusedWhateverHostItNames(t *testing.T) 
 	logs := cli.ObserveLog(t)
 	e := entry("ns-a---shop", chartAddress)
 	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
-	p := cli.RecordPass(t, credsWorld(cli.ExportJSON(e), `{"deliverableDownloadSecrets":{"type":"NOCREDS","registryHost":"elsewhere.example.net"}}`))
+	p := recordCreds(t, cli.ExportJSON(e), `{"deliverableDownloadSecrets":{"type":"NOCREDS","registryHost":"elsewhere.example.net"}}`)
 	controller.RunPass()
 	if len(refusalEvents(p)) != 0 || !exists(t, "workspace/ns-a---shop/reposecret.yaml") {
 		t.Errorf("refused: %+v", p.Events())
@@ -326,7 +328,7 @@ func TestARefusedHostIsReportedAndLoggedInFullAndDeploysNothing(t *testing.T) {
 	logs := cli.ObserveLog(t)
 	e := entry("ns-a---shop", otherAddress)
 	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
-	p := cli.RecordPass(t, credsWorld(cli.ExportJSON(e), credsAnswer("CREDS", hostField("registry.example.com"))))
+	p := recordCreds(t, cli.ExportJSON(e), credsAnswer("CREDS", hostField("registry.example.com")))
 	controller.RunPass()
 
 	want := cli.DeployFailure{DeploymentName: "ns-a---shop", Namespace: "ns-a", Phase: cli.PhaseSecrets,
@@ -392,7 +394,7 @@ func TestARefusedHostLeavesTheDeploymentAndTheCleanupRuns(t *testing.T) {
 	}
 	e := entry("ns-a---shop", otherAddress)
 	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
-	p := cli.RecordPass(t, credsWorld(cli.ExportJSON(e), credsAnswer("CREDS", hostField("registry.example.com"))))
+	p := recordCreds(t, cli.ExportJSON(e), credsAnswer("CREDS", hostField("registry.example.com")))
 	controller.RunPass()
 	if !holds(p.Commands(), uninstallGone) {
 		t.Errorf("ns-a---gone was not uninstalled: %v", p.Commands())
@@ -441,7 +443,7 @@ func TestAnAnswerWithCredentialsAndANullHostIsRefusedBeforeAnythingIsDone(t *tes
 	logs := cli.ObserveLog(t)
 	e := entry("ns-a---shop", chartAddress)
 	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
-	p := cli.RecordPass(t, credsWorld(cli.ExportJSON(e), credsAnswer("CREDS", nullHost)))
+	p := recordCreds(t, cli.ExportJSON(e), credsAnswer("CREDS", nullHost))
 	controller.RunPass()
 	checkRefusedWith(t, p, noHostSentence)
 	lines := logs.FilterMessage("chart refused").All()
@@ -457,7 +459,7 @@ func TestAnAnswerWithCredentialsAndANullHostIsRefusedBeforeAnythingIsDone(t *tes
 	}
 	// The control: the same fixture without the key runs the credential steps.
 	inWorkspace(t)
-	control := cli.RecordPass(t, credsWorld(cli.ExportJSON(e), credsAnswer("CREDS", "")))
+	control := recordCreds(t, cli.ExportJSON(e), credsAnswer("CREDS", ""))
 	controller.RunPass()
 	if len(credentialsUsed(control.Full())) == 0 || len(refusalEvents(control)) != 0 {
 		t.Errorf("the control did not run the credential steps: %+v", control.Events())
@@ -516,7 +518,7 @@ func TestAnEmptyOrNonTextHostIsRefusedAndNeverReadAsNotNamed(t *testing.T) {
 			} else {
 				e := entry("ns-a---shop", chartAddress)
 				e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
-				p = cli.RecordPass(t, credsWorld(cli.ExportJSON(e), credsAnswer(c.typ, c.field)))
+				p = recordCreds(t, cli.ExportJSON(e), credsAnswer(c.typ, c.field))
 				controller.RunPass()
 			}
 			checkRefusedBeforeAnything(t, p)
@@ -542,7 +544,7 @@ func TestAnAnswerWithoutCredentialsIsNotRefusedForANullHost(t *testing.T) {
 			logs := cli.ObserveLog(t)
 			e := entry("ns-a---shop", chartAddress)
 			e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
-			p := cli.RecordPass(t, credsWorld(cli.ExportJSON(e), answer))
+			p := recordCreds(t, cli.ExportJSON(e), answer)
 			controller.RunPass()
 			if len(refusalEvents(p)) != 0 || len(logs.FilterMessage("chart refused").All()) != 0 {
 				t.Errorf("refused: %+v", p.Events())

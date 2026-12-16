@@ -297,7 +297,7 @@ func TestAManifestIsWrittenByRenameAsAFileOf0600InAnOpenDirectoryOnly(t *testing
 		os.WriteFile(outside+"/keep", []byte("k"), 0600)
 		os.Symlink(outside+"/keep", dir+RepositorySecretManifest)
 		rd := downloadRd("registry.example.com/charts/" + dlChart)
-		if err := WriteRepositorySecret(dir+RepositorySecretManifest, rd, ComponentAuth{}, "rearm-cd", GetHelmRepoInfoFromDeployment(rd)); err != nil {
+		if err := WriteRepositorySecret(dir+RepositorySecretManifest, rd, ComponentAuth{}, "rearm-cd", GetHelmRepoInfoFromDeployment(rd), "", ""); err != nil {
 			t.Fatal(err)
 		}
 		if info, err := os.Lstat(dir + RepositorySecretManifest); err != nil || info.Mode() != 0600 {
@@ -311,11 +311,11 @@ func TestAManifestIsWrittenByRenameAsAFileOf0600InAnOpenDirectoryOnly(t *testing
 	base := t.TempDir()
 	os.Symlink(t.TempDir(), base+"/ns-a---web-shop")
 	path := base + "/ns-a---web-shop/" + RepositorySecretManifest
-	err := WriteRepositorySecret(path, rd, ComponentAuth{}, "rearm-cd", GetHelmRepoInfoFromDeployment(rd))
+	err := WriteRepositorySecret(path, rd, ComponentAuth{}, "rearm-cd", GetHelmRepoInfoFromDeployment(rd), "", "")
 	if err == nil || !strings.HasPrefix(err.Error(), "write the manifest "+path+": ") || !strings.Contains(err.Error(), "is not a real directory") {
 		t.Errorf("the error is %v", err)
 	}
-	err = WriteRepositorySecret(base+"/missing/"+RepositorySecretManifest, rd, ComponentAuth{}, "rearm-cd", GetHelmRepoInfoFromDeployment(rd))
+	err = WriteRepositorySecret(base+"/missing/"+RepositorySecretManifest, rd, ComponentAuth{}, "rearm-cd", GetHelmRepoInfoFromDeployment(rd), "", "")
 	if err == nil || !strings.HasPrefix(err.Error(), "write the manifest "+base+"/missing/"+RepositorySecretManifest+": ") {
 		t.Errorf("the error is %v", err)
 	}
@@ -328,7 +328,7 @@ func TestTheApplicationTakesItsValuesFromARegularFileOfAtMost32MiB(t *testing.T)
 		dir, _ := storedIn(t, nil)
 		os.WriteFile(dir+InstallValues, []byte(strings.Repeat("a", size)), 0600)
 		path := dir + ArgoApplicationManifest
-		err := writeArgoApplication(path, rd, "rearm-cd", dir)
+		err := writeArgoApplication(path, rd, "rearm-cd", dir, "")
 		if ok && (err != nil || !exists(path)) {
 			t.Errorf("%d bytes: %v", size, err)
 		}
@@ -345,12 +345,12 @@ func TestTheApplicationTakesItsValuesFromARegularFileOfAtMost32MiB(t *testing.T)
 	} {
 		dir, _ := storedIn(t, nil)
 		prepare(dir)
-		err := writeArgoApplication(dir+ArgoApplicationManifest, rd, "rearm-cd", dir)
+		err := writeArgoApplication(dir+ArgoApplicationManifest, rd, "rearm-cd", dir, "")
 		if err == nil || !strings.HasPrefix(err.Error(), "read the values of the Argo CD application: ") || exists(dir+ArgoApplicationManifest) {
 			t.Errorf("%s: the error is %v", name, err)
 		}
 	}
-	err := writeArgoApplication(t.TempDir()+"/x.yaml", rd, "rearm-cd", t.TempDir()+"/missing/")
+	err := writeArgoApplication(t.TempDir()+"/x.yaml", rd, "rearm-cd", t.TempDir()+"/missing/", "")
 	if err == nil || !strings.HasPrefix(err.Error(), "read the values of the Argo CD application: ") {
 		t.Errorf("a missing directory: %v", err)
 	}

@@ -344,8 +344,8 @@ func TestAnEcrNameWithinTheLimitIsLetThroughAndOneBeyondItIsNot(t *testing.T) {
 		cleanupWorld(t)
 		group, e := r2EcrEntry(row.product)
 		p := r2PassThroughAws(t, e)
-		apply := cli.CmdOf(cli.KubectlApp, "apply", "--filename=workspace/"+group+"/ecrreposecret.yaml")
-		wait := cli.CmdOf(cli.KubectlApp, "get", "secret", "--namespace="+agentNs, "--", "ecr-"+group)
+		apply := cli.CmdOf(cli.KubectlApp, "create", "--filename=workspace/"+group+"/ecrreposecret.yaml", "--output=jsonpath={.metadata.uid}/{.metadata.generation}")
+		wait := cli.CmdOf(cli.KubectlApp, "get", "secret", "--namespace="+agentNs, "--ignore-not-found", "--output=json", "--", "ecr-"+group)
 		refused := false
 		for _, ev := range p.Events() {
 			if strings.Contains(ev.Message, "refused by rearm-cd") {
@@ -383,22 +383,12 @@ func TestADeploymentWithCredentialsAppliesItsSecretWaitsForItAndDownloadsWithIt(
 	e := entry("ns-a---shop", chartAddress)
 	e.HashAlg, e.Hash = "SHA-256", cli.GoodShopSha256
 	w := world{export: cli.ExportJSON(e), delsecrets: `{"deliverableDownloadSecrets":{"login":"u","password":"p","type":"CREDS"}}`}
-	p := cli.RecordPass(t, func(program string, args []string) (string, bool) {
-		joined := strings.Join(args, " ")
-		if program == string(cli.KubectlApp) && strings.HasPrefix(joined, "get secret") {
-			switch {
-			case strings.Contains(joined, "{.data.username}"):
-				return r2Base64("alice"), false
-			case strings.Contains(joined, "{.data.password}"):
-				return r2Base64("s3cret"), false
-			}
-		}
-		return w.answer(program, args)
-	})
+	p := cli.RecordPass(t, w.answer)
+	p.Cluster().SetUnsealed(map[string]string{"username": "alice", "password": "s3cret"})
 	controller.RunPass()
 	cmds := p.Full()
-	apply := cli.CmdOf(cli.KubectlApp, "apply", "--filename=workspace/ns-a---shop/reposecret.yaml")
-	wait := cli.CmdOf(cli.KubectlApp, "get", "secret", "--namespace="+agentNs, "--", "ns-a---shop")
+	apply := cli.CmdOf(cli.KubectlApp, "create", "--filename=workspace/ns-a---shop/reposecret.yaml", "--output=jsonpath={.metadata.uid}/{.metadata.generation}")
+	wait := cli.CmdOf(cli.KubectlApp, "get", "secret", "--namespace="+agentNs, "--ignore-not-found", "--output=json", "--", "ns-a---shop")
 	login := cli.CmdOf(cli.HelmApp, "registry", "login", "--username=alice", "--password-stdin", "--", "registry.example.com")
 	waited, applied, loginAt, waitAt, applyAt := 0, 0, -1, -1, -1
 	for i, c := range cmds {

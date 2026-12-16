@@ -194,11 +194,7 @@ var clockNow = time.Now
 // the agent's time limit has passed since the first try. Each try gets what is
 // left of the limit. A wait that runs out is logged once, not per try.
 func runUntil(c command, done func(runResult, error) bool, what string) error {
-	return runUntilWithin(c, done, what, commandTimeout())
-}
-
-// runUntilWithin is runUntil with a limit of its own.
-func runUntilWithin(c command, done func(runResult, error) bool, what string, limit time.Duration) error {
+	limit := commandTimeout()
 	if c.buildErr != nil {
 		_, err := run(c)
 		return err
@@ -229,11 +225,6 @@ func limitText(d time.Duration) string {
 		return strconv.FormatInt(int64(d/time.Second), 10) + "s"
 	}
 	return d.String()
-}
-
-// succeeded is the done test of a wait for a command that must end with status 0.
-func succeeded(_ runResult, err error) bool {
-	return err == nil
 }
 
 func startProgram(c command) (runResult, error) {

@@ -38,6 +38,44 @@ type dueRig struct {
 	helmFails          bool
 	appState           string // "uid" (default), "absent" or "fail"
 	nsMissing          bool
+	// cluster holds the Application (TPF-366): with appState "uid" an
+	// Application of the agent's labels and the uid dueUid is put in when
+	// none is there, with "absent" it is taken out; both reads of it, the
+	// install state and the checked read before a write, go to the cluster.
+	cluster *cli.FakeCluster
+}
+
+// syncApplication puts the cluster's Application in line with appState
+// before a read of it.
+func (d *dueRig) syncApplication(args []string) {
+	if d.cluster == nil {
+		return
+	}
+	ns, name := "", args[len(args)-1]
+	for _, a := range args {
+		if v, ok := strings.CutPrefix(a, "--namespace="); ok {
+			ns = v
+		}
+	}
+	switch d.appState {
+	case "absent":
+		d.cluster.Remove("applications.argoproj.io", ns, name)
+	case "", "uid":
+		if d.cluster.Get("applications.argoproj.io", ns, name) == nil {
+			d.cluster.Put("applications.argoproj.io", ns, name, labelledApplication(ns, name, dueUid))
+		}
+	}
+}
+
+// labelledApplication is an Application with the agent's two labels.
+func labelledApplication(ns, name, uid string) string {
+	return `{"apiVersion":"argoproj.io/v1alpha1","kind":"Application","metadata":{"name":"` + name + `","namespace":"` + ns + `","uid":"` + uid + `",` +
+		`"labels":{"reliza.io/type":"cdresource","reliza.io/name":"` + name + `"}}}`
+}
+
+// isApplicationWrite: a create or an apply of the Application's manifest.
+func isApplicationWrite(args []string) bool {
+	return len(args) > 1 && (args[0] == "create" || args[0] == "apply") && strings.HasPrefix(args[1], "--filename=") && strings.HasSuffix(args[1], "/argo-app.yaml")
 }
 
 func (d *dueRig) answer(program string, args []string) (string, string, bool) {
@@ -62,14 +100,12 @@ func (d *dueRig) answer(program string, args []string) (string, string, bool) {
 			return "", "the hub did not answer", true
 		}
 	case program == string(cli.KubectlApp) && strings.HasPrefix(joined, "get applications.argoproj.io "):
-		switch d.appState {
-		case "absent":
-			return "", "", false
-		case "fail":
+		if d.appState == "fail" {
 			return "", "Error from server (Forbidden): applications.argoproj.io is forbidden", true
 		}
-		return dueUid, "", false
-	case program == string(cli.KubectlApp) && strings.HasPrefix(joined, "apply --filename=") && strings.HasSuffix(joined, "/argo-app.yaml"):
+		d.syncApplication(args)
+		return "", "", false
+	case program == string(cli.KubectlApp) && isApplicationWrite(args):
 		if d.writeFails {
 			return "", "Error from server (Forbidden): applications.argoproj.io is forbidden", true
 		}
@@ -136,7 +172,9 @@ type duePasses struct {
 
 func startPasses(t *testing.T, d *dueRig) *duePasses {
 	t.Helper()
-	return &duePasses{t: t, p: cli.RecordPassErr(t, d.answer), d: d}
+	p := cli.RecordPassErr(t, d.answer)
+	d.cluster = p.Cluster()
+	return &duePasses{t: t, p: p, d: d}
 }
 
 func (dp *duePasses) run() []cli.Rec {
@@ -148,7 +186,7 @@ func (dp *duePasses) run() []cli.Rec {
 func writesOf(cmds []cli.Rec, group string) int {
 	n := 0
 	for _, c := range cmds {
-		if c.Program == cli.KubectlApp && len(c.Args) == 2 && (c.Args[0] == "apply" || c.Args[0] == "create") &&
+		if c.Program == cli.KubectlApp && len(c.Args) >= 2 && (c.Args[0] == "apply" || c.Args[0] == "create") &&
 			c.Args[1] == "--filename=workspace/"+group+"/argo-app.yaml" {
 			n++
 		}
@@ -287,12 +325,10 @@ func TestTheResolvedArgoNamespaceIsUsedEverywhere(t *testing.T) {
 	cli.WriteRecord(t, "ns-a---gone", "ns-a", "gone", "registry.example.com/charts/gone")
 	d := &dueRig{w: world{export: cli.ExportJSON(credsEntry(dueGroup, chartAddress)), namespaces: "ns-a", delsecrets: hubCredsAnswer},
 		diffText: map[string]string{dueGroup: dueTwo}}
-	p := cli.RecordPassErr(t, func(program string, args []string) (string, string, bool) {
-		if program == string(cli.KubectlApp) && strings.HasPrefix(strings.Join(args, " "), "get secret ") && len(args) > 2 {
-			return r2Base64("x"), "", false
-		}
-		return d.answer(program, args)
-	})
+	// The Secret of the credentials is the one the cluster's controller makes
+	// from the agent's SealedSecret (TPF-366: one checked read of it as JSON).
+	p := cli.RecordPassErr(t, d.answer)
+	d.cluster = p.Cluster()
 	controller.RunPass()
 	cmds := p.Commands()
 	creds, deletes := 0, 0
@@ -539,7 +575,10 @@ func TestTheFirstPassAfterTheUpgradeInstallsNothing(t *testing.T) {
 	written := map[string][]string{}
 	for group, chart := range map[string]string{"ns-a---shop": "shop", "ns-a---cart": "cart"} {
 		dueFixture(t, group, chart, "1.2.3")
-		written[group] = entryNames(t, group)
+		// The pass adds the record of the agent's objects (TPF-366) and
+		// nothing else.
+		written[group] = append(entryNames(t, group), "objects.json")
+		sort.Strings(written[group])
 	}
 	d := &dueRig{w: world{export: cli.ExportJSON(entry("ns-a---shop", chartAddress), entry("ns-a---cart", "registry.example.com/charts/cart")), namespaces: "ns-a"},
 		diffText: map[string]string{"ns-a---shop": dueOne, "ns-a---cart": dueOne}}
@@ -643,7 +682,7 @@ func TestTheDestinationNamespaceIsMadeAtAnInstallOnly(t *testing.T) {
 		want := []cli.Rec{
 			cli.CmdOf(cli.KubectlApp, "get", "ns", "--", "ns-a"),
 			cli.CmdOf(cli.KubectlApp, "create", "ns", "ns-a"),
-			cli.CmdOf(cli.KubectlApp, "apply", "--filename=workspace/ns-a---shop/argo-app.yaml"),
+			cli.CmdOf(cli.KubectlApp, "apply", "--filename=workspace/ns-a---shop/argo-app.yaml", "--output=jsonpath={.metadata.uid}"),
 		}
 		if len(seq) != len(want) {
 			t.Fatalf("got %v", seq)

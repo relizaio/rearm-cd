@@ -37,10 +37,13 @@ const (
 	ArgoApplicationManifest  = "argo-app.yaml"
 )
 
-// manifestMeta is the metadata of an object the agent applies.
+// manifestMeta is the metadata of an object the agent writes. The uid is
+// left out when empty: a create carries none, and every write over an own
+// object carries the uid the agent recorded for it (cli/owned.go).
 type manifestMeta struct {
 	Name        string            `json:"name"`
 	Namespace   string            `json:"namespace"`
+	UID         string            `json:"uid,omitempty"`
 	Annotations map[string]string `json:"annotations,omitempty"`
 	Finalizers  []string          `json:"finalizers,omitempty"`
 	Labels      map[string]string `json:"labels"`
@@ -61,10 +64,12 @@ type sealedSecretSpec struct {
 }
 
 // sealedCredentials are the two sealed texts the hub answered. An empty text
-// is written as null, which is what the earlier template gave for it.
+// is left out, so a SealedSecret without credentials has an empty object as
+// its encryptedData, which is what the cluster stored for the earlier
+// template's nulls.
 type sealedCredentials struct {
-	Username *string `json:"username"`
-	Password *string `json:"password"`
+	Username *string `json:"username,omitempty"`
+	Password *string `json:"password,omitempty"`
 }
 
 type sealedSecretTemplate struct {
@@ -73,7 +78,8 @@ type sealedSecretTemplate struct {
 }
 
 type templateMeta struct {
-	Labels map[string]string `json:"labels"`
+	Annotations map[string]string `json:"annotations,omitempty"`
+	Labels      map[string]string `json:"labels"`
 }
 
 // argoApplicationManifest is the Argo CD Application of a deployment.
@@ -129,16 +135,44 @@ func repositoryUrl(helmInfo HelmRepoInfo) string {
 	return helmInfo.RepoUri
 }
 
-func repositorySecretOf(rd *RearmDeployment, compAuth ComponentAuth, namespace string, helmInfo HelmRepoInfo) sealedSecretManifest {
+// agentNamespaceAnnotation names the namespace of the agent that wrote an
+// object. An object that names another agent's namespace is never adopted.
+const agentNamespaceAnnotation = "reliza.io/agent-namespace"
+
+// agentAnnotation is the annotation of the agent on an object it writes.
+func agentAnnotation() map[string]string {
+	return map[string]string{agentNamespaceAnnotation: RearmCdNamespace}
+}
+
+// unsealRequestAnnotation is the annotation under spec.template.metadata of
+// the one write of a wait that asks the sealed-secrets controller to act on
+// an own SealedSecret again; its value is the agent's clock in UTC.
+const unsealRequestAnnotation = "reliza.io/unseal-requested-at"
+
+// templateAnnotations are the annotations of a SealedSecret's template: the
+// agent's own, and with a request text the annotation of the ask.
+func templateAnnotations(requestedAt string) map[string]string {
+	annotations := agentAnnotation()
+	if requestedAt != "" {
+		annotations[unsealRequestAnnotation] = requestedAt
+	}
+	return annotations
+}
+
+func repositorySecretOf(rd *RearmDeployment, compAuth ComponentAuth, namespace string, helmInfo HelmRepoInfo, uid string, requestedAt string) sealedSecretManifest {
 	name := rd.Name.String()
 	return sealedSecretManifest{
 		APIVersion: "bitnami.com/v1alpha1",
 		Kind:       "SealedSecret",
 		Metadata: manifestMeta{
-			Name:        name,
-			Namespace:   namespace,
-			Annotations: map[string]string{"sealedsecrets.bitnami.com/namespace-wide": "true"},
-			Labels:      map[string]string{"reliza.io/type": "cdresource", "reliza.io/name": name},
+			Name:      name,
+			Namespace: namespace,
+			UID:       uid,
+			Annotations: map[string]string{
+				"sealedsecrets.bitnami.com/namespace-wide": "true",
+				agentNamespaceAnnotation:                   RearmCdNamespace,
+			},
+			Labels: map[string]string{"reliza.io/type": "cdresource", "reliza.io/name": name},
 		},
 		Spec: sealedSecretSpec{
 			EncryptedData: sealedCredentials{Username: sealedText(compAuth.Login), Password: sealedText(compAuth.Password)},
@@ -149,17 +183,20 @@ func repositorySecretOf(rd *RearmDeployment, compAuth ComponentAuth, namespace s
 					"type":      "helm",
 					"enableOCI": strconv.FormatBool(helmInfo.UseOci),
 				},
-				Metadata: templateMeta{Labels: map[string]string{
-					"reliza.io/type":                 "cdresource",
-					"reliza.io/name":                 name,
-					"argocd.argoproj.io/secret-type": "repository",
-				}},
+				Metadata: templateMeta{
+					Annotations: templateAnnotations(requestedAt),
+					Labels: map[string]string{
+						"reliza.io/type":                 "cdresource",
+						"reliza.io/name":                 name,
+						"argocd.argoproj.io/secret-type": "repository",
+					},
+				},
 			},
 		},
 	}
 }
 
-func ecrSecretOf(rd *RearmDeployment, compAuth ComponentAuth, namespace string) (sealedSecretManifest, error) {
+func ecrSecretOf(rd *RearmDeployment, compAuth ComponentAuth, namespace string, uid string, requestedAt string) (sealedSecretManifest, error) {
 	name, err := rd.Name.EcrSecretName()
 	if err != nil {
 		return sealedSecretManifest{}, err
@@ -168,16 +205,20 @@ func ecrSecretOf(rd *RearmDeployment, compAuth ComponentAuth, namespace string) 
 		APIVersion: "bitnami.com/v1alpha1",
 		Kind:       "SealedSecret",
 		Metadata: manifestMeta{
-			Name:        name,
-			Namespace:   namespace,
-			Annotations: map[string]string{"sealedsecrets.bitnami.com/namespace-wide": "true"},
-			Labels:      map[string]string{"reliza.io/type": "cdresource", "reliza.io/name": name},
+			Name:      name,
+			Namespace: namespace,
+			UID:       uid,
+			Annotations: map[string]string{
+				"sealedsecrets.bitnami.com/namespace-wide": "true",
+				agentNamespaceAnnotation:                   RearmCdNamespace,
+			},
+			Labels: map[string]string{"reliza.io/type": "cdresource", "reliza.io/name": name},
 		},
 		Spec: sealedSecretSpec{
 			EncryptedData: sealedCredentials{Username: sealedText(compAuth.Login), Password: sealedText(compAuth.Password)},
 			Template: sealedSecretTemplate{
 				Data:     map[string]string{"url": rd.ArtUri.String()},
-				Metadata: templateMeta{Labels: map[string]string{"reliza.io/name": name, "reliza.io/type": "cdresource"}},
+				Metadata: templateMeta{Annotations: templateAnnotations(requestedAt), Labels: map[string]string{"reliza.io/name": name, "reliza.io/type": "cdresource"}},
 			},
 		},
 	}, nil
@@ -197,16 +238,18 @@ func argoValuesText(content string) string {
 	return s + "\n"
 }
 
-func argoApplicationOf(rd *RearmDeployment, namespace string, helmInfo HelmRepoInfo, values string) argoApplicationManifest {
+func argoApplicationOf(rd *RearmDeployment, namespace string, helmInfo HelmRepoInfo, values string, uid string) argoApplicationManifest {
 	name := rd.Name.String()
 	return argoApplicationManifest{
 		APIVersion: "argoproj.io/v1alpha1",
 		Kind:       "Application",
 		Metadata: manifestMeta{
-			Name:       name,
-			Namespace:  namespace,
-			Finalizers: []string{"resources-finalizer.argocd.argoproj.io"},
-			Labels:     map[string]string{"reliza.io/type": "cdresource", "reliza.io/name": name},
+			Name:        name,
+			Namespace:   namespace,
+			UID:         uid,
+			Annotations: agentAnnotation(),
+			Finalizers:  []string{"resources-finalizer.argocd.argoproj.io"},
+			Labels:      map[string]string{"reliza.io/type": "cdresource", "reliza.io/name": name},
 		},
 		Spec: argoApplicationSpec{
 			Destination: argoDestination{Namespace: rd.Namespace.String(), Server: "https://kubernetes.default.svc"},
@@ -267,16 +310,20 @@ func writeManifest(path string, doc any) error {
 }
 
 // WriteRepositorySecret writes the repository SealedSecret of a deployment
-// (with credentials, and with empty ones without) to path.
-func WriteRepositorySecret(path string, rd *RearmDeployment, compAuth ComponentAuth, namespace string, helmInfo HelmRepoInfo) error {
-	return writeManifest(path, repositorySecretOf(rd, compAuth, namespace, helmInfo))
+// (with credentials, and with empty ones without) to path, with the uid the
+// agent recorded for it, or none for a create. A request text adds the
+// annotation of the ask to the template; an empty one writes the normal
+// manifest.
+func WriteRepositorySecret(path string, rd *RearmDeployment, compAuth ComponentAuth, namespace string, helmInfo HelmRepoInfo, uid string, requestedAt string) error {
+	return writeManifest(path, repositorySecretOf(rd, compAuth, namespace, helmInfo, uid, requestedAt))
 }
 
 // WriteEcrSecret writes the SealedSecret of the ECR key pair, named
-// ecr-<name>, to path. A name that makes ecr-<name> too long is refused and
-// nothing is written.
-func WriteEcrSecret(path string, rd *RearmDeployment, compAuth ComponentAuth, namespace string) error {
-	doc, err := ecrSecretOf(rd, compAuth, namespace)
+// ecr-<name>, to path, with the recorded uid or none. A name that makes
+// ecr-<name> too long is refused and nothing is written. A request text adds
+// the annotation of the ask to the template.
+func WriteEcrSecret(path string, rd *RearmDeployment, compAuth ComponentAuth, namespace string, uid string, requestedAt string) error {
+	doc, err := ecrSecretOf(rd, compAuth, namespace, uid, requestedAt)
 	if err != nil {
 		return err
 	}
@@ -285,8 +332,9 @@ func WriteEcrSecret(path string, rd *RearmDeployment, compAuth ComponentAuth, na
 
 // writeArgoApplication writes the Application of a deployment to path, with
 // the content of install-values.yaml of groupPath as its values. A values
-// file that cannot be read fails it, and nothing is written.
-func writeArgoApplication(path string, rd *RearmDeployment, namespace, groupPath string) error {
+// file that cannot be read fails it, and nothing is written. The uid is the
+// one the agent recorded, or none for a create.
+func writeArgoApplication(path string, rd *RearmDeployment, namespace, groupPath string, uid string) error {
 	var values []byte
 	d, err := openDeployment(groupPath)
 	if err == nil {
@@ -296,5 +344,5 @@ func writeArgoApplication(path string, rd *RearmDeployment, namespace, groupPath
 	if err != nil {
 		return fmt.Errorf("read the values of the Argo CD application: %w", err)
 	}
-	return writeManifest(path, argoApplicationOf(rd, namespace, GetHelmRepoInfoFromDeployment(rd), string(values)))
+	return writeManifest(path, argoApplicationOf(rd, namespace, GetHelmRepoInfoFromDeployment(rd), string(values), uid))
 }

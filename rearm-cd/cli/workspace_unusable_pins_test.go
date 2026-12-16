@@ -81,7 +81,7 @@ func TestEveryFunctionAnswersADeploymentDirectoryThatIsNotUsableWithoutAPanicAnd
 		try("removeChartFiles", func() string { removeChartFiles(group, dlChart); return "" })
 		try("appVersion", func() string { return err(SetHelmChartAppVersion(group, rd)) })
 		try("manifest", func() string { return err(writeManifest(group+"m.json", map[string]string{"a": "b"})) })
-		try("argo", func() string { return err(writeArgoApplication(group+"app.json", rd, "ns", group)) })
+		try("argo", func() string { return err(writeArgoApplication(group+"app.json", rd, "ns", group, "")) })
 		try("custom", func() string {
 			present, e := resolveCustomValuesFromHub(group, rd)
 			return fmt.Sprint(present, " ", err(e))

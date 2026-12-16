@@ -61,7 +61,7 @@ func TestEveryRealShapedAddressAndImageReachTheValuesFileAsGiven(t *testing.T) {
 	inWatcherWorkspace(t)
 	withClusterNamespaces(t, []string{"ns-a"}, nil)
 	fatalAsPanic(t)
-	record(t, nil)
+	r := record(t, nil)
 	for i, s := range shapedTexts() {
 		want := asEncoded(s)
 		os.RemoveAll("workspace")
@@ -75,6 +75,7 @@ func TestEveryRealShapedAddressAndImageReachTheValuesFileAsGiven(t *testing.T) {
 			t.Errorf("written straight, text %d (%q): file holds %v", i, s, v)
 		}
 		os.RemoveAll("workspace")
+		r.cluster = newFakeCluster(t)
 		t.Setenv("REARM_URI", s)
 		if endedTheAgent(func() { InstallWatcher(namespaceSet("ns-a")) }) {
 			t.Errorf("through the pass, text %d (%q): the agent ended", i, s)

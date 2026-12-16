@@ -57,9 +57,11 @@ var kindWords = map[string][]string{
 }
 
 // applied says whether the commands hold a kubectl apply of the file.
+// applied says whether a pass wrote the manifest file: created it (the
+// first pass) or applied it (an own Application, every pass after).
 func applied(cmds []cli.Rec, file string) bool {
 	for _, c := range cmds {
-		if c.Program == cli.KubectlApp && len(c.Args) == 2 && c.Args[0] == "apply" && c.Args[1] == "--filename="+file {
+		if c.Program == cli.KubectlApp && len(c.Args) > 1 && (c.Args[0] == "apply" || c.Args[0] == "create") && c.Args[1] == "--filename="+file {
 			return true
 		}
 	}
@@ -92,7 +94,7 @@ func TestTheBulletNamesEveryVerbTheAgentSendsForTheRegistryObjectsInTheSecretsNa
 		}
 		wantVerbs(t, inSecrets, kinds...)
 		for _, k := range kinds {
-			verbs := []string{"create", "delete", "get", "list", "patch"}
+			verbs := []string{"create", "delete", "get", "list", "update"}
 			if k == "Application" {
 				verbs = []string{"create", "delete", "get", "list", "patch", "watch"}
 			}
@@ -103,14 +105,15 @@ func TestTheBulletNamesEveryVerbTheAgentSendsForTheRegistryObjectsInTheSecretsNa
 				}
 			}
 		}
-		// No update is sent there, as the bullet says.
-		if !strings.Contains(bullet, "It sends no `update` there.") {
-			t.Error("the bullet does not say that no update is sent")
+		// No patch on the two Secret kinds and no update on Applications, as
+		// the bullet says.
+		if !strings.Contains(bullet, "It sends no `patch` on Secrets and SealedSecrets and no `update` on Applications.") {
+			t.Error("the bullet does not say which verb is not sent")
 		}
 		for _, k := range kinds {
 			for _, v := range run.facts.verbsOf(ns, k) {
-				if v == "update" {
-					t.Errorf("the agent sends update on %s in the secrets namespace", k)
+				if v == "patch" && k != "Application" || v == "update" && k == "Application" {
+					t.Errorf("the agent sends %s on %s in the secrets namespace", v, k)
 				}
 			}
 		}
@@ -132,11 +135,11 @@ func TestTheBulletNamesEveryVerbTheAgentSendsInItsOwnNamespace(t *testing.T) {
 		if !reflect.DeepEqual(got, wantKinds) {
 			t.Fatalf("argo %v: the kinds in the agent's namespace are %v, want %v", argo, got, wantKinds)
 		}
-		wantVerbs(t, run.facts.verbsOf(rolesAgentNs, "Secret"), "create", "get", "patch")
+		wantVerbs(t, run.facts.verbsOf(rolesAgentNs, "Secret"), "create", "get", "update")
 		wantVerbs(t, run.facts.verbsOf(rolesAgentNs, helmStorage), "create", "delete", "get", "list", "update")
 		wantVerbs(t, run.facts.verbsOf(rolesAgentNs, "Deployment"), "get")
-		if !says(bullet, []string{"`rearm-watcher`"}, []string{"get", "create", "patch"}) {
-			t.Error("the bullet does not name get, create and patch for the Secret rearm-watcher")
+		if !says(bullet, []string{"`rearm-watcher`"}, []string{"get", "create", "update"}) {
+			t.Error("the bullet does not name get, create and update for the Secret rearm-watcher")
 		}
 		if !says(bullet, kindWords[helmStorage], []string{"get", "list", "create", "update", "delete"}) {
 			t.Error("the bullet does not name the five verbs of Helm's release storage")
@@ -324,11 +327,11 @@ func TestTheBulletNamesTheModesInWhichTheSecretsNamespaceIsArgoCDs(t *testing.T)
 	}
 }
 
-// The bullet speaks of kubectl apply (get, create, patch) and of kubectl
-// delete with a selector. A pass starts no other kubectl command on the
-// objects: nothing replaces, edits, labels or annotates them, so no update is
-// sent; every delete carries the selector of the agent's two labels and the
-// namespace and does not turn the wait off (the premise of the watch).
+// The bullet speaks of kubectl get, create, replace (an update) and apply (a
+// patch, Applications only) and of kubectl delete with a selector. A pass
+// starts no other kubectl command on the objects: nothing edits, labels or
+// annotates them; every delete carries the selector of the agent's two labels
+// and the namespace and does not turn the wait off (the premise of the watch).
 func TestTheBulletDescribesTheKubectlCommandsThePassesStart(t *testing.T) {
 	bullet := rolesBullet(t)
 	subs := map[string]int{}
@@ -350,17 +353,17 @@ func TestTheBulletDescribesTheKubectlCommandsThePassesStart(t *testing.T) {
 		}
 	}
 	for sub := range subs {
-		if sub != "apply" && sub != "get" && sub != "delete" && sub != "create" {
+		if sub != "apply" && sub != "get" && sub != "delete" && sub != "create" && sub != "replace" {
 			t.Errorf("the passes start `kubectl %s`", sub)
 		}
 	}
-	for _, sub := range []string{"apply", "get", "delete"} {
+	for _, sub := range []string{"apply", "get", "delete", "create", "replace"} {
 		if subs[sub] == 0 {
 			t.Errorf("the passes start no `kubectl %s`", sub)
 		}
 	}
 	for _, phrase := range []string{
-		"`kubectl apply`, which reads the object, creates it when it is absent and sends a patch when it exists and differs: `get`, `create` and `patch`",
+		"creates it with `kubectl create` when it is absent, replaces its own SealedSecret or Secret as a whole with `kubectl replace`, which reads the object and sends one update, and applies its own Application with `kubectl apply`, which reads it and sends a patch",
 		"(`kubectl delete --selector`)",
 	} {
 		if !strings.Contains(bullet, phrase) {

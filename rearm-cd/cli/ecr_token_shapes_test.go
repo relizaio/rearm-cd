@@ -59,29 +59,13 @@ func checkEcrToken(t *testing.T, token string) {
 	group, e := r2EcrEntry(20)
 	ecr := "ecr-" + group
 	w := world{export: cli.ExportJSON(e), delsecrets: `{"deliverableDownloadSecrets":{"login":"AWS","password":"x","type":"ECR"}}`}
-	p := cli.RecordPass(t, func(program string, args []string) (string, bool) {
-		joined := strings.Join(args, " ")
-		if program == string(cli.KubectlApp) && strings.HasPrefix(joined, "get secret") && len(args) > 0 {
-			secret := args[len(args)-1]
-			field := map[string]string{"{.data.url}": r2EcrUrl}
-			if secret == ecr {
-				field["{.data.username}"], field["{.data.password}"] = "AKIDTEST", "sekret"
-			} else {
-				field["{.data.username}"], field["{.data.password}"] = "AWS", token
-			}
-			for k, v := range field {
-				if strings.Contains(joined, k) {
-					return r2Base64(v), false
-				}
-			}
-		}
-		return w.answer(program, args)
-	})
+	p := cli.RecordPass(t, w.answer)
+	p.Cluster().SetUnsealedFor(ecr, map[string]string{"username": "AKIDTEST", "password": "sekret", "url": r2EcrUrl})
 	controller.RunPass()
 	var repoInput, loginInput string
 	loggedIn := false
 	for _, c := range p.Full() {
-		if c.Program == cli.KubectlApp && len(c.Args) == 2 && c.Args[1] == "--filename=-" && c.InputLabel == "repository Secret" {
+		if c.Program == cli.KubectlApp && c.InputLabel == "repository Secret" {
 			repoInput = c.SecretInput
 		}
 		if c.Program == cli.HelmApp && len(c.Args) > 1 && c.Args[0] == "registry" && c.Args[1] == "login" {

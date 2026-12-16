@@ -109,7 +109,7 @@ func optionOf(args []string, prefix string) string {
 func factsOf(c cli.Rec, files map[string][]byte, into roleFacts) {
 	a := c.Args
 	switch {
-	case c.Program == cli.KubectlApp && len(a) > 0 && a[0] == "apply":
+	case c.Program == cli.KubectlApp && len(a) > 1 && (a[0] == "apply" || a[0] == "create" || a[0] == "replace") && strings.HasPrefix(a[1], "--filename="):
 		var data []byte
 		if f := optionOf(a, "--filename="); f == "-" {
 			data = []byte(c.SecretInput)
@@ -117,9 +117,20 @@ func factsOf(c cli.Rec, files map[string][]byte, into roleFacts) {
 			data = files[f]
 		}
 		kind, ns := manifestOf(data)
-		into.add(ns, kind, "get", "create", "patch")
-	case c.Program == cli.KubectlApp && len(a) > 1 && a[0] == "get" && (a[1] == "secret" || a[1] == "deployment"):
-		kind := map[string]string{"secret": "Secret", "deployment": "Deployment"}[a[1]]
+		switch a[0] {
+		case "apply":
+			// kubectl apply reads the object and sends a patch when it differs
+			// (or creates it when it is absent).
+			into.add(ns, kind, "get", "create", "patch")
+		case "create":
+			into.add(ns, kind, "create")
+		case "replace":
+			// kubectl replace reads the live object for its resource version
+			// and sends one update (PUT).
+			into.add(ns, kind, "get", "update")
+		}
+	case c.Program == cli.KubectlApp && len(a) > 1 && a[0] == "get" && (a[1] == "secret" || a[1] == "deployment" || a[1] == "sealedsecrets.bitnami.com" || a[1] == "applications.argoproj.io"):
+		kind := map[string]string{"secret": "Secret", "deployment": "Deployment", "sealedsecrets.bitnami.com": "SealedSecret", "applications.argoproj.io": "Application"}[a[1]]
 		into.add(optionOf(a, "--namespace="), kind, "get")
 	case c.Program == cli.KubectlApp && len(a) > 2 && a[0] == "delete":
 		kind := map[string]string{"secret": "Secret", "sealedsecret": "SealedSecret", "application": "Application"}[a[1]]
@@ -156,6 +167,9 @@ type rolesRig struct {
 	files map[string][]byte
 	// deployment is the answer to a read of the watcher's Deployment ("" fails).
 	deployment string
+	// argo: the Applications of an earlier version are in the cluster before
+	// the first pass (seeded once).
+	argo, seeded bool
 }
 
 func newRolesRig(t *testing.T, argo, dry bool) *rolesRig {
@@ -191,7 +205,7 @@ func newRolesRig(t *testing.T, argo, dry bool) *rolesRig {
 			}
 		}
 	}
-	return &rolesRig{t: t, w: world{export: cli.ExportJSON(creds, entry("ns-a---app2", chartAddress+"b"), ecr), namespaces: "ns-a"}}
+	return &rolesRig{t: t, argo: argo, w: world{export: cli.ExportJSON(creds, entry("ns-a---app2", chartAddress+"b"), ecr), namespaces: "ns-a"}}
 }
 
 // pass runs one pass. deny gives the standard error of a command that the
@@ -215,8 +229,6 @@ func (r *rolesRig) pass(deny func(program string, args []string) (string, bool))
 				}
 			}
 			return `{"deliverableDownloadSecrets":{"login":"u","password":"p","type":"` + typ + `"}}`, "", false
-		case program == string(cli.KubectlApp) && strings.HasPrefix(joined, "get secret") && len(args) > 2:
-			return r2Base64("x"), "", false
 		case program == string(cli.RearmCliApp) && strings.HasPrefix(joined, "devops replacetags"):
 			// The values of the pass are the same on every pass.
 			if out := optionOf(args, "--outfile="); out != "" {
@@ -224,12 +236,9 @@ func (r *rolesRig) pass(deny func(program string, args []string) (string, bool))
 					r.t.Errorf("the values of the pass: %v", err)
 				}
 			}
-		case program == string(cli.KubectlApp) && strings.HasPrefix(joined, "get applications.argoproj.io "):
-			// Every Application of the rig is in the cluster once written.
-			return "11111111-1111-4111-8111-111111111111", "", false
 		case program == string(cli.KubectlApp) && strings.HasPrefix(joined, "get deployment") && r.deployment != "":
 			return r.deployment, "", false
-		case program == string(cli.KubectlApp) && strings.HasPrefix(joined, "apply --filename=workspace/"):
+		case program == string(cli.KubectlApp) && len(args) > 1 && strings.HasPrefix(args[1], "--filename=workspace/"):
 			if data, err := os.ReadFile(strings.TrimPrefix(args[1], "--filename=")); err == nil {
 				r.files[strings.TrimPrefix(args[1], "--filename=")] = data
 			}
@@ -237,6 +246,16 @@ func (r *rolesRig) pass(deny func(program string, args []string) (string, bool))
 		out, failed := r.w.answer(program, args)
 		return out, "", failed
 	})
+	if r.argo && !r.seeded {
+		// The Applications an earlier version wrote, with the agent's two
+		// labels: the first pass takes each over (adoption KNOWN, last_version
+		// is there) and applies it, and every later pass reads it by name.
+		r.seeded = true
+		for i, g := range []string{"ns-a---app1", "ns-a---app2", "ns-a---app3"} {
+			p.Cluster().Put("applications.argoproj.io", rolesArgoNs, g, fmt.Sprintf(`{"apiVersion":"argoproj.io/v1alpha1","kind":"Application",`+
+				`"metadata":{"name":%q,"namespace":%q,"uid":"5555555%d-5555-4555-8555-555555555555","labels":{"reliza.io/type":"cdresource","reliza.io/name":%q}}}`, g, rolesArgoNs, i, g))
+		}
+	}
 	controller.RunPass()
 	return p
 }

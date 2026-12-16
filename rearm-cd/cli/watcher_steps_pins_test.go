@@ -84,6 +84,7 @@ func TestAnEmptyAddressIsAnErrorOfTheWatcherStepBeforeTheSecretAndAnyFile(t *tes
 
 	for _, uri := range []string{"x", "h", " ", "\n", "\t ", "https://Rearm.Example.com/A?b=C#d"} {
 		os.RemoveAll("workspace")
+		r.cluster = newFakeCluster(t)
 		r.reset()
 		t.Setenv("REARM_URI", uri)
 		if endsTheAgent(t, "ns-a") {
@@ -105,7 +106,7 @@ func TestThePauseBetweenTheTriesIsTwoSecondsAfterEachFailedTry(t *testing.T) {
 	failures := 3
 	inWatcherWorkspace(t)
 	withClusterNamespaces(t, []string{"ns-a"}, nil)
-	record(t, func(c command, _ int) (runResult, error) {
+	r := record(t, func(c command, _ int) (runResult, error) {
 		if c.program == HelmApp {
 			events = append(events, "helm")
 			if failures > 0 {
@@ -132,6 +133,7 @@ func TestThePauseBetweenTheTriesIsTwoSecondsAfterEachFailedTry(t *testing.T) {
 
 	events, failures = nil, 1
 	os.RemoveAll("workspace")
+	r.cluster = newFakeCluster(t)
 	InstallWatcher(namespaceSet("ns-a"))
 	if got, want := strings.Join(events, ","), "helm,pause 2s,helm"; got != want {
 		t.Fatalf("events %s, want %s", got, want)
@@ -232,11 +234,12 @@ func TestEveryWatcherStepIsInTheNamespaceOfTheAgentNotOfTheSecrets(t *testing.T)
 	InstallWatcher(namespaceSet("ns-a"))
 	assertCommands(t, r,
 		cmdOf(KubectlApp, "get", "deployment", "rearm-watcher-deployment", "--namespace=agents-1", "--output=json"),
-		cmdOf(KubectlApp, "apply", "--filename=-"),
+		watcherSecretRead("agents-1"),
+		createFromInput,
 		watcherPullOf("0.1.25", goldenWatcherChart),
 		cmdOf(HelmApp, "upgrade", "--install", "--namespace=agents-1", "--values=workspace/watcher/values.json",
 			"--", "rearm-watcher", "workspace/watcher/rearm-watcher.tgz"))
-	assertWatcherSecretInput(t, r.cmds[1].SecretInput, "agents-1", "id-1", "key-1")
+	assertWatcherSecretInput(t, r.cmds[2].SecretInput, "agents-1", "id-1", "key-1")
 
 	withWatcherSwitch(t, false)
 	r = record(t, nil)
@@ -332,8 +335,8 @@ func TestTheChartTheVersionAndTheKeyOfRealShapesReachTheCommandsAsTheyAre(t *tes
 		withHubKeyOf(t, key, key)
 		r := record(t, nil)
 		applyWatcherSecret()
-		assertCommands(t, r, cmdOf(KubectlApp, "apply", "--filename=-"))
-		assertWatcherSecretInput(t, r.cmds[0].SecretInput, "rearm-cd", key, key)
+		assertCommands(t, r, watcherSecretRead("rearm-cd"), createFromInput)
+		assertWatcherSecretInput(t, r.cmds[1].SecretInput, "rearm-cd", key, key)
 	}
 }
 
@@ -357,7 +360,7 @@ func assertWatcherSecretInput(t *testing.T, input, namespace, id, key string) {
 		t.Fatalf("the Secret %q: %v", input, err)
 	}
 	want := map[string]any{"apiVersion": "v1", "kind": "Secret",
-		"metadata": map[string]any{"name": "rearm-watcher", "namespace": namespace},
+		"metadata": map[string]any{"name": "rearm-watcher", "namespace": namespace, "annotations": map[string]any{"reliza.io/agent-namespace": namespace}},
 		"data": map[string]any{
 			"rearm-api-id":  base64.StdEncoding.EncodeToString([]byte(id)),
 			"rearm-api-key": base64.StdEncoding.EncodeToString([]byte(key))}}

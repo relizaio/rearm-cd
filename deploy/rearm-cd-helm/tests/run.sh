@@ -146,6 +146,17 @@ strict_value=$(grep -E -A1 -- '^[[:blank:]]*- name: STRICT_IMAGES$' "$template" 
 [ "$strict_value" = "${force_value%%value:*}value: {{ .Values.strictImages | quote }}" ] || fail "the value line is '$strict_value'"
 finish
 
+# TPF-366: the chart's own default adopts only what the agent knows (KNOWN),
+# and the setting reaches the pod under the name the agent reads. No Helm.
+begin "TPF-366 the value adoptObjects is KNOWN by default and reaches the pod as ADOPT_OBJECTS"
+values="$chart/values.yaml"
+template="$chart/templates/rearm-cd.yaml"
+n=$(grep -c -x -F -- 'adoptObjects: KNOWN' "$values")
+[ "$n" = 1 ] || fail "values.yaml has $n lines 'adoptObjects: KNOWN'"
+got=$(next_line "$template" '- name: ADOPT_OBJECTS')
+[ "$got" = 'value: {{ .Values.adoptObjects | quote }}' ] || fail "the line after ADOPT_OBJECTS is '$got'"
+finish
+
 # T-5252: every value of every template is written through quote.
 begin "T-5252 every template writes each value through quote, as the whole value of its key"
 files=0

@@ -163,14 +163,19 @@ func (r rec) String() string {
 type recorder struct {
 	cmds   []rec
 	answer func(c command, n int) (runResult, error)
+	// cluster answers the reads and writes of the agent's own objects
+	// (cli/owned.go) that answer leaves without an output.
+	cluster *fakeCluster
 }
 
 // record replaces execCommand with a recorder for one test. answer gives the
-// result of the n-th command (from 0); nil answers success with no output.
-// The pause between tries does not sleep.
+// result of the n-th command (from 0); nil answers success with no output. A
+// read or a write of an object of the agent (cli/owned.go) that answer lets
+// succeed without an output is answered by the recorder's cluster. The pause
+// between tries does not sleep.
 func record(t *testing.T, answer func(c command, n int) (runResult, error)) *recorder {
 	t.Helper()
-	r := &recorder{answer: answer}
+	r := &recorder{answer: answer, cluster: newFakeCluster(t)}
 	origExec, origWait := execCommand, waitBeforeRetry
 	execCommand = func(c command) (runResult, error) {
 		n := len(r.cmds)
@@ -191,10 +196,16 @@ func record(t *testing.T, answer func(c command, n int) (runResult, error)) *rec
 		if watcherPullLeaves != nil && isWatcherPull(c) {
 			return leaveWatcherChart(c)
 		}
-		if r.answer == nil {
-			return runResult{}, nil
+		res, err := runResult{}, error(nil)
+		if r.answer != nil {
+			res, err = r.answer(c, n)
 		}
-		return r.answer(c, n)
+		if err == nil && res.Stdout == "" {
+			if cres, cerr, ok := r.cluster.answer(c); ok {
+				return cres, cerr
+			}
+		}
+		return res, err
 	}
 	waitBeforeRetry = func(time.Duration) {}
 	t.Cleanup(func() {
@@ -233,6 +244,12 @@ func assertCommands(t *testing.T, r *recorder, want ...rec) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("recorded commands differ\n got: %v\nwant: %v", got, want)
 	}
+}
+
+// succeeded is the done test of a wait for a command that must end with
+// status 0. (TPF-366 took the last such wait out of the agent.)
+func succeeded(_ runResult, err error) bool {
+	return err == nil
 }
 
 // failWith is a scripted failure of a program.

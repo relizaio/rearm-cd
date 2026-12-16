@@ -59,16 +59,17 @@ func TestTheWatcherSecretIsTheExpectedObjectInTheAgentNamespace(t *testing.T) {
 	SecretsNamespace = "pin-secrets-ns"
 	hubKeyID = NewSecret(" ID-WATCHER-01\n")
 	hubKey = NewSecret("\tKEY-WATCHER-02 ")
+	t.Chdir(t.TempDir())
 	logs := observeLog(t)
 	r := record(t, nil)
 	if err := applyWatcherSecret(); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.cmds) != 1 {
+	if len(r.cmds) != 2 {
 		t.Fatalf("%d commands", len(r.cmds))
 	}
-	c := r.cmds[0]
-	if c.Program != KubectlApp || strings.Join(c.Args, " ") != "apply --filename=-" || c.InputLabel != "Secret rearm-watcher" || c.SecretOut || c.Stdin != nil {
+	c := r.cmds[1]
+	if c.Program != KubectlApp || strings.Join(c.Args, " ") != "create --filename=- --output=jsonpath={.metadata.uid}/{.metadata.generation}" || c.InputLabel != "Secret rearm-watcher" || c.SecretOut || c.Stdin != nil {
 		t.Fatalf("the command %+v", c)
 	}
 	var got map[string]any
@@ -78,7 +79,7 @@ func TestTheWatcherSecretIsTheExpectedObjectInTheAgentNamespace(t *testing.T) {
 	want := map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Secret",
-		"metadata":   map[string]any{"name": "rearm-watcher", "namespace": "pin-agent-ns"},
+		"metadata":   map[string]any{"name": "rearm-watcher", "namespace": "pin-agent-ns", "annotations": map[string]any{"reliza.io/agent-namespace": "pin-agent-ns"}},
 		"data":       map[string]any{"rearm-api-id": b64(" ID-WATCHER-01\n"), "rearm-api-key": b64("\tKEY-WATCHER-02 ")},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -87,15 +88,16 @@ func TestTheWatcherSecretIsTheExpectedObjectInTheAgentNamespace(t *testing.T) {
 	if logs.Len() != 0 {
 		t.Fatalf("logged %v", logs.All())
 	}
-	// A failed apply is the error of the call.
+	// A failed write is the error of the call.
 	record(t, func(c command, n int) (runResult, error) { return failWith("", "") })
 	if err := applyWatcherSecret(); err == nil {
 		t.Fatal("a failed apply was no error")
 	}
 	// No key set: the Secret is still applied, with empty values.
 	hubKeyID, hubKey = Secret{}, Secret{}
+	t.Chdir(t.TempDir())
 	r = record(t, nil)
-	if err := applyWatcherSecret(); err != nil || len(r.cmds) != 1 || !strings.Contains(r.cmds[0].SecretInput, `"data":{"rearm-api-id":"","rearm-api-key":""}`) {
+	if err := applyWatcherSecret(); err != nil || len(r.cmds) != 2 || !strings.Contains(r.cmds[1].SecretInput, `"data":{"rearm-api-id":"","rearm-api-key":""}`) {
 		t.Fatalf("no key: %v %v", err, r.cmds)
 	}
 }

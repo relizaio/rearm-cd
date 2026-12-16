@@ -87,13 +87,13 @@ func TestAValuesFileThatCannotBeReplacedLeavesNothingAndIsTriedAgain(t *testing.
 			steps = append(steps, c)
 		}
 	}
-	if want := []rec{cmdOf(KubectlApp, "apply", "--filename=-"), watcherPullOf("0.1.25", goldenWatcherChart)}; !reflect.DeepEqual(steps, want) {
-		t.Fatalf("commands %v: want the apply of the Secret, the pull of the chart, and no install", steps)
+	if want := []rec{createFromInput, watcherPullOf("0.1.25", goldenWatcherChart)}; !reflect.DeepEqual(steps, want) {
+		t.Fatalf("commands %v: want the create of the Secret, the pull of the chart, and no install", steps)
 	}
 	if exists(watcherRecordPath) {
 		t.Fatal("a record was written for a pass that did not start Helm")
 	}
-	if got := dirNames(t, "workspace/watcher"); !reflect.DeepEqual(got, []string{"rearm-watcher.tgz", "values.json"}) {
+	if got := dirNames(t, "workspace/watcher"); !reflect.DeepEqual(got, []string{"objects.json", "rearm-watcher.tgz", "values.json"}) {
 		t.Fatalf("files %q: a temporary file is left", got)
 	}
 	if !exists("workspace/watcher/values.json/keep") {
@@ -203,9 +203,10 @@ func TestTheValuesFileForEachClassOfSetting(t *testing.T) {
 func TestTheAddressReachesTheValuesFileAsItWasGiven(t *testing.T) {
 	inWatcherWorkspace(t)
 	withClusterNamespaces(t, []string{"ns-a"}, nil)
-	record(t, nil)
+	r := record(t, nil)
 	for _, uri := range []string{"https://rearm.example.com/", " https://rearm.example.com "} {
 		os.RemoveAll("workspace")
+		r.cluster = newFakeCluster(t)
 		t.Setenv("REARM_URI", uri)
 		InstallWatcher(namespaceSet("ns-a"))
 		if got := readWatcherValues(t)["rearmUri"]; got != uri {
@@ -219,7 +220,7 @@ func TestTheAddressReachesTheValuesFileAsItWasGiven(t *testing.T) {
 func TestTheWatcherListMayBeNilOrCarryFalseValues(t *testing.T) {
 	inWatcherWorkspace(t)
 	withClusterNamespaces(t, []string{"ns-a", "ns-b"}, nil)
-	record(t, nil)
+	r := record(t, nil)
 	defer func() {
 		if x := recover(); x != nil {
 			t.Errorf("panic: %v", x)
@@ -236,6 +237,7 @@ func TestTheWatcherListMayBeNilOrCarryFalseValues(t *testing.T) {
 		{&map[string]bool{}, ""},
 	} {
 		os.RemoveAll("workspace")
+		r.cluster = newFakeCluster(t)
 		InstallWatcher(c.list)
 		if got := readWatcherValues(t)["namespace"]; got != c.want {
 			t.Fatalf("list %v: namespace %v, want %q", c.list, got, c.want)

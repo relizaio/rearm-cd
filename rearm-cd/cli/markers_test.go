@@ -171,6 +171,7 @@ func markerAnswers(c command) runResult {
 // markerRun is what one run of a row left behind.
 type markerRun struct {
 	r        *recorder
+	cluster  *fakeCluster
 	log      string
 	events   []string
 	failures []DeployFailure
@@ -215,8 +216,41 @@ func classicDeployment() *RearmDeployment {
 }
 
 func pullWithReadCredentials(pull func(string, *RearmDeployment, *RegistryCredentials, HelmRepoInfo) error, rd *RearmDeployment) {
-	pa, _ := ResolveHelmAuthSecret(goldenName, CredentialsCreds, rd.ArtUri)
+	pa, _ := readCredentialsForMarkers(rd)
 	pull(goldenDir, rd, &pa, GetHelmRepoInfoFromDeployment(rd))
+}
+
+// readCredentialsForMarkers makes the repository SealedSecret of the
+// deployment and reads the credentials of the controller's Secret.
+func readCredentialsForMarkers(rd *RearmDeployment) (RegistryCredentials, error) {
+	os.MkdirAll(goldenDir, 0o755)
+	return ResolveSealedCredentials(rd, ComponentAuth{Login: "sealed-login", Password: "sealed-password", Type: "CREDS"},
+		GetHelmRepoInfoFromDeployment(rd), CredentialsCreds)
+}
+
+// recordMarkerCluster answers the commands from a cluster whose controller
+// opens the SealedSecrets into the markers, and the rest by markerAnswers.
+func recordMarkerCluster(t *testing.T) *recorder {
+	fc := newFakeCluster(t)
+	fc.unsealedByName = map[string]map[string]string{
+		goldenName:          {"username": loginMarker, "password": "MARKER-04"},
+		"ecr-" + goldenName: {"username": "MARKER-05", "password": "MARKER-06"},
+	}
+	return recordCluster(t, fc, func(c command, _ int) (runResult, error) { return markerAnswers(c), nil })
+}
+
+// driveOwnedWrites drives every statement of owned.go that builds a command:
+// the read and the create of a SealedSecret, the replace of the same, the
+// create and the apply of an Application.
+func driveOwnedWrites(t *testing.T, run *markerRun) {
+	driveSecretManifests(t, run)
+	rd := goldenDeployment()
+	readCredentialsForMarkers(rd)
+	writeFile(t, goldenDir+LastVersionFile, goldenVersion)
+	readCredentialsForMarkers(rd)
+	writeFile(t, goldenDir+InstallValues, "a: b\n")
+	installArgoApplication(goldenDir, rd)
+	installArgoApplication(goldenDir, rd)
 }
 
 func driveObsoleteDeployment(t *testing.T, _ *markerRun) {
@@ -246,13 +280,9 @@ var markerRows = []markerRow{
 	{"cli/watcher.go", "listClusterNamespaces", 1, func(t *testing.T, _ *markerRun) { listClusterNamespaces() }},
 	{"cli/watcher.go", "uninstallRecordedWatcher", 1, func(t *testing.T, _ *markerRun) { uninstallRecordedWatcher() }},
 	{"cli/watcher.go", "watcherDeploymentPresent", 1, func(t *testing.T, _ *markerRun) { watcherDeploymentPresent() }},
-	{"cli/helm.go", "readSecretField", 1, func(t *testing.T, _ *markerRun) {
-		ResolveHelmAuthSecret(goldenName, CredentialsCreds, uncheckedAddress(goldenChartUri))
-	}},
-	{"cli/helm.go", "readSecretPassword", 1, func(t *testing.T, _ *markerRun) {
-		ResolveHelmAuthSecret(goldenName, CredentialsCreds, uncheckedAddress(goldenChartUri))
-	}},
-	{"cli/helm.go", "KubectlApply", 1, func(t *testing.T, _ *markerRun) { KubectlApply(goldenDir + "reposecret.yaml") }},
+	{"cli/owned.go", "readObject", 1, driveOwnedWrites},
+	{"cli/owned.go", "createObject", 1, driveOwnedWrites},
+	{"cli/owned.go", "writeOwnObject", 2, driveOwnedWrites},
 	{"cli/helm.go", "pullHelmChartOci", 2, func(t *testing.T, _ *markerRun) {
 		pullWithReadCredentials(pullHelmChartOci, goldenDeployment())
 	}},
@@ -303,8 +333,6 @@ var markerRows = []markerRow{
 	{"cli/cli.go", "GetComponentAuthByDeliverableDigest", 1, func(t *testing.T, _ *markerRun) {
 		GetComponentAuthByDeliverableDigest(goldenDigest, goldenNs)
 	}},
-	{"cli/cli.go", "WaitUntilSecretCreated", 1, func(t *testing.T, _ *markerRun) { WaitUntilSecretCreated(goldenName, goldenAgentNs) }},
-	{"cli/cli.go", "applySecretManifest", 1, driveSecretManifests},
 	{"cli/backup.go", "runBackup", 2, func(t *testing.T, _ *markerRun) { runBackup() }},
 	{"cli/argo.go", "argoSettingsIn", 1, func(t *testing.T, _ *markerRun) { argoSettingsIn(uncheckedNamespace("argocd")) }},
 	{"cli/argo.go", "argoSettingsAnywhere", 1, func(t *testing.T, _ *markerRun) { argoSettingsAnywhere() }},
@@ -434,7 +462,12 @@ func startMarkerRun(t *testing.T, mode runMode) (*markerRun, func() string) {
 	t.Chdir(dir)
 	DrainDeployFailures()
 	registerMarkers(t)
-	run := &markerRun{dir: dir}
+	run := &markerRun{dir: dir, cluster: newFakeCluster(t)}
+	// The controller opens the SealedSecrets into the markers.
+	run.cluster.unsealedByName = map[string]map[string]string{
+		goldenName:          {"username": loginMarker, "password": "MARKER-04"},
+		"ecr-" + goldenName: {"username": "MARKER-05", "password": "MARKER-06"},
+	}
 	printed := markersAsPrinted(echoedMarkers)
 	run.r = record(t, func(c command, _ int) (runResult, error) {
 		if c.program == RearmCliApp && len(c.args) > 2 && c.args[1] == "instevent" {
@@ -446,6 +479,7 @@ func startMarkerRun(t *testing.T, mode runMode) (*markerRun, func() string) {
 		}
 		return markerAnswers(c), nil
 	})
+	run.r.cluster = run.cluster
 	waitBeforeRetry = func(time.Duration) { time.Sleep(time.Millisecond) }
 	origTimeout := commandTimeout
 	commandTimeout = func() time.Duration { return 20 * time.Millisecond }
@@ -653,7 +687,7 @@ func TestEachSiteRegistersItsSecretsInItsSet(t *testing.T) {
 		readHubKey()
 	}
 	ecr := func(t *testing.T) {
-		record(t, func(c command, _ int) (runResult, error) { return markerAnswers(c), nil })
+		recordMarkerCluster(t)
 		rd := ecrDeployment()
 		var calls []tokenCall
 		if _, err := ResolveEcrCredentials(rd, ComponentAuth{Login: "sealed-login", Password: "sealed-password", Type: "ECR"},
@@ -669,8 +703,8 @@ func TestEachSiteRegistersItsSecretsInItsSet(t *testing.T) {
 	})
 	t.Run("registry credentials", func(t *testing.T) {
 		clearSecretSetsForTest()
-		record(t, func(c command, _ int) (runResult, error) { return markerAnswers(c), nil })
-		ResolveHelmAuthSecret(goldenName, CredentialsCreds, uncheckedAddress(goldenChartUri))
+		recordMarkerCluster(t)
+		readCredentialsForMarkers(goldenDeployment())
 		expect(t, true, "MARKER-04")
 		expect(t, false, loginMarker)
 	})

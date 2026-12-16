@@ -43,27 +43,39 @@ func TestAnEcrSealedSecretThatCannotBeWrittenEndsThePathWithItsError(t *testing.
 	if !reflect.DeepEqual(creds, RegistryCredentials{}) {
 		t.Fatalf("a failed path gave credentials: %q %q %q", creds.Login, creds.Url, creds.Type)
 	}
-	if len(r.cmds) != 0 || len(calls) != 0 {
+	// The read of the sealed Secret comes first; nothing is written.
+	if len(r.cmds) != 1 || r.cmds[0].Args[0] != "get" || len(calls) != 0 {
 		t.Fatalf("after the failed write: %d commands, %d token calls", len(r.cmds), len(calls))
 	}
 }
 
-// With DRY_RUN the two applies of the path are logged and not run, in their
-// order: the sealed Secret by its file, the repository Secret by its label, its
-// content not shown.
+// With DRY_RUN the two writes of the path over the agent's own objects are
+// logged and not run, in their order: the sealed Secret by its file, the
+// repository Secret by its label, its content not shown.
 func TestTheDryRunOfTheEcrPathLogsBothApplies(t *testing.T) {
 	withAgentState(t)
 	t.Chdir(t.TempDir())
 	t.Cleanup(clearSecretSetsForTest)
 	clearSecretSetsForTest()
-	DryRun = true
 	rd := ecrDeployment()
-	record(t, ecrAnswers("ecr-"+goldenName))
-	logs := observeLog(t)
+	r := record(t, ecrAnswers("ecr-"+goldenName))
 	var calls []tokenCall
+	// A pass that is not dry made both objects the agent's own (TPF-366).
 	if _, err := ResolveEcrCredentials(rd, ComponentAuth{Login: "sealed-login", Password: "sealed-password", Type: "ECR"},
 		GetHelmRepoInfoFromDeployment(rd), markerToken(&calls)); err != nil {
 		t.Fatal(err)
+	}
+	r.reset()
+	DryRun = true
+	logs := observeLog(t)
+	if _, err := ResolveEcrCredentials(rd, ComponentAuth{Login: "sealed-login", Password: "sealed-password", Type: "ECR"},
+		GetHelmRepoInfoFromDeployment(rd), markerToken(&calls)); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range r.cmds {
+		if isObjectWrite(c) {
+			t.Fatalf("a write ran under dry run: %v", c)
+		}
 	}
 	var dry []string
 	for _, e := range logs.All() {
@@ -72,8 +84,8 @@ func TestTheDryRunOfTheEcrPathLogsBothApplies(t *testing.T) {
 		}
 	}
 	want := []string{
-		"DRY_RUN: would execute: " + string(KubectlApp) + " apply --filename=" + goldenDir + "ecrreposecret.yaml",
-		"DRY_RUN: would execute: " + string(KubectlApp) + " apply --filename=- <input not shown: repository Secret>",
+		"DRY_RUN: would execute: " + string(KubectlApp) + " replace --filename=" + goldenDir + "ecrreposecret.yaml --output=jsonpath={.metadata.uid}/{.metadata.generation}",
+		"DRY_RUN: would execute: " + string(KubectlApp) + " replace --filename=- --output=jsonpath={.metadata.uid}/{.metadata.generation} <input not shown: repository Secret>",
 	}
 	if !reflect.DeepEqual(dry, want) {
 		t.Fatalf("the dry run lines\n got: %q\nwant: %q", dry, want)

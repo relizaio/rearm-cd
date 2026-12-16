@@ -549,8 +549,12 @@ func TestInAnArgoModeARefusedChartWritesNoApplication(t *testing.T) {
 			cli.WithArgo(t)
 			cvInstalled(t, "shop.tgz", cvFixture(t, cvOther), "1.2.3")
 			cvPut(t, cvDir+"argo-app.yaml", []byte("the application of the last install\n"))
-			p := cvPass(t, cvWorld{export: cli.ExportJSON(cvEntry("1.2.3", c.sha256)), pull: cvFixture(t, cvOther), values: cvChangedValues, released: true})
-			apply := cli.CmdOf(cli.KubectlApp, "apply", "--filename=workspace/ns-a---shop/argo-app.yaml")
+			// The Application of the last install is in the cluster with its
+			// uid: the write of this pass is an apply carrying it.
+			p := cli.RecordPass(t, cvWorld{export: cli.ExportJSON(cvEntry("1.2.3", c.sha256)), pull: cvFixture(t, cvOther), values: cvChangedValues, released: true}.answer)
+			p.Cluster().Put(appR, "rearm-cd", "ns-a---shop", strings.Replace(appLeft, `"namespace":"argocd"`, `"namespace":"rearm-cd"`, 1))
+			controller.RunPass()
+			apply := cli.CmdOf(cli.KubectlApp, "apply", "--filename=workspace/ns-a---shop/argo-app.yaml", "--output=jsonpath={.metadata.uid}")
 			if c.refused {
 				assertRefusedAtThePull(t, p)
 				assertOneEvent(t, p, cvDigestSentence)

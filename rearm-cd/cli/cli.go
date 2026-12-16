@@ -113,6 +113,9 @@ func init() {
 		DryRun = true
 	}
 
+	// What an object without a record needs to be adopted (cli/owned.go).
+	AdoptObjects = readAdoptionMode(os.Getenv("ADOPT_OBJECTS"))
+
 	// Strict image mode: a text that is neither true nor false stops the
 	// agent, so a mistyped switch never reads as off.
 	mode, err := parseStrictImages(os.Getenv("STRICT_IMAGES"))
@@ -529,26 +532,10 @@ func GetComponentAuthByDeliverableDigest(delDigest, releaseNamespace string) (Co
 // answers within a second, and the loop of the agent is single-threaded.
 const unsealWaitLimit = 60 * time.Second
 
-// WaitUntilSecretCreated waits for the Secret of the name, one second between
-// tries, for at most unsealWaitLimit and never longer than the limit of a
-// command. The error says that the wait ran out, or
-// why the command could not be built. The Secret is waited for by name,
-// whoever made it: who made it is checked by the next design step.
-func WaitUntilSecretCreated(name string, namespace string) error {
-	limit := unsealWaitLimit
-	if ceiling := commandTimeout(); ceiling < limit {
-		limit = ceiling
-	}
-	err := runUntilWithin(newCommand(KubectlApp, "get", "secret").
-		opt("--namespace", namespace).
-		values(name).
-		quiet().
-		build(), succeeded, "the sealed-secrets controller", limit)
-	if err != nil {
-		return NewPhaseError(PhaseSecrets, err, "", "")
-	}
-	return nil
-}
+// unsealAskAgainAfter is how long into a wait the Secret of an own
+// SealedSecret that the controller reports synced, or that has no status, may
+// be missing before the agent asks the controller once more.
+const unsealAskAgainAfter = 5 * time.Second
 
 // IsFirstInstallDone asks whether the deployment is installed. In an Argo
 // mode the Application is the installation and helm list is not asked; in
@@ -642,17 +629,6 @@ type RegistryCredentials struct {
 	Type     string
 }
 
-// applySecretManifest applies a manifest held in memory: kubectl reads it from
-// its standard input, and a log line names it by label. It is the one
-// statement that applies a manifest from memory.
-func applySecretManifest(manifest Secret, label word) error {
-	res, err := runMutating(newCommand(KubectlApp, "apply", "--filename=-").secretInput(manifest, label).build())
-	if err != nil {
-		return NewPhaseError("", err, res.Stdout, res.Stderr)
-	}
-	return nil
-}
-
 // EcrTokenFunc asks AWS for a registry token with the ECR key pair, in the
 // region of the registry.
 type EcrTokenFunc func(region string, keyID string, key Secret) (Secret, error)
@@ -690,13 +666,64 @@ func ecrTokenFailed(err error) error {
 	return NewPhaseError(PhaseSecrets, errors.New("the ECR token request failed"), "", err.Error())
 }
 
-// ResolveEcrCredentials makes the repository Secret of a chart in ECR and
-// reads the credentials back: the region comes first, from the chart address;
-// the sealed ecr-<name> Secret is applied from its file and read back, AWS is
-// asked for a token with that key pair, and the plain repository Secret is
-// given to kubectl by its standard input. The login is AWS and the token is
-// held in memory: nothing holding the token is written to the volume, and the
-// Secret is not read back. Every result is used: a failed step ends the entry.
+// sealedSecretObject is the SealedSecret of a deployment, named name, as an
+// object of the agent: its record and its evidence are in the deployment's
+// directory, whatever its name. write writes its manifest with the given uid
+// and request text: empty for the normal manifest, the instant of the ask for
+// the write that asks the controller again.
+func sealedSecretObject(rd *RearmDeployment, name string, path string, write func(uid, requestedAt string) error) objectSpec {
+	return objectSpec{
+		kind:      kindSealedSecret,
+		namespace: SecretsNamespace,
+		name:      name,
+		dir:       rd.Name.Dir(),
+		evidence:  LastVersionFile,
+		labelled:  true,
+		file:      path,
+		manifest: func(uid string) (Secret, error) {
+			return noSecret, write(uid, "")
+		},
+		requested: func(uid, requestedAt string) (Secret, error) {
+			return noSecret, write(uid, requestedAt)
+		},
+	}
+}
+
+// ResolveSealedCredentials makes the repository SealedSecret of a chart with
+// the types CREDS and NOCREDS the agent's own and writes it, waits until the
+// sealed-secrets controller has made its Secret from it, and with CREDS
+// reads the login and the password from that Secret. A refusal is an
+// *ObjectRefusal; under dry run an entry whose SealedSecret is not there ends
+// with errNoSealedSecretInDryRun.
+func ResolveSealedCredentials(rd *RearmDeployment, sealed ComponentAuth, helmInfo HelmRepoInfo, credType CredentialType) (RegistryCredentials, error) {
+	path := rd.Name.Dir() + RepositorySecretManifest
+	owned, err := ensureObject(sealedSecretObject(rd, rd.Name.String(), path, func(uid, requestedAt string) error {
+		return WriteRepositorySecret(path, rd, sealed, SecretsNamespace, helmInfo, uid, requestedAt)
+	}))
+	if err != nil {
+		return RegistryCredentials{}, err
+	}
+	login, password, err := awaitUnsealed(owned, credType == CredentialsCreds)
+	if err != nil {
+		return RegistryCredentials{}, err
+	}
+	return RegistryCredentials{Login: login, Password: password, Url: rd.ArtUri.String(), Type: credType.String()}, nil
+}
+
+// IsDryRunWithoutSealedSecret says whether an entry ended under dry run
+// because its SealedSecret is not there; that is no failure.
+func IsDryRunWithoutSealedSecret(err error) bool {
+	return errors.Is(err, errNoSealedSecretInDryRun)
+}
+
+// ResolveEcrCredentials makes the repository Secret of a chart in ECR: the
+// region comes first, from the chart address; the sealed ecr-<name> Secret is
+// made the agent's own and written, the controller's Secret of it is read
+// once when it is controlled by it, AWS is asked for a token with that key
+// pair, and the plain repository Secret is made the agent's own and written
+// from the standard input. The login is AWS and the token is held in memory:
+// nothing holding the token is written to the volume, and the Secret is not
+// read back. Every result is used: a failed step ends the entry.
 func ResolveEcrCredentials(rd *RearmDeployment, sealed ComponentAuth, helmInfo HelmRepoInfo, token EcrTokenFunc) (RegistryCredentials, error) {
 	ecrName, err := rd.Name.EcrSecretName()
 	if err != nil {
@@ -708,22 +735,19 @@ func ResolveEcrCredentials(rd *RearmDeployment, sealed ComponentAuth, helmInfo H
 	}
 	groupPath := rd.Name.Dir()
 	ecrSecretPath := groupPath + EcrSecretManifest
-	if err := WriteEcrSecret(ecrSecretPath, rd, sealed, SecretsNamespace); err != nil {
+	owned, err := ensureObject(sealedSecretObject(rd, ecrName, ecrSecretPath, func(uid, requestedAt string) error {
+		return WriteEcrSecret(ecrSecretPath, rd, sealed, SecretsNamespace, uid, requestedAt)
+	}))
+	if err != nil {
 		return RegistryCredentials{}, err
 	}
-	if err := KubectlApply(ecrSecretPath); err != nil {
-		return RegistryCredentials{}, err
-	}
-	if err := WaitUntilSecretCreated(ecrName, SecretsNamespace); err != nil {
-		return RegistryCredentials{}, err
-	}
-	ecrAuth, err := ResolveHelmAuthSecret(ecrName, CredentialsEcr, rd.ArtUri)
+	keyID, key, err := awaitUnsealed(owned, true)
 	if err != nil {
 		return RegistryCredentials{}, err
 	}
 	// The key id is made by AWS: it is masked by value for this pass.
-	maskInLogs(ecrAuth.Login)
-	ecrToken, err := token(region, ecrAuth.Login, ecrAuth.Password)
+	maskInLogs(keyID)
+	ecrToken, err := token(region, keyID, key)
 	if err != nil {
 		return RegistryCredentials{}, ecrTokenFailed(err)
 	}
@@ -739,29 +763,39 @@ func ResolveEcrCredentials(rd *RearmDeployment, sealed ComponentAuth, helmInfo H
 		url = helmInfo.RepoHost
 	}
 	name := rd.Name.String()
-	manifest, err := plainSecretManifest(
-		secretMeta{
-			Name:      name,
-			Namespace: SecretsNamespace,
-			Type:      "Opaque",
-			Labels: map[string]string{
-				"argocd.argoproj.io/secret-type": "repository",
-				"reliza.io/type":                 "cdresource",
-				"reliza.io/name":                 name,
-			},
+	_, err = ensureObject(objectSpec{
+		kind:      kindSecret,
+		namespace: SecretsNamespace,
+		name:      name,
+		dir:       groupPath,
+		evidence:  LastVersionFile,
+		labelled:  true,
+		label:     "repository Secret",
+		manifest: func(uid string) (Secret, error) {
+			return plainSecretManifest(
+				secretMeta{
+					Name:        name,
+					Namespace:   SecretsNamespace,
+					UID:         uid,
+					Type:        "Opaque",
+					Annotations: agentAnnotation(),
+					Labels: map[string]string{
+						"argocd.argoproj.io/secret-type": "repository",
+						"reliza.io/type":                 "cdresource",
+						"reliza.io/name":                 name,
+					},
+				},
+				map[string]string{
+					"type":      "helm",
+					"url":       url,
+					"name":      name,
+					"username":  "AWS",
+					"enableOCI": strconv.FormatBool(helmInfo.UseOci),
+				},
+				map[string]Secret{"password": ecrToken})
 		},
-		map[string]string{
-			"type":      "helm",
-			"url":       url,
-			"name":      name,
-			"username":  "AWS",
-			"enableOCI": strconv.FormatBool(helmInfo.UseOci),
-		},
-		map[string]Secret{"password": ecrToken})
+	})
 	if err != nil {
-		return RegistryCredentials{}, err
-	}
-	if err := applySecretManifest(manifest, "repository Secret"); err != nil {
 		return RegistryCredentials{}, err
 	}
 	// Argo CD reads the Secret the agent has just written; the agent does not

@@ -263,7 +263,7 @@ func TestTheFileOfTheTypeOpensTheTextInTheNamedFunctionsOnlyAndExportsTheNamedNa
 	}
 	sort.Strings(gotOpens)
 	sort.Strings(gotExported)
-	wantOpens := []string{"AWSCredentials", "IsEmpty", "Trimmed", "plainSecretManifest", "secretEnvEntry", "secretFromBase64", "secretReader"}
+	wantOpens := []string{"AWSCredentials", "IsEmpty", "Trimmed", "decodeClusterObject", "loginFromBase64", "plainSecretManifest", "secretEnvEntry", "secretFromBase64", "secretReader"}
 	wantExported := []string{"AWSCredentials", "NewLogger", "NewSecret", "ResetPassSecrets", "Secret.Format", "Secret.GoString",
 		"Secret.IsEmpty", "Secret.MarshalJSON", "Secret.MarshalText", "Secret.String", "Secret.Trimmed", "Shown", "maskedSink.Close", "maskedSink.Sync", "maskedSink.Write"}
 	if !reflect.DeepEqual(gotOpens, wantOpens) {

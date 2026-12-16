@@ -30,7 +30,7 @@ func TestTheArgoApplicationCarriesTheNamesOfTheDeployment(t *testing.T) {
 	if err := os.WriteFile(dir+InstallValues, []byte("replicas: 2\nimage: x\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeArgoApplication(dir+ArgoApplicationManifest, goldenDeployment(), "argocd", dir); err != nil {
+	if err := writeArgoApplication(dir+ArgoApplicationManifest, goldenDeployment(), "argocd", dir, ""); err != nil {
 		t.Fatal(err)
 	}
 	assertManifest(t, dir+ArgoApplicationManifest, `{
@@ -39,6 +39,7 @@ func TestTheArgoApplicationCarriesTheNamesOfTheDeployment(t *testing.T) {
   "metadata": {
     "name": "ns-a---shop",
     "namespace": "argocd",
+    "annotations": {"reliza.io/agent-namespace": "rearm-cd"},
     "finalizers": ["resources-finalizer.argocd.argoproj.io"],
     "labels": {"reliza.io/type": "cdresource", "reliza.io/name": "ns-a---shop"}
   },
@@ -69,7 +70,8 @@ func TestTheArgoApplicationIsAppliedAfterItsNamespaceIsMade(t *testing.T) {
 	assertCommands(t, r,
 		cmdOf(KubectlApp, "get", "ns", "--", "ns-a"),
 		cmdOf(KubectlApp, "create", "ns", "ns-a"),
-		cmdOf(KubectlApp, "apply", "--filename="+dir+"argo-app.yaml"))
+		cmdOf(KubectlApp, "get", "applications.argoproj.io", "--namespace="+goldenAgentNs, "--ignore-not-found", "--output=json", "--", goldenName),
+		cmdOf(KubectlApp, "create", "--filename="+dir+"argo-app.yaml", "--save-config=true", "--output=jsonpath={.metadata.uid}"))
 	if got, err := os.ReadFile(dir + "argo-app.yaml"); err != nil || !strings.Contains(string(got), `"name": "ns-a---shop"`) {
 		t.Errorf("the application file: %v %q", err, got)
 	}

@@ -61,7 +61,8 @@ func TestTheSealedSecretsAreWaitedForInTheNamespaceOfTheRegistryObjects(t *testi
 		rig := newRolesRig(t, argo, false)
 		waits := map[string][]string{}
 		for _, c := range rig.pass(nil).Full() {
-			if c.Program == cli.KubectlApp && len(c.Args) > 2 && c.Args[0] == "get" && c.Args[1] == "secret" {
+			// The watcher's Secret lives in the agent's own namespace.
+			if c.Program == cli.KubectlApp && len(c.Args) > 2 && c.Args[0] == "get" && c.Args[1] == "secret" && c.Args[len(c.Args)-1] != "rearm-watcher" {
 				name := c.Args[len(c.Args)-1]
 				waits[name] = append(waits[name], optionOf(c.Args, "--namespace="))
 			}
@@ -104,20 +105,25 @@ func TestTheWaitForASealedSecretNamesTheNamespaceItWaitsIn(t *testing.T) {
 		var e struct {
 			Msg string `json:"msg"`
 		}
-		if json.Unmarshal([]byte(l), &e) == nil && strings.HasPrefix(e.Msg, "Waiting for secret to be created") {
+		if json.Unmarshal([]byte(l), &e) == nil && strings.HasPrefix(e.Msg, "Waiting for the sealed-secrets controller") {
 			lines = append(lines, e.Msg)
 		}
 	}
-	// The CREDS deployment (app1) says it; the ECR one waits inside the
-	// function that makes its Secret and the NOCREDS one does not say it.
-	// As root (the Docker build) the child's TestMain runs the test a second
-	// time as an ordinary user, so the line comes once from each run.
+	// Every deployment says it, for the SealedSecret it waits for (TPF-366:
+	// one wait for the three types). As root (the Docker build) the child's
+	// TestMain runs the test a second time as an ordinary user, so each line
+	// comes once from each run.
 	runs := 1
 	if os.Geteuid() == 0 {
 		runs = 2
 	}
-	want := "Waiting for secret to be created: ns-a---app1 in namespace: " + rolesArgoNs
-	if len(lines) != runs || strings.Count(strings.Join(lines, "\n"), want) != runs {
-		t.Errorf("the lines on the wait are %q, want %q %d times", lines, want, runs)
+	for _, name := range []string{"ns-a---app1", "ns-a---app2", "ecr-ns-a---app3"} {
+		want := "Waiting for the sealed-secrets controller: " + name + " in namespace: " + rolesArgoNs
+		if strings.Count(strings.Join(lines, "\n"), want) != runs {
+			t.Errorf("the lines on the wait are %q, want %q %d times", lines, want, runs)
+		}
+	}
+	if len(lines) != 3*runs {
+		t.Errorf("the lines on the wait are %q", lines)
 	}
 }

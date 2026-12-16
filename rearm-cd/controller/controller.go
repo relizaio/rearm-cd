@@ -107,6 +107,7 @@ func singleLoopRun() {
 	// The credentials read back in the last pass are no longer masked by value.
 	cli.ResetPassSecrets()
 	cli.ResetNamedHostCount()
+	cli.ResetObjectCounts()
 	cli.ResetChartRefusalCounts()
 	instManifest, err := cli.GetInstanceCycloneDX()
 
@@ -184,6 +185,7 @@ func singleLoopRun() {
 		cli.LogExportChecked(decoded, unknownDirectories)
 
 		cli.InstallWatcher(&namespacesForWatcher)
+		cli.LogObjectsChecked()
 
 		// The gate counts the entries that were not refused: accepted and
 		// skipped ones. The cleanup runs only in a pass in which no
@@ -434,58 +436,17 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 		var ecrErr error
 		helmDownloadPa, ecrErr = cli.ResolveEcrCredentials(rd, compAuth, helmInfo, getEcrToken)
 		if ecrErr != nil {
-			var ruleErr *cli.RuleError
-			if errors.As(ecrErr, &ruleErr) && ruleErr.Rule == cli.RuleEcrAddress {
-				// A refusal: the entry is left as it runs and the pass goes on.
-				cli.RecordRefusal(name, namespace, cli.PhaseSecrets, []cli.Rule{cli.RuleEcrAddress})
-				sugar.Warnw("deployment refused", "key", name, "namespace", namespace, "rules", string(cli.RuleEcrAddress))
-				return false, nil
-			}
-			var stepErr *cli.PhaseError
-			if errors.As(ecrErr, &stepErr) {
-				return secretsFailed(name, namespace, ecrErr)
-			}
-			// Not a step of the cluster or of AWS: a manifest that could not be written.
-			return manifestFailed(name, namespace, ecrErr)
+			return credentialsFailed(name, namespace, ecrErr)
 		}
-	}
-
-	if credType == cli.CredentialsCreds {
-		sugar.Debug("CREDS auth type detected for deployment: ", name, ", namespace: ", namespace)
-		secretPath := groupPath + cli.RepositorySecretManifest
-		sugar.Debug("Creating sealed secret at: ", secretPath)
-		if err := cli.WriteRepositorySecret(secretPath, rd, compAuth, cli.SecretsNamespace, helmInfo); err != nil {
-			return manifestFailed(name, namespace, err)
-		}
-		sugar.Debug("Applying sealed secret for: ", name)
-		if err := cli.KubectlApply(secretPath); err != nil {
-			return secretsFailed(name, namespace, err)
-		}
-		sugar.Debug("Waiting for secret to be created: ", name, " in namespace: ", cli.SecretsNamespace)
-		if err := cli.WaitUntilSecretCreated(name, cli.SecretsNamespace); err != nil {
-			return secretsFailed(name, namespace, err)
-		}
-		sugar.Debug("Resolving helm auth secret for: ", name)
-		var resolveErr error
-		helmDownloadPa, resolveErr = cli.ResolveHelmAuthSecret(name, credType, rd.ArtUri)
-		if resolveErr != nil {
-			return secretsFailed(name, namespace, resolveErr)
+	} else {
+		// CREDS and NOCREDS: the repository SealedSecret, the controller's
+		// Secret of it, and with CREDS its login and password.
+		var sealedErr error
+		helmDownloadPa, sealedErr = cli.ResolveSealedCredentials(rd, compAuth, helmInfo, credType)
+		if sealedErr != nil {
+			return credentialsFailed(name, namespace, sealedErr)
 		}
 		sugar.Debug("Helm download auth resolved, type: ", helmDownloadPa.Type)
-	}
-
-	if credType == cli.CredentialsNone {
-		secretPath := groupPath + cli.RepositorySecretManifest
-		if err := cli.WriteRepositorySecret(secretPath, rd, compAuth, cli.SecretsNamespace, helmInfo); err != nil {
-			return manifestFailed(name, namespace, err)
-		}
-		if err := cli.KubectlApply(secretPath); err != nil {
-			return secretsFailed(name, namespace, err)
-		}
-		if err := cli.WaitUntilSecretCreated(name, cli.SecretsNamespace); err != nil {
-			return secretsFailed(name, namespace, err)
-		}
-		helmDownloadPa.Url = rd.ArtUri.String()
 	}
 	// The chart: the stored archive is compared with the digests ReARM names,
 	// a download is compared before it is stored, and the chart directory is
@@ -562,9 +523,16 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 
 	if !isError && doInstall {
 		err = cli.InstallApplication(groupPath, rd)
+		// Set before the refusal returns: a refused Application is not
+		// written, so the install stays due (T-4263).
+		outcome = installOutcomeOf(err, cli.IsArgoEnabled())
+		if cli.ReportObjectRefusal(name, namespace, cli.PhaseHelmInstall, err) {
+			// An Application of the name that is not the agent's own: the
+			// entry is refused, which is no error of the pass.
+			return false, nil
+		}
 		cli.RecordDeployFailure(name, namespace, cli.PhaseHelmInstall, err)
 		isError = (err != nil)
-		outcome = installOutcomeOf(err, cli.IsArgoEnabled())
 	}
 
 	if !isError && doInstall {
@@ -572,6 +540,33 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 	}
 
 	return !isError && doInstall, err
+}
+
+// credentialsFailed ends a deployment whose credentials step did not give
+// credentials: a refusal (ECR_ADDRESS, or an object that is not the agent's
+// own) is reported and is no error of the pass; under dry run an entry whose
+// SealedSecret is not there ends without a failure; a step of the cluster, the
+// controller or AWS is a failure in the phase SECRETS; anything else is a
+// manifest that could not be written.
+func credentialsFailed(name, namespace string, err error) (bool, error) {
+	var ruleErr *cli.RuleError
+	if errors.As(err, &ruleErr) && ruleErr.Rule == cli.RuleEcrAddress {
+		// A refusal: the entry is left as it runs and the pass goes on.
+		cli.RecordRefusal(name, namespace, cli.PhaseSecrets, []cli.Rule{cli.RuleEcrAddress})
+		sugar.Warnw("deployment refused", "key", name, "namespace", namespace, "rules", string(cli.RuleEcrAddress))
+		return false, nil
+	}
+	if cli.ReportObjectRefusal(name, namespace, cli.PhaseSecrets, err) {
+		return false, nil
+	}
+	if cli.IsDryRunWithoutSealedSecret(err) {
+		return false, nil
+	}
+	var stepErr *cli.PhaseError
+	if errors.As(err, &stepErr) {
+		return secretsFailed(name, namespace, err)
+	}
+	return manifestFailed(name, namespace, err)
 }
 
 // installOutcome is what became of the install of a deployment in one pass.

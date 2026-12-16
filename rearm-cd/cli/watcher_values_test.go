@@ -187,7 +187,7 @@ func TestTheWatcherValuesFileIsWrittenByTheEncoder(t *testing.T) {
 	}
 	assertMode(t, "workspace/watcher/values.json", 0o600)
 	assertMode(t, "workspace/watcher", 0o700)
-	if got := dirNames(t, "workspace/watcher"); !reflect.DeepEqual(got, []string{"lastKnownWatcherHelmVersion", "rearm-watcher.tgz", "values.json"}) {
+	if got := dirNames(t, "workspace/watcher"); !reflect.DeepEqual(got, []string{"lastKnownWatcherHelmVersion", "objects.json", "rearm-watcher.tgz", "values.json"}) {
 		t.Fatalf("files %q", got)
 	}
 
@@ -198,7 +198,7 @@ func TestTheWatcherValuesFileIsWrittenByTheEncoder(t *testing.T) {
 		t.Fatalf("values file %q %v, want %q", data, err, goldenWatcherValuesFileWithImage)
 	}
 	assertMode(t, "workspace/watcher/values.json", 0o600)
-	if got := dirNames(t, "workspace/watcher"); !reflect.DeepEqual(got, []string{"lastKnownWatcherHelmVersion", "rearm-watcher.tgz", "values.json"}) {
+	if got := dirNames(t, "workspace/watcher"); !reflect.DeepEqual(got, []string{"lastKnownWatcherHelmVersion", "objects.json", "rearm-watcher.tgz", "values.json"}) {
 		t.Fatalf("files %q", got)
 	}
 }
@@ -228,6 +228,7 @@ func TestTheWatcherInstallHandsHelmTheValuesFile(t *testing.T) {
 	for _, force := range []bool{false, true} {
 		r.reset()
 		os.RemoveAll("workspace")
+		r.cluster = newFakeCluster(t)
 		ForceConflicts = force
 		failures = 2
 		InstallWatcher(namespaceSet("ns-b", "ns-a"))
@@ -371,8 +372,10 @@ func TestAValuesFileThatCannotBeWrittenStartsNoInstall(t *testing.T) {
 	if got := helmOnly(r); len(got) != 0 {
 		t.Fatalf("helm was started: %v", got)
 	}
+	// The first file of the step is the record of the watcher's Secret
+	// (TPF-366): its write fails, and the step ends there.
 	errorsLogged := logs.FilterLevelExact(zapcore.ErrorLevel).All()
-	if len(errorsLogged) != 1 || errorsLogged[0].Message != "the watcher's chart could not be pulled; the watcher is not installed in this pass" {
+	if len(errorsLogged) != 1 || !strings.HasPrefix(errorsLogged[0].Message, "the watcher's Secret could not be applied") {
 		t.Fatalf("error lines %v", errorsLogged)
 	}
 	if data, err := os.ReadFile("workspace/watcher"); err != nil || string(data) != "not a directory" {

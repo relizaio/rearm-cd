@@ -1,7 +1,8 @@
 package cli
 
 // TPF-365, mutation round 5 (mutant coder), moved by TPF-372 (TPF-345 S5,
-// S24): the values file of the pass is removed at one place, KeepInstallDue,
+// S24), with TPF-366 (the Application is created, or applied with its
+// recorded uid, by ensureObject): the values file of the pass is removed at one place, KeepInstallDue,
 // which the controller calls when an install that was due did not succeed.
 // The write of the Application removes nothing itself. What the removal
 // leaves alone, and that it goes through the workspace helper.
@@ -29,7 +30,7 @@ func TestAFailedWriteOfTheApplicationRemovesNothingItself(t *testing.T) {
 	withAgentState(t)
 	dir := argoDirectory(t)
 	r := record(t, func(c command, _ int) (runResult, error) {
-		if len(c.args) > 0 && c.args[0] == "apply" {
+		if writesObject(c) {
 			return failWith("", applyForbidden)
 		}
 		return runResult{}, nil
@@ -43,8 +44,8 @@ func TestAFailedWriteOfTheApplicationRemovesNothingItself(t *testing.T) {
 			t.Errorf("%s is gone: %v", f, err)
 		}
 	}
-	if last := r.cmds[len(r.cmds)-1]; last.Args[0] != "apply" {
-		t.Errorf("a command after the failed apply: %v", last)
+	if last := r.cmds[len(r.cmds)-1]; !isObjectWrite(last) {
+		t.Errorf("a command after the failed write: %v", last)
 	}
 }
 

@@ -36,6 +36,8 @@ spec:
             value: {{ .Values.argoNamespace | quote }}
           - name: ENABLE_WATCHER
             value: {{ .Values.enableWatcher | quote }}
+          - name: ADOPT_OBJECTS
+            value: {{ .Values.adoptObjects | quote }}
           {{- if .Values.watcherImage }}
           - name: WATCHER_IMAGE
             value: {{ .Values.watcherImage | quote }}

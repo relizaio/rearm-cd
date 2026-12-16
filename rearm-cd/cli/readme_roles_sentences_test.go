@@ -82,12 +82,14 @@ func TestTheBulletSaysTheApplicationIsAppliedWhenAnInstallIsDueAndReadOtherwise(
 				t.Errorf("pass %d: an apply of the Application of %s is %v", pass+1, group, got)
 			}
 		}
-		if want := map[int]int{0: 0, 1: 3}[pass]; reads != want {
+		// Pass 1 reads each Application once before it writes it (TPF-366,
+		// the checked read); pass 2 reads each by name and writes none.
+		if want := map[int]int{0: 3, 1: 3}[pass]; reads != want {
 			t.Errorf("pass %d: %d reads of an Application, want %d", pass+1, reads, want)
 		}
 	}
-	s := sentenceOf(t, bullet, "applies the Application")
-	mustHold(t, s, "With Argo CD the agent applies the "+strings.Join(kindWords["Application"], "")+" of a deployment only when an install is due (a new chart version or new values, a missing Application, or an install that did not succeed, which stays due on every pass until it succeeds), and on the other passes reads it by name (`get` on Applications); so there a missing `patch` on Applications fails every deployment, of any credential type, whose Application is to be written again, with `HELM_INSTALL` and `RBAC_FORBIDDEN`, on every pass until the role has it")
+	s := sentenceOf(t, bullet, "writes the Application")
+	mustHold(t, s, "With Argo CD the agent writes the "+strings.Join(kindWords["Application"], "")+" of a deployment only when an install is due (a new chart version or new values, a missing Application, or an install that did not succeed, which stays due on every pass until it succeeds), and on the other passes reads it by name (`get` on Applications); so there a missing `patch` on Applications fails every deployment, of any credential type, whose Application is to be written again, with `HELM_INSTALL` and `RBAC_FORBIDDEN`, on every pass until the role has it")
 }
 
 // The cleanup deletes with a selector, in the namespace of the registry
@@ -153,7 +155,7 @@ func TestTheBulletSaysWhereTheWatcherLivesAndWhatItsStepNeeds(t *testing.T) {
 		}
 	}
 	mustHold(t, sentenceOf(t, bullet, "The watcher is a separate matter"), "The watcher is a separate matter and lives in the agent's own namespace, which is the same as the namespace above only in standalone mode")
-	mustHold(t, sentenceOf(t, bullet, "`rearm-watcher`"), "the agent reads and writes the Secret `rearm-watcher` (`get`, `create` and `patch`)", "(Helm's release storage) in that namespace, besides what the watcher chart itself creates")
+	mustHold(t, sentenceOf(t, bullet, "`rearm-watcher`"), "the agent reads and writes the Secret `rearm-watcher` (`get`, `create` and `update`)", "(Helm's release storage) in that namespace, besides what the watcher chart itself creates")
 }
 
 // What a missing verb of the watcher's Secret does is the event of the pass;
@@ -162,7 +164,7 @@ func TestTheBulletSaysWhatAMissingVerbOfTheWatchersStepDoes(t *testing.T) {
 	bullet := rolesBullet(t)
 	rig := newRolesRig(t, false, false)
 	p := rig.pass(func(program string, args []string) (string, bool) {
-		return forbiddenPatch, program == "tools/kubectl" && len(args) == 2 && args[0] == "apply" && args[1] == "--filename=-"
+		return forbiddenUpdate, program == "tools/kubectl" && len(args) > 1 && args[0] == "create" && args[1] == "--filename=-"
 	})
 	got := eventsOf(p, "rearm-watcher")
 	if len(got) < 1 {

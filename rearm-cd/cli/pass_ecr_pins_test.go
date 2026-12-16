@@ -51,21 +51,18 @@ func ecrService(t *testing.T, token string) *[]http.Header {
 	return &seen
 }
 
-// ecrWorld answers the reads of the two Secrets of the ECR path.
+// createFromInput is the create of a Secret from the standard input.
+const createFromInput = "create --filename=- --output=jsonpath={.metadata.uid}/{.metadata.generation}"
+
+// ecrWorld answers the commands of a pass over the ECR deployment.
 func ecrWorld(export string) func(program string, args []string) (string, bool) {
 	w := world{export: export, delsecrets: passEcrAuth}
-	return func(program string, args []string) (string, bool) {
-		joined := strings.Join(args, " ")
-		if program == string(cli.KubectlApp) && strings.HasPrefix(joined, "get secret --output=jsonpath={.data.") {
-			field := strings.TrimSuffix(strings.TrimPrefix(args[2], "--output=jsonpath={.data."), "}")
-			values := map[string]string{"username": "AWS", "password": "PW-READBACK-0003", "url": passEcrHost + "/charts"}
-			if args[len(args)-1] == "ecr-ns-a---shop" {
-				values = map[string]string{"username": "KEYID-RB-0001", "password": "KEYTEXT-RB-0002", "url": passEcrHost}
-			}
-			return base64.StdEncoding.EncodeToString([]byte(values[field])), false
-		}
-		return w.answer(program, args)
-	}
+	return w.answer
+}
+
+// ecrUnsealed has the controller open the ECR key pair of the deployment.
+func ecrUnsealed(p *cli.PassRecorder) {
+	p.Cluster().SetUnsealedFor("ecr-ns-a---shop", map[string]string{"username": "KEYID-RB-0001", "password": "KEYTEXT-RB-0002", "url": passEcrHost})
 }
 
 func TestAPassOverAnEcrDeploymentMakesTheTokenAndHandsItOnByTheInput(t *testing.T) {
@@ -74,6 +71,7 @@ func TestAPassOverAnEcrDeploymentMakesTheTokenAndHandsItOnByTheInput(t *testing.
 	e := cli.GoldenEntry()
 	e.Address = passEcrHost + "/charts/shop"
 	p := cli.RecordPass(t, ecrWorld(cli.ExportJSON(e)))
+	ecrUnsealed(p)
 	controller.RunPass()
 
 	if len(*seen) != 1 {
@@ -95,7 +93,7 @@ func TestAPassOverAnEcrDeploymentMakesTheTokenAndHandsItOnByTheInput(t *testing.
 	var repo, login *cli.Rec
 	for _, c := range p.Full() {
 		c := c
-		if c.Program == cli.KubectlApp && len(c.Args) == 2 && c.Args[1] == "--filename=-" && c.InputLabel == "repository Secret" {
+		if c.Program == cli.KubectlApp && c.InputLabel == "repository Secret" {
 			repo = &c
 		}
 		if c.Program == cli.HelmApp && len(c.Args) > 1 && c.Args[0] == "registry" && c.Args[1] == "login" {
@@ -166,12 +164,13 @@ func TestAPassOverAnEcrDeploymentEndsAfterTheApplyOfTheRepositorySecretFailed(t 
 	world := ecrWorld(cli.ExportJSON(e))
 	failedApplies := 0
 	p := cli.RecordPass(t, func(program string, args []string) (string, bool) {
-		if program == string(cli.KubectlApp) && strings.Join(args, " ") == "apply --filename=-" && failedApplies == 0 {
+		if program == string(cli.KubectlApp) && strings.Join(args, " ") == createFromInput && failedApplies == 0 {
 			failedApplies++
 			return "", true
 		}
 		return world(program, args)
 	})
+	ecrUnsealed(p)
 	controller.RunPass()
 	if failedApplies != 1 || len(*seen) != 1 {
 		t.Fatalf("%d failed applies, %d requests to the registry service", failedApplies, len(*seen))
@@ -180,7 +179,7 @@ func TestAPassOverAnEcrDeploymentEndsAfterTheApplyOfTheRepositorySecretFailed(t 
 	failedAt := -1
 	for i, c := range cmds {
 		joined := strings.Join(c.Args, " ")
-		if c.Program == cli.KubectlApp && joined == "apply --filename=-" && failedAt < 0 {
+		if c.Program == cli.KubectlApp && joined == createFromInput && failedAt < 0 {
 			failedAt = i
 		}
 		if failedAt >= 0 && i > failedAt && (strings.HasSuffix(joined, "-- ns-a---shop") || c.Program == cli.HelmApp && strings.HasPrefix(joined, "registry login")) {
