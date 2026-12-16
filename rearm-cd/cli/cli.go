@@ -96,8 +96,7 @@ func init() {
 		RearmCdNamespace = "argocd"
 	}
 	if err := checkAgentNamespace(agentNamespaceVariable, RearmCdNamespace); err != nil {
-		sugar.Error(err.Error())
-		panic(err.Error())
+		StopAtStart(err.Error())
 	}
 	SecretsNamespace = RearmCdNamespace
 
@@ -152,8 +151,7 @@ func init() {
 		SecretsNamespace = argoInfo.ArgoNamespace
 	}
 	if err := checkAgentNamespace(secretsNamespaceSource, SecretsNamespace); err != nil {
-		sugar.Error(err.Error())
-		panic(err.Error())
+		StopAtStart(err.Error())
 	}
 }
 

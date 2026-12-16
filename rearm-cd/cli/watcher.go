@@ -274,6 +274,10 @@ func writeWatcherValues(namespaces, rearmUri string) error {
 	return writeErr
 }
 
+// watcherNoUriLine is the error line, and the message of the event, of a
+// watcher step without REARM_URI.
+const watcherNoUriLine = "REARM_URI is not set, the watcher is not installed"
+
 // installWatcherRoutine applies the watcher's Secret, puts the watcher's chart
 // in place (ensureWatcherChart), writes the values file and runs helm upgrade
 // --install with the stored chart archive, up to three times. It says whether
@@ -281,6 +285,16 @@ func writeWatcherValues(namespaces, rearmUri string) error {
 // file cannot be written, Helm is not started in this pass and the next pass
 // tries again.
 func installWatcherRoutine(namespacesForWatcherStr string) bool {
+	// The hub's address is checked first: without it the watcher cannot
+	// report, so no Secret is written, no Helm is started and no record is
+	// left. The step fails and the next pass tries again; the deployments of
+	// the pass are not touched.
+	rearmUri := os.Getenv("REARM_URI")
+	if len(rearmUri) < 1 {
+		sugar.Error(watcherNoUriLine)
+		RecordDeployFailure(watcherReleaseName, RearmCdNamespace, PhaseWatcherInstall, errors.New(watcherNoUriLine))
+		return false
+	}
 	if err := applyWatcherSecret(); err != nil {
 		// The Secret is the watcher's key to the hub: without it the upgrade
 		// would start a watcher that cannot report. No upgrade, and no record,
@@ -289,10 +303,6 @@ func installWatcherRoutine(namespacesForWatcherStr string) bool {
 			"error", err)
 		RecordDeployFailure(watcherReleaseName, RearmCdNamespace, PhaseWatcherInstall, err)
 		return false
-	}
-	rearmUri := os.Getenv("REARM_URI")
-	if len(rearmUri) < 1 {
-		sugar.Fatal("URI environment variable must be defined for watcher installation")
 	}
 	// The chart is pulled and compared with watcherHelmDigest before the
 	// values file is written. A chart that is refused, or that could not be

@@ -39,12 +39,22 @@ const (
 	CustomValuesFile    = "rearm-custom-values.yaml"
 )
 
-func InstallSealedCertificates() {
-	sugar.Error("Sealed Secrets controller is not installed in the cluster.")
-	sugar.Error("Please install it manually using Helm:")
-	sugar.Error("  helm install sealed-secrets -n kube-system --set-string fullnameOverride=sealed-secrets-controller oci://registry.relizahub.com/library/sealed-secrets")
-	sugar.Error("For more information, see: https://github.com/bitnami-labs/sealed-secrets#helm-chart")
-	panic("Sealed Secrets controller not found - installation required")
+// sealingControllerNotFound is the reason of the stop at start when the
+// sealing certificate could not be fetched.
+const sealingControllerNotFound = "the sealed-secrets controller was not found; install it and rearm-cd starts again"
+
+// StopWithoutSealingController ends the process before its first pass when
+// the sealing certificate could not be fetched at start: every deployment is
+// written as a SealedSecret, so nothing can be installed without the
+// controller. Four lines of advice, then the stop through the one door; like
+// the stop's line, the advice carries no stack (stopLog).
+func StopWithoutSealingController() {
+	advice := stopLog()
+	advice.Error("Sealed Secrets controller is not installed in the cluster.")
+	advice.Error("Please install it manually using Helm:")
+	advice.Error("  helm install sealed-secrets -n kube-system --set-string fullnameOverride=sealed-secrets-controller oci://registry.relizahub.com/library/sealed-secrets")
+	advice.Error("For more information, see: https://github.com/bitnami-labs/sealed-secrets#helm-chart")
+	StopAtStart(sealingControllerNotFound)
 }
 
 // ResolveHelmAuthSecret reads the credentials of a repository Secret back.

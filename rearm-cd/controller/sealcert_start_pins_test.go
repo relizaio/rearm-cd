@@ -103,16 +103,14 @@ func cliTrace(t *testing.T, fn string) []string {
 }
 
 // At start: exactly one first check; when it fetched nothing, exactly one
-// stop (InstallSealedCertificates ends the process) before anything else; the
-// check of the head of a pass is not made here.
+// stop (StopWithoutSealingController ends the process through the one door)
+// and no loop that fetches again (TPF-373, P2); the check of the head of a
+// pass is not made here.
 func TestTheStartMakesOneFirstCheckAndOneStopWhenNothingWasFetched(t *testing.T) {
 	want := []string{
 		"outcome := cli.CheckSealingCertificate(time.Now())",
 		"if outcome == cli.CertFetchFailed",
-		"cli.InstallSealedCertificates()",
-		"for outcome == cli.CertFetchFailed",
-		"outcome = cli.CheckSealingCertificate(time.Now())",
-		"end for",
+		"cli.StopWithoutSealingController()",
 		"end if",
 	}
 	if got := cliTrace(t, "loopInit"); !reflect.DeepEqual(got, want) {

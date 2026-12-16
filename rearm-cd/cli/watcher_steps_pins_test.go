@@ -46,30 +46,40 @@ func endsTheAgent(t *testing.T, namespaces string) (ended bool) {
 	return false
 }
 
-// An empty address ends the agent with one fatal line, after the step of the
-// Secret and before any file or any Helm; an address of one character is an
-// address; the address of the values file is the one of REARM_URI.
-func TestAnEmptyAddressEndsTheAgentAfterTheSecretStepAndBeforeAnyFile(t *testing.T) {
+// An empty address is an error of the watcher's step (TPF-373, P3): checked
+// before the Secret, so no command and no file; one error line and one event
+// per try, and the agent goes on. An address of one character is an address;
+// the address of the values file is the one of REARM_URI.
+func TestAnEmptyAddressIsAnErrorOfTheWatcherStepBeforeTheSecretAndAnyFile(t *testing.T) {
 	inWatcherWorkspace(t)
 	logs := fatalAsPanic(t)
 	r := record(t, nil)
+	DrainDeployFailures()
 	for _, unset := range []bool{false, true} {
 		r.reset()
 		t.Setenv("REARM_URI", "")
 		if unset {
 			os.Unsetenv("REARM_URI")
 		}
-		if !endsTheAgent(t, "ns-a") {
-			t.Fatalf("an empty address (unset %v) did not end the agent", unset)
+		if endsTheAgent(t, "ns-a") {
+			t.Fatalf("an empty address (unset %v) ended the agent", unset)
 		}
-		assertCommands(t, r, cmdOf(KubectlApp, "apply", "--filename=-"))
+		assertCommands(t, r)
 		if _, err := os.Lstat("workspace/watcher"); !os.IsNotExist(err) {
 			t.Fatalf("something was made under workspace/watcher: %v", err)
 		}
 	}
-	fatal := logs.FilterLevelExact(zapcore.FatalLevel).All()
-	if len(fatal) != 2 || fatal[0].Message != "URI environment variable must be defined for watcher installation" {
-		t.Fatalf("fatal lines %v", logs.All())
+	if fatal := logs.FilterLevelExact(zapcore.FatalLevel).All(); len(fatal) != 0 {
+		t.Fatalf("fatal lines %v", fatal)
+	}
+	errs := logs.FilterLevelExact(zapcore.ErrorLevel).All()
+	if len(errs) != 2 || errs[0].Message != "REARM_URI is not set, the watcher is not installed" || errs[1].Message != errs[0].Message {
+		t.Fatalf("error lines %v", logs.All())
+	}
+	events := DrainDeployFailures()
+	if len(events) != 2 || events[0].Phase != "WATCHER_INSTALL" || events[0].DeploymentName != "rearm-watcher" ||
+		events[0].Message != "REARM_URI is not set, the watcher is not installed" {
+		t.Fatalf("events %+v", events)
 	}
 
 	for _, uri := range []string{"x", "h", " ", "\n", "\t ", "https://Rearm.Example.com/A?b=C#d"} {

@@ -17,8 +17,10 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -84,7 +86,7 @@ func StartBackupScheduler() {
 	}
 
 	c := cron.New()
-	_, err := c.AddFunc(backupConfig.Schedule, runBackup)
+	_, err := c.AddFunc(backupConfig.Schedule, guardedBackup)
 	if err != nil {
 		sugar.Error("Failed to parse BACKUP_SCHEDULE cron expression: ", err)
 		return
@@ -122,6 +124,21 @@ var putBackupObject = func(ctx context.Context, provider aws.CredentialsProvider
 		Body:   file,
 	})
 	return err
+}
+
+// guardedBackup runs one backup on the scheduler's goroutine and catches a
+// panic inside it, where it would end the process: one error line with the
+// panic's text (through the output rule) and the stack. The next scheduled
+// backup runs as usual.
+func guardedBackup() {
+	defer func() {
+		if v := recover(); v != nil {
+			sugar.Errorw("backup ended by an internal error",
+				"panic", shown(fmt.Sprint(v)),
+				"stack", string(debug.Stack()))
+		}
+	}()
+	runBackup()
 }
 
 func runBackup() {

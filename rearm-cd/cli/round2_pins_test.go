@@ -246,7 +246,8 @@ func TestTheStartupRefusalIsAlsoWrittenAsOneErrorLineWithoutTheValue(t *testing.
 	var found []map[string]any
 	for _, l := range strings.Split(stderr, "\n") {
 		var fields map[string]any
-		if strings.HasPrefix(l, "{") && json.Unmarshal([]byte(l), &fields) == nil && fields["msg"] == want {
+		// TPF-373: the refusal is the reason of the one stop at start.
+		if strings.HasPrefix(l, "{") && json.Unmarshal([]byte(l), &fields) == nil && fields["msg"] == "rearm-cd cannot start" && fields["reason"] == want {
 			found = append(found, fields)
 		}
 	}
