@@ -1,0 +1,16 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gate-main
+spec:
+  selector:
+    matchLabels:
+      app: gate-main
+  template:
+    metadata:
+      labels:
+        app: gate-main
+    spec:
+      containers:
+        - name: main
+          image: {{ if .Release.IsInstall }}"example/gate-a@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"{{ else }}"example/second-render:1"{{ end }}
