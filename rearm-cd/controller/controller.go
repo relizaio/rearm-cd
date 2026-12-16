@@ -530,6 +530,15 @@ const (
 	// installHelmFailed: standalone mode, the helm command of the install
 	// step failed.
 	installHelmFailed
+	// installCheckRefused: strict mode, the image check refused the install's
+	// text, or the agent's own chart has no value strictImages; nothing was
+	// installed.
+	installCheckRefused
+	// installCheckNotRun: strict mode, no verdict; nothing was installed.
+	installCheckNotRun
+	// installInstalledUnchecked: strict mode, Helm ended with success without
+	// a passed check.
+	installInstalledUnchecked
 )
 
 func (o installOutcome) String() string {
@@ -542,19 +551,32 @@ func (o installOutcome) String() string {
 		return "APPLICATION_NOT_WRITTEN"
 	case installHelmFailed:
 		return "HELM_FAILED"
+	case installCheckRefused:
+		return "CHECK_REFUSED"
+	case installCheckNotRun:
+		return "CHECK_NOT_RUN"
+	case installInstalledUnchecked:
+		return "INSTALLED_UNCHECKED"
 	}
 	return "NOT_DUE"
 }
 
 // staysDue is true for the outcomes after which the install is due again on
 // the next pass. A failed helm upgrade in standalone mode is not repeated
-// until the version or the values change (it would need a back-off).
+// until the version or the values change (it would need a back-off), nor is
+// an install that Helm made without a passed image check. A refused or
+// unchecked strict install stored nothing and is tried again.
 func (o installOutcome) staysDue() bool {
-	return o == installNotReached || o == installApplicationNotWritten
+	return o == installNotReached || o == installApplicationNotWritten ||
+		o == installCheckRefused || o == installCheckNotRun
 }
 
 // installOutcomeOf is the outcome of the install step from its own result.
 func installOutcomeOf(err error, argo bool) installOutcome {
+	var checkErr *cli.CheckError
+	if errors.As(err, &checkErr) {
+		return outcomeOfCheck(checkErr.Kind)
+	}
 	switch {
 	case err == nil:
 		return installInstalled
@@ -562,6 +584,20 @@ func installOutcomeOf(err error, argo bool) installOutcome {
 		return installApplicationNotWritten
 	}
 	return installHelmFailed
+}
+
+// outcomeOfCheck is the outcome of a strict install step that did not end
+// with a passed check and an install.
+func outcomeOfCheck(kind cli.CheckErrorKind) installOutcome {
+	switch kind {
+	case cli.CheckRefused, cli.OwnChartWithoutMode:
+		return installCheckRefused
+	case cli.InstalledUnchecked:
+		return installInstalledUnchecked
+	case cli.ModeNotSupported:
+		return installApplicationNotWritten
+	}
+	return installCheckNotRun
 }
 
 // keepDueInstall runs deferred on every way out of processSingleDeployment:

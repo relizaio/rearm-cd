@@ -1,0 +1,23 @@
+# The hostile case of the chart's tests: each value is its plain value, a line
+# break and a line of YAML. Written as one quoted text at its place, none of
+# them adds a line, a key or an object. Example values only; nothing here does
+# anything when it is run.
+images:
+  rearmcdImage: "registry.example.com/library/rearm-cd-app:1.0.0@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ninjected: yes"
+imagePullPolicy: "IfNotPresent\n          command: [\"/bin/sh\", \"-c\", \"injected\"]"
+mode: "STANDALONE \"quoted\" back\\slash\ninjected: yes"
+argoHelmVersion: "6.6.0\ninjected: yes"
+storageSize: "1G\ninjected: yes"
+rbac:
+  serviceAccountName: "agent-sa\ninjected: yes"
+  namespaces:
+    - "ns-a\ninjected: yes"
+    - "ns-b\n---\nkind: Injected"
+strictImages: true
+watcherImage: "registry.example.com/library/rearm-watcher-app:1.0.0\ninjected: yes"
+watcherHelmVersion: "0.1.25\ninjected: yes"
+watcherHelmChart: "oci://registry.example.com/library/rearm-watcher\ninjected: yes"
+backup:
+  schedule: "0 2 * * *\ninjected: yes"
+  awsRegion: "ca-central-1\ninjected: yes"
+  prefix: "rearm-cd-backup\ninjected: yes"

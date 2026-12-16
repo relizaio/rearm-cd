@@ -117,6 +117,21 @@ func init() {
 	// What an object without a record needs to be adopted (cli/owned.go).
 	AdoptObjects = readAdoptionMode(os.Getenv("ADOPT_OBJECTS"))
 
+	// Strict image mode: a text that is neither true nor false stops the
+	// agent, so a mistyped switch never reads as off.
+	mode, err := parseStrictImages(os.Getenv("STRICT_IMAGES"))
+	if err != nil {
+		StopAtStart(strictImagesError)
+	}
+	strictImages = mode
+	hubURI = os.Getenv("REARM_URI")
+	if strictImages == strictOn {
+		sugar.Info(strictOnLine)
+		if EnvMode.isArgoMode() {
+			sugar.Warn(strictArgoLine)
+		}
+	}
+
 	// Server-side-apply conflict override. A field edited out-of-band (e.g.
 	// `kubectl edit` on a helm-managed workload) leaves that field owned by
 	// another manager, and every subsequent reconcile then fails with
@@ -538,6 +553,11 @@ func IsFirstInstallDone(rd *RearmDeployment) (bool, error) {
 func InstallApplication(groupPath string, rd *RearmDeployment) error {
 	var err error
 
+	if strictImages == strictOn && argoInfo.IsArgoEnabled {
+		// The image check is not available in an Argo CD mode: nothing is
+		// written and nothing is started; the install stays due.
+		return &CheckError{Kind: ModeNotSupported}
+	}
 	if argoInfo.IsArgoEnabled {
 		err = installArgoApplication(groupPath, rd)
 	} else {
