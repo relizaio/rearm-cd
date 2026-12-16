@@ -71,12 +71,12 @@ func readWatcherSettings() {
 	if len(os.Getenv("WATCHER_HELM_VERSION")) > 0 {
 		watcherHelmVersion = os.Getenv("WATCHER_HELM_VERSION")
 	} else {
-		watcherHelmVersion = "0.1.25"
+		watcherHelmVersion = "0.1.28"
 	}
 	if len(os.Getenv("WATCHER_HELM_DIGEST")) > 0 {
 		watcherHelmDigest = os.Getenv("WATCHER_HELM_DIGEST")
 	} else {
-		watcherHelmDigest = "sha256:b456b2fd236cdf0aa0be592922cbf9daee2752f91b2d9a220c9dbc6e92521c8f"
+		watcherHelmDigest = "sha256:d7d4b40623b68bd42f01a9d11ae3b90ac35ad149326ef29758b6aa8b3bebb9fb"
 	}
 	if len(os.Getenv("WATCHER_HELM_CHART")) > 0 {
 		watcherHelmChart = os.Getenv("WATCHER_HELM_CHART")
