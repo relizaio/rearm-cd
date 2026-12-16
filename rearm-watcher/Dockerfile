@@ -1,12 +1,12 @@
-FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine3.24@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS build-stage
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS build-stage
 WORKDIR /build
 ARG TARGETARCH
 COPY . .
 RUN apk add --update --no-cache cosign unzip 
-ADD https://dl.k8s.io/v1.36.6/bin/linux/${TARGETARCH}/kubectl ./kubectl
-ADD https://d7ge14utcyki8.cloudfront.net/rearm-download/26.11.10/rearm-26.11.10-linux-${TARGETARCH}.zip ./rearm-26.11.10-linux-${TARGETARCH}.zip
+ADD https://dl.k8s.io/v1.36.8/bin/linux/${TARGETARCH}/kubectl ./kubectl
+ADD https://d7ge14utcyki8.cloudfront.net/rearm-download/26.12.4/rearm-26.12.4-linux-${TARGETARCH}.zip ./rearm-26.12.4-linux-${TARGETARCH}.zip
 RUN sha256sum -c tools.${TARGETARCH}.sha256
-RUN unzip rearm-26.11.10-linux-${TARGETARCH}.zip
+RUN unzip rearm-26.12.4-linux-${TARGETARCH}.zip
 RUN go version -m rearm | head -n 1
 RUN apk add --no-cache openssl && sh ci/trust-gate/selftest.sh
 # Lint of the script and its tests (not shipped); the tests themselves run in the stage script-test.
