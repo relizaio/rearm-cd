@@ -1,7 +1,7 @@
 mode: STANDALONE # options: STANDALONE, EXISTING_ARGO, NEW_ARGO
 imagePullPolicy: IfNotPresent
 images:
-  rearmcdImage: registry.relizahub.com/library/rearm-cd-app:26.10.5@sha256:018f292320c30bbb6011e6e074bb154a2feb35f0d3f080034c218cd637540e14
+  rearmcdImage: registry.relizahub.com/library/rearm-cd-app:26.12.2@sha256:8e8d7804023542d130740e276c10ee1858f95e0e40b06333585c6b65a38ea06f
 
 # enableWatcher: false installs no watcher. A watcher this agent installed
 # earlier, and has a record of on its workspace volume, is uninstalled once:
