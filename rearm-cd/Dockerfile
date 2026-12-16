@@ -1,4 +1,4 @@
-FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine3.24@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS build-stage
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS build-stage
 WORKDIR /build
 RUN apk add --update --no-cache cosign unzip 
 ENV CGO_ENABLED=0
@@ -12,7 +12,7 @@ ADD https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/kub
 ADD https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/kubeseal-0.41.2-linux-${TARGETARCH}.tar.gz.sig ./kubeseal-0.41.2-linux-${TARGETARCH}.tar.gz.sig
 ADD https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.41.2/cosign.pub ./cosign.pub
 ADD https://get.helm.sh/helm-v4.3.2-linux-${TARGETARCH}.tar.gz ./helm-v4.3.2-linux-${TARGETARCH}.tar.gz
-ADD https://dl.k8s.io/v1.36.6/bin/linux/${TARGETARCH}/kubectl ./kubectl
+ADD https://dl.k8s.io/v1.36.8/bin/linux/${TARGETARCH}/kubectl ./kubectl
 # rearm-cli >= 26.07.3 is REQUIRED: cli/deployfailure.go shells out to
 # `rearm devops instevent`, which does not exist in earlier releases. On an
 # older binary the reporting call just fails and is warn-logged, so deployment

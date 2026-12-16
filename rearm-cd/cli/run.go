@@ -387,7 +387,7 @@ type dashSubcommand struct {
 
 // subcommandsTakingDash lists the only sub-commands at which values() may put
 // positional values behind "--". Each line was read in the tool's own source
-// at the version the image ships: kubectl 1.36.6, helm 4.3.2 and the ReARM
+// at the version the image ships: kubectl 1.36.8, helm 4.3.2 and the ReARM
 // CLI 26.12.4 (its line read again at 26.12.4: cmd/values.go and its cobra
 // and pflag versions are those of 26.11.12). kubectl create, run, exec and
 // debug read the position of the dash themselves and refuse a name behind it,
