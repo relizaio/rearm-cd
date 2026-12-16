@@ -50,7 +50,7 @@ func TestUnderDryRunTheStartGoesOnToTheFirstPassAfterOneCheckAndSendsNothing(t *
 func TestUnderDryRunTheStartWithNoControllerStopsTheAgentAfterTheFirstCheck(t *testing.T) {
 	w := world{export: cli.ExportJSON(), namespaces: agentNs}
 	stopped, cmds := runStartMode(t, withSealingCertificate(w, "", true), true)
-	if stopped != "Sealed Secrets controller not found - installation required" {
+	if stopped != "exit [1]: the sealed-secrets controller was not found; install it and rearm-cd starts again" {
 		t.Fatalf("the start did not stop for a missing controller: stopped by %q after %v", stopped, cmds)
 	}
 	if want := []cli.Rec{cli.CmdOf(cli.KubesealApp, "--fetch-cert")}; !reflect.DeepEqual(cmds, want) {

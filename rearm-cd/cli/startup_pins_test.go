@@ -152,7 +152,8 @@ func TestTheStartupChecksStandWhereTheNamespacesAreSet(t *testing.T) {
 		case *ast.IfStmt:
 			if as, ok := x.Init.(*ast.AssignStmt); ok && len(as.Rhs) == 1 && strings.HasPrefix(text(as.Rhs[0]), "checkAgentNamespace(") {
 				seq = append(seq, text(as.Rhs[0])+" "+text(x.Cond))
-				if got := text(x.Body); !strings.Contains(got, "panic(err.Error())") {
+				// TPF-373: the stop goes through the one door.
+				if got := text(x.Body); !strings.Contains(got, "StopAtStart(err.Error())") {
 					t.Errorf("statement %d: the check does not stop the agent: %s", i, got)
 				}
 			} else if strings.HasPrefix(text(x.Cond), "argoInfo.IsArgoEnabled") && strings.Contains(text(x.Body), "SecretsNamespace = argoInfo.ArgoNamespace") {

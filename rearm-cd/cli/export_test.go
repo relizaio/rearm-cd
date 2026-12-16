@@ -304,3 +304,30 @@ func ChartArchiveOfEmptyFiles(t testing.TB, chart string, n int) []byte {
 	}
 	return buildArchive(t, entries...)
 }
+
+// StopRecorder is rig X (a recorder in place of exitProcess) for the tests of
+// package cli_test.
+type StopRecorder = stopRecorder
+
+// RecordStops puts rig X in place of exitProcess for one test: each call
+// notes its code and unwinds with a value IsStop knows.
+func RecordStops(t *testing.T) *StopRecorder { return recordStops(t) }
+
+// Codes are the codes exitProcess was called with.
+func (x *stopRecorder) Codes() []int { return append([]int(nil), x.codes...) }
+
+// IsStop says whether a recovered value is the unwinding of rig X.
+func IsStop(v any) bool {
+	_, ok := v.(stopUnwind)
+	return ok
+}
+
+// StopReasons are the reasons of the lines "rearm-cd cannot start".
+func StopReasons(logs *observer.ObservedLogs) []string {
+	var out []string
+	for _, e := range stopEntries(logs) {
+		r, _ := fieldOf(e, "reason")
+		out = append(out, r)
+	}
+	return out
+}

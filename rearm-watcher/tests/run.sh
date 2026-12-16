@@ -268,14 +268,20 @@ case_env[REARM_API_KEY]=""
 start_case "key" "REARM_API_KEY must be defined"
 
 # kubectl fails for a namespace: nothing is sent for it, its old file stays.
-# The same when its answer is no JSON (jq fails; pipefail).
-for how in "kubectl fails" "no JSON"; do
+# The same when its answer is no JSON (jq fails; pipefail), when it is JSON
+# without a list in items, and when a pod's containerStatuses is not a list:
+# only a missing or null containerStatuses is passed over.
+for how in "kubectl fails" "no JSON" "no items" "statuses not a list"; do
     new_case "$how for ns-a"
     printf 'old-content-a\n' > "$res/ns/ns-a_images"
     if [ "$how" = "kubectl fails" ]; then
         printf '1\n' > "$fx/ns-a.exit"
-    else
+    elif [ "$how" = "no JSON" ]; then
         cp "$fixtures/not-json.txt" "$fx/ns-a.json"
+    elif [ "$how" = "no items" ]; then
+        cp "$fixtures/no-items.json" "$fx/ns-a.json"
+    else
+        cp "$fixtures/pods-statuses-text.json" "$fx/ns-a.json"
     fi
     run_script 'watch_pass'
     expect_rc 0
@@ -285,6 +291,38 @@ for how in "kubectl fails" "no JSON"; do
     [ "$(output | grep -c 'could not read the pods of namespace ns-a; nothing is sent for it in this pass')" -eq 1 ] || fail "no line names ns-a"
     output | grep -q 'namespace ns-b - shipping' || fail "ns-b was not reported"
 done
+
+# A pod without container statuses (not scheduled yet) is passed over; the
+# other pods of the namespace are reported in the same pass. A pod whose
+# containers are still being created (imageID empty) is reported as before.
+new_case "a pending pod"
+case_env[NAMESPACE]=ns-a
+cp "$fixtures/pods-ns-a-pending.json" "$fx/ns-a.json"
+run_script 'watch_pass'
+expect_rc 0
+expect_calls "$(pods_call ns-a; send_call ns-a default)"
+expect_output "$CHANGE_A"
+expect_text "sent list of ns-a" "$(jq -c . "$res/ns/ns-a_images")" \
+    '[{"namespace":"ns-a","labels":{"app":"web-1"},"annotations":{"note":"fixture"},"pod":"web-1","status":{"name":"main","image":"registry.example.com/web:1.0.0","imageID":"registry.example.com/web:1.0.0","ready":true}},{"namespace":"ns-a","labels":{"app":"web-3"},"annotations":{"note":"fixture"},"pod":"web-3","status":{"name":"main","image":"registry.example.com/web:3.0.0","imageID":"","ready":false}}]'
+
+# A namespace where no pod has container statuses reports the empty list, sent
+# when it differs from the last list and not again while it stays the same.
+new_case "no pod with statuses"
+case_env[NAMESPACE]=ns-a
+run_script 'watch_pass'
+expect_calls "$(pods_call ns-a; send_call ns-a default)"
+: > "$calls"
+cp "$fixtures/pods-ns-a-none.json" "$fx/ns-a.json"
+run_script 'watch_pass'
+expect_rc 0
+expect_calls "$(pods_call ns-a; send_call ns-a default)"
+expect_output "$CHANGE_A"
+expect_text "sent list of ns-a" "$(jq -c . "$res/ns/ns-a_images")" "[]"
+: > "$calls"
+run_script 'watch_pass'
+expect_rc 0
+expect_calls "$(pods_call ns-a)"
+expect_output ""
 
 # The comparison.
 new_case "the comparison"

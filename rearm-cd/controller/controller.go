@@ -17,6 +17,8 @@ package controller
 
 import (
 	"errors"
+	"fmt"
+	"runtime/debug"
 	"sort"
 	"time"
 
@@ -35,21 +37,67 @@ func loopInit() {
 	sugar.Info("Starting loopInit - checking the sealing certificate")
 	outcome := cli.CheckSealingCertificate(time.Now())
 	if outcome == cli.CertFetchFailed {
-		sugar.Info("Sealed cert is empty, installing sealed certificates")
-		cli.InstallSealedCertificates()
-		for outcome == cli.CertFetchFailed {
-			time.Sleep(3 * time.Second)
-			outcome = cli.CheckSealingCertificate(time.Now())
-		}
-		sugar.Info("Installed Bitnami Sealed Certificates")
+		// A stop at start: the process ends here.
+		cli.StopWithoutSealingController()
 	}
 	sugar.Info("Completed loopInit")
 }
 
 // RunPass runs one pass of the agent: the export is fetched, checked and
-// deployed, and obsolete deployments are cleaned up.
+// deployed, and obsolete deployments are cleaned up. A panic inside the pass
+// ends the pass, not the process (runPass).
 func RunPass() {
+	runPass()
+}
+
+const (
+	// agentEventName is the deployment name of the event of a pass that an
+	// internal error ended.
+	agentEventName = "rearm-cd"
+	// passInternalErrorMessage is the message of that event: a fixed text
+	// with no value in it.
+	passInternalErrorMessage = "a pass of rearm-cd ended early by an internal error. See the pod log."
+	// deploymentInternalErrorMessage is the message of the failure of a
+	// deployment that an internal error ended: a fixed text with no value.
+	deploymentInternalErrorMessage = "rearm-cd met an internal error for this deployment in this pass. See the pod log."
+)
+
+// runPass runs one pass and catches a panic anywhere in it: one error line
+// with the panic's text (through the output rule) and the stack, one event
+// for the agent in its own namespace, and the buffered failures are sent. The
+// pass that was cut short runs no cleanup, which stands later in the pass.
+// Nothing is put in front of the pass: its first statements stay its own.
+func runPass() {
+	defer func() {
+		if v := recover(); v != nil {
+			sugar.Errorw("pass ended by an internal error",
+				"panic", cli.Shown(fmt.Sprint(v)),
+				"stack", string(debug.Stack()))
+			cli.RecordDeployFailure(agentEventName, cli.RearmCdNamespace, cli.PhaseUnknown, errors.New(passInternalErrorMessage))
+			cli.ReportDeployFailures()
+		}
+	}()
 	singleLoopRun()
+}
+
+// processGuarded runs the step of one deployment and catches a panic inside
+// it: one error line with the deployment's name, the panic's text (through
+// the output rule) and the stack, and one failure of that deployment. The
+// pass goes on to the next deployment and counts it as an error.
+func processGuarded(rd *cli.RearmDeployment) (deployed bool, err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			sugar.Errorw("deployment ended by an internal error",
+				"deploymentName", rd.Name.String(),
+				"namespace", rd.Namespace.String(),
+				"panic", cli.Shown(fmt.Sprint(v)),
+				"stack", string(debug.Stack()))
+			err = errors.New(deploymentInternalErrorMessage)
+			cli.RecordDeployFailure(rd.Name.String(), rd.Namespace.String(), cli.PhaseUnknown, err)
+			deployed = false
+		}
+	}()
+	return processSingleDeployment(rd)
 }
 
 func singleLoopRun() {
@@ -117,7 +165,7 @@ func singleLoopRun() {
 				namespacesForWatcher[rd.Namespace.String()] = true
 				continue
 			}
-			deployed, err := processSingleDeployment(&rd)
+			deployed, err := processGuarded(&rd)
 			if err != nil {
 				failed = append(failed, rd.Name)
 				// Errors already logged in processSingleDeployment with full context
@@ -181,7 +229,7 @@ func Loop() {
 	go cli.StartBackupScheduler()
 
 	for true {
-		singleLoopRun()
+		runPass()
 		time.Sleep(15 * time.Second)
 	}
 }
@@ -305,18 +353,26 @@ func collectExistingDeployments() (map[cli.DeploymentName]bool, []string) {
 	return existingDeployments, unknownDirectories
 }
 
+// secretsNamespaceNotSet is the error of a deployment step that finds no
+// secrets namespace.
+const secretsNamespaceNotSet = "the secrets namespace is not set"
+
 // processSingleDeployment returns a nil error only when the deployment was
 // installed, when nothing was due, or when it was refused by a rule before any
 // command of its own. Anything else returns an error, and an error holds the
 // cleanup of the pass back: an outcome that does not decide holds, which is the
 // safe side.
 func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
-	if cli.SecretsNamespace == "" {
-		sugar.Info("SecretNS is null")
-		panic("secretnamespace must be set by this point")
-	}
 	name := rd.Name.String()
 	namespace := rd.Namespace.String()
+	if cli.SecretsNamespace == "" {
+		// Cannot happen in a started process (the start sets it or stops);
+		// kept as an error of this deployment.
+		err := errors.New(secretsNamespaceNotSet)
+		sugar.Errorw(secretsNamespaceNotSet, "deploymentName", name, "namespace", namespace)
+		cli.RecordDeployFailure(name, namespace, cli.PhaseSecrets, err)
+		return false, err
+	}
 	// A chart without a usable digest is refused before any program: no hub
 	// call, no directory, no pull. It keeps running and can be uninstalled.
 	if cli.CheckChartDigest(rd) {

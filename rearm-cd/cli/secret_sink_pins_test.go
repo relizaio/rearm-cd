@@ -166,7 +166,7 @@ func bufferLoggerWith(t *testing.T, cfg zap.Config) (*zap.SugaredLogger, *bytes.
 		delete(maskedSinkTargets, "pinned-logger")
 		maskedSinkMu.Unlock()
 	})
-	return newLoggerTo("pinned-logger", cfg), buf
+	return builtLogger(t, "pinned-logger", cfg), buf
 }
 
 // swapStderr gives what is written to the process's standard error while the
@@ -245,17 +245,15 @@ func TestWhatTheLoggerSaysAboutItsOwnFailuresIsPlainOnStandardError(t *testing.T
 		delete(maskedSinkTargets, "failing-logger")
 		maskedSinkMu.Unlock()
 	})
-	newLoggerTo("failing-logger", testLoggerConfig()).Info("a line")
+	builtLogger(t, "failing-logger", testLoggerConfig()).Info("a line")
 	if got := read(); !strings.Contains(got, "write error: disk is gone") {
 		t.Fatalf("the error output of the logger got %q", got)
 	}
 }
 
 func TestTheLoggerRefusesAnOutputTheAgentDoesNotHave(t *testing.T) {
-	defer func() {
-		if recover() == nil {
-			t.Fatal("a logger for an unknown output was built")
-		}
-	}()
-	newLoggerTo("no-such-output", testLoggerConfig())
+	logger, err := newLoggerTo("no-such-output", testLoggerConfig())
+	if err == nil || logger != nil {
+		t.Fatal("a logger for an unknown output was built")
+	}
 }

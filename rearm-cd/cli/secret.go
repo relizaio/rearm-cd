@@ -558,6 +558,7 @@ const maskedSinkScheme = "rearmcd-masked"
 
 var (
 	maskedSinkOnce    sync.Once
+	maskedSinkErr     error
 	maskedSinkMu      sync.Mutex
 	maskedSinkTargets = map[string]io.Writer{"stderr": os.Stderr}
 )
@@ -579,6 +580,10 @@ func (s maskedSink) Sync() error {
 }
 
 func (s maskedSink) Close() error { return nil }
+
+// maskedStderr is the standard error stream through the output rule, for the
+// one line a stop at start writes when the logger could not be built.
+func maskedStderr() io.Writer { return maskedSink{w: os.Stderr} }
 
 func openMaskedSink(u *url.URL) (zap.Sink, error) {
 	maskedSinkMu.Lock()
@@ -603,22 +608,35 @@ func loggerConfig() zap.Config {
 
 // NewLogger is the logger of the packages cli and controller: today's
 // configuration, writing to stderr through the masked sink.
+// A logger that cannot be built is a stop at start: nothing could be logged,
+// and an unmasked logger in its place could show a secret.
 func NewLogger() *zap.SugaredLogger {
-	return newLoggerTo("stderr", loggerConfig())
+	logger, err := newLoggerTo("stderr", loggerConfig())
+	if err != nil {
+		StopAtStart(loggerNotBuiltReason + " (" + err.Error() + ")")
+		return zap.NewNop().Sugar()
+	}
+	return logger
 }
 
+// loggerNotBuiltReason is the reason of the stop when the logger cannot be
+// built.
+const loggerNotBuiltReason = "the logger of rearm-cd could not be built"
+
 // newLoggerTo builds a logger with the given configuration that writes to the
-// named output of the masked sink.
-func newLoggerTo(target string, config zap.Config) *zap.SugaredLogger {
+// named output of the masked sink. The sink is registered once; an error of
+// the registration is returned by every build.
+func newLoggerTo(target string, config zap.Config) (*zap.SugaredLogger, error) {
 	maskedSinkOnce.Do(func() {
-		if err := zap.RegisterSink(maskedSinkScheme, openMaskedSink); err != nil {
-			panic(err)
-		}
+		maskedSinkErr = zap.RegisterSink(maskedSinkScheme, openMaskedSink)
 	})
+	if maskedSinkErr != nil {
+		return nil, maskedSinkErr
+	}
 	config.OutputPaths = []string{maskedSinkScheme + ":" + target}
 	logger, err := config.Build()
 	if err != nil {
-		panic(err)
+		return nil, err
 	}
-	return logger.Sugar()
+	return logger.Sugar(), nil
 }
