@@ -54,7 +54,93 @@ The private keys of eight eMudhra intermediate CAs were compromised (https://emu
 
 ## RBAC Configuration
 
-By default, ReARM CD is installed with cluster-wide permissions (ClusterRole and ClusterRoleBinding). You can customize the RBAC configuration via Helm values:
+ReARM CD can be installed in two forms. The chart's default is the
+cluster-wide form.
+
+| | Cluster-wide (the chart's default) | Namespace-scoped (`rbac.namespaces`) |
+|---|---|---|
+| What ReARM CD may do | everything on every object of the cluster | everything inside the listed namespaces, their Secrets and roles included; nothing outside them, nothing cluster-wide. With `mode: EXISTING_ARGO` this limits ReARM CD's own service account, not what Argo CD applies for it (below) |
+| Namespaces of deployments | created when missing | must exist and be listed before a deployment is planned; adding one is a `helm upgrade` of ReARM CD by a cluster administrator. With `mode: EXISTING_ARGO`, Argo CD deploys into any existing namespace its project allows (below) |
+| Charts with cluster-wide objects (CRDs, ClusterRoles, webhooks, classes) | installed | cannot be installed by ReARM CD. With `mode: EXISTING_ARGO`, Argo CD installs them unless its project forbids cluster-scoped kinds (below) |
+| `mode: EXISTING_ARGO` | works | works when `argoNamespace` is set and that namespace is listed; Argo CD applies the Applications with its own rights (below) |
+| `mode: NEW_ARGO` | works | does not work |
+| Sealing certificate | read directly | needs `deploy/sealed-secrets-rbac.yaml` applied once (below) |
+| Watcher | watches the planned namespaces that exist | is updated only while every planned namespace exists and is listed |
+| Upgrades of ReARM CD by ReARM | applied by ReARM CD itself in the mode `STANDALONE` | fail in the mode `STANDALONE`; upgrade ReARM CD by hand with `helm upgrade` (below) |
+
+**We recommend the namespace-scoped install wherever these limits fit.** A
+mistake in a plan, a chart or its values, or a misuse of ReARM CD's service
+account, then reaches the listed namespaces and not the whole cluster, when
+ReARM CD installs without Argo CD. With `mode: EXISTING_ARGO`, a mistake in a
+plan, a chart or its values reaches only as far as Argo CD's project allows,
+and a misuse of ReARM CD's service account is not bounded by the project
+(below). The default stays cluster-wide so that existing installations keep
+working. After `helm install` and `helm upgrade` the chart
+prints which form is installed.
+
+**The bound is only as strong as the listed namespaces.** ReARM CD holds
+every right in each listed namespace, so it can run a Pod as any service
+account there. Do not list a namespace whose service accounts hold rights
+beyond it, such as `kube-system` or the namespace of an operator or
+controller; for the sealing certificate, apply
+`deploy/sealed-secrets-rbac.yaml` instead of listing `kube-system`. Argo
+CD's own namespace, which `mode: EXISTING_ARGO` needs listed, is usually one
+(below). Enforce Pod Security admission on each listed namespace: `baseline`,
+or `restricted` where every pod there meets it. ReARM CD's own pod and the
+watcher's do not meet `restricted`, so ReARM CD's own namespace takes
+`baseline`. Without Pod Security admission, ReARM CD and the charts it
+installs can start privileged Pods, which reach the node.
+
+**With `mode: EXISTING_ARGO`.** ReARM CD writes one Argo CD Application per
+chart, in Argo CD's project `default`, and Argo CD installs the chart with
+Argo CD's own rights. The namespace-scoped form then limits ReARM CD's service
+account only: Argo CD installs into any namespace and creates any cluster-scoped
+object its project allows, and Argo CD's built-in project `default` allows all
+of them. ReARM's own entry for ReARM CD also becomes an Application,
+`rearm-cd---rearm-cd` with the destination namespace `rearm-cd`; from it Argo
+CD installs a second ReARM CD with the chart's default values, which is
+cluster-wide and can upgrade the release `rearm-cd` in that namespace to those
+values. This holds in the cluster-wide form as well. Our advice: restrict the
+project `default` of the Argo CD that ReARM CD uses. Edit its AppProject, do
+not replace it, so that its other fields, `spec.sourceRepos` among them, stay.
+Give `spec.destinations` one entry per namespace ReARM CD deploys into, each with
+the server `https://kubernetes.default.svc`, which ReARM CD's Applications
+name; leave out `rearm-cd`, the destination of ReARM's own entry wherever
+ReARM CD is installed, and Argo CD's own namespace. Give
+`spec.clusterResourceWhitelist` no entry, so that no cluster-scoped kind is
+allowed. For deployments into `staging` and `production`:
+
+```yaml
+spec:
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: staging
+    - server: https://kubernetes.default.svc
+      namespace: production
+  clusterResourceWhitelist: []
+```
+
+This changes the project for every other Application in it. ReARM CD only
+writes the Application: what Argo CD then refuses is shown in Argo CD, not on
+the instance's page in ReARM. The project bounds what ReARM CD deploys from
+plans and charts. It does not bound a misuse of ReARM CD's service account:
+Argo CD's namespace must be listed for this mode, so that account holds every
+right there, Argo CD's AppProjects and settings included, and can widen the
+project or name another, and so reach the whole cluster through Argo CD.
+
+**Upgrades of ReARM CD in the namespace-scoped form.** ReARM lists ReARM CD's
+own chart for the release `rearm-cd` in the namespace `rearm-cd`, with the
+chart's default values. Those values ask for the cluster-wide role, so in the
+namespace-scoped form the upgrade fails (`UPGRADE FAILED`, the ClusterRole is
+forbidden), changes nothing, and is not tried again until ReARM names another
+chart version. ReARM CD reports it as a failed deployment, and ReARM may
+meanwhile show the newer chart for the namespace `rearm-cd`; `helm list -n
+rearm-cd` shows the chart that runs. A cluster administrator upgrades ReARM CD
+by hand, with the values of the install:
+`helm upgrade -n rearm-cd rearm-cd oci://registry.relizahub.com/library/rearm-cd --version <version> -f <values file>`.
+With `mode: EXISTING_ARGO` the paragraph above applies instead.
+
+You can customize the RBAC configuration via Helm values:
 
 ### Disable RBAC Resource Creation
 
@@ -104,9 +190,19 @@ kubectl apply -f deploy/sealed-secrets-rbac.yaml
 
 The default service account name follows the pattern `<namespace>-<release>-rearm-cd` (e.g., `rearm-cd-rearm-cd-rearm-cd` for namespace=rearm-cd, release=rearm-cd). If you set a custom `rbac.serviceAccountName`, use that value instead.
 
+Earlier versions of `deploy/sealed-secrets-rbac.yaml` also let ReARM CD read
+the Secret `sealed-secrets-key` in `kube-system`, which is the controller's
+private sealing key where it bears that name. ReARM CD never reads it. If you
+applied an earlier version, apply the file again; this replaces the Role's
+rules. Then check that ReARM CD's service account cannot read that Secret:
+`kubectl auth can-i get secrets/sealed-secrets-key -n kube-system --as=system:serviceaccount:rearm-cd:rearm-cd-rearm-cd-rearm-cd`
+must answer `no`. If it answers `yes`, remove the rule on `secrets` from the
+Role `rearm-cd-sealed-secrets` in `kube-system`, for example with
+`kubectl edit role rearm-cd-sealed-secrets -n kube-system`.
+
 ### Security Considerations
 
-- Namespace-scoped RBAC prevents privilege escalation — ReARM CD cannot create ClusterRoles or grant itself access to other namespaces
+- Namespace-scoped RBAC keeps ReARM CD's service account from creating ClusterRoles or granting itself access to other namespaces. With `mode: EXISTING_ARGO` it does not: Argo CD's namespace is listed, so the service account may change Argo CD's AppProjects and have Argo CD create ClusterRoles for it; a restricted project bounds only what plans and charts deploy (see "With `mode: EXISTING_ARGO`" above). In every mode it holds only while no listed namespace is a way out of it (see "The bound is only as strong as the listed namespaces" above)
 - Kubernetes RBAC is deny-by-default and additive only
 - ReARM CD requires full permissions (`*` verbs on `*` resources) within its allowed namespaces to manage Helm charts, secrets, and deployments
 
