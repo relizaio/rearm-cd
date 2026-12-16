@@ -45,8 +45,10 @@ var (
 	spWebC   = tpComp("file", "ns-a---web", "registry.example.org/mirror/shop", "1.2.3")
 )
 
-// spTempFile is the name of a temporary file of the events, which differs per run.
-var spTempFile = regexp.MustCompile(`/tmp/rearm-deploy-failures-[0-9]+\.json`)
+// spTempFile is the name of a temporary file of the events, which differs per
+// run. The file is made in os.TempDir(), which is $TMPDIR when it is set, so
+// the pattern is built from that directory and not from /tmp.
+var spTempFile = regexp.MustCompile(regexp.QuoteMeta(filepath.Join(os.TempDir(), "rearm-deploy-failures-")) + `[0-9]+\.json`)
 
 // spSnapshot reads every file under a directory into a map by relative path.
 func spSnapshot(t *testing.T, dir string) map[string]string {
