@@ -22,6 +22,10 @@ func TestOnlyNotReachedAndApplicationNotWrittenStayDue(t *testing.T) {
 		{installInstalled, "INSTALLED", false},
 		{installApplicationNotWritten, "APPLICATION_NOT_WRITTEN", true},
 		{installHelmFailed, "HELM_FAILED", false},
+		// TPF-383 (T-5217): the three outcomes of strict image mode.
+		{installCheckRefused, "CHECK_REFUSED", true},
+		{installCheckNotRun, "CHECK_NOT_RUN", true},
+		{installInstalledUnchecked, "INSTALLED_UNCHECKED", false},
 	} {
 		if c.o.staysDue() != c.due || c.o.String() != c.word {
 			t.Errorf("%s: staysDue %v", c.o, c.o.staysDue())

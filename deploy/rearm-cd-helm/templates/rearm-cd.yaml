@@ -18,18 +18,18 @@ spec:
         name: {{ .Release.Name }}-loop
         app: rearm-cd
     spec:
-      serviceAccount: {{ include "rearm-cd.serviceAccountName" . }}
+      serviceAccount: {{ include "rearm-cd.serviceAccountName" . | quote }}
       securityContext:
         fsGroup: 1000
       containers:
         - name: {{ .Chart.Name }}-rearm-cd
-          image: "{{ .Values.images.rearmcdImage }}"
-          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          image: {{ .Values.images.rearmcdImage | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy | quote }}
           env:
           - name: MY_NAMESPACE
             value: {{ .Release.Namespace }}
           - name: MODE
-            value: {{ .Values.mode }}
+            value: {{ .Values.mode | quote }}
           - name: ARGO_HELM_VERSION
             value: {{ .Values.argoHelmVersion | quote }}
           - name: ARGO_NAMESPACE
@@ -48,6 +48,8 @@ spec:
             value: {{ .Values.watcherHelmChart | quote }}
           - name: HELM_FORCE_CONFLICTS
             value: {{ .Values.helmForceConflicts | quote }}
+          - name: STRICT_IMAGES
+            value: {{ .Values.strictImages | quote }}
           - name: BACKUP_ENABLED
             value: {{ .Values.backup.enabled | quote }}
           - name: BACKUP_SCHEDULE
@@ -69,4 +71,4 @@ spec:
         accessModes: [ "ReadWriteOnce" ]
         resources:
           requests:
-            storage: {{ $.Values.storageSize }}
+            storage: {{ $.Values.storageSize | quote }}
