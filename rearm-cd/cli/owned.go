@@ -595,6 +595,9 @@ const (
 	// generation and no Secret of the name is there; the poll's error is the
 	// failure, which an ask may still answer.
 	pollFailedWithoutSecret
+	// pollReadFailed: a read of the poll failed; the poll's error is the
+	// read's. A read cut by the wait's own limit is taken as the limit.
+	pollReadFailed
 )
 
 // pollResult is one poll of the wait: what it saw, the SealedSecret it read,
@@ -621,6 +624,8 @@ type pollResult struct {
 // (or there is none) unsealAskAgainAfter into the wait, or the status reports
 // a failure for the generation, at once. A wait that ends at the limit while
 // its last poll saw the status behind logs one warning that names the state.
+// A read that fails once the limit is reached was cut by the wait's own limit:
+// the wait ends as at the limit, judged by the last whole poll.
 func awaitUnsealed(owned ownedObject, read bool) (string, Secret, error) {
 	if owned.uid == "" && DryRun {
 		sugar.Info(errNoSealedSecretInDryRun.Error())
@@ -648,6 +653,12 @@ func awaitUnsealed(owned ownedObject, read bool) (string, Secret, error) {
 			return "", noSecret, NewPhaseError(PhaseSecrets, fmt.Errorf("timed out after %s waiting for the sealed-secrets controller", limitText(limit)), "", "")
 		}
 		result, err := pollUnsealed(owned, read, remaining)
+		if err != nil && result.state == pollReadFailed && clockNow().Sub(start) >= limit {
+			// The read got the time that was left and was cut by the end of
+			// the wait: the wait timed out (3.6), with the warning when the
+			// last whole poll saw the status behind.
+			continue
+		}
 		last = result
 		ask := !asked && owned.spec != nil && owned.spec.requested != nil && remaining > time.Second &&
 			(result.state == pollFailedWithoutSecret ||
@@ -689,7 +700,7 @@ func askAgain(owned ownedObject, sealed clusterObject) (int64, error) {
 func pollUnsealed(owned ownedObject, read bool, remaining time.Duration) (pollResult, error) {
 	sealed, there, err := readObject(kindSealedSecret, owned.namespace, owned.name, remaining)
 	if err != nil {
-		return pollResult{}, withPhase(err, PhaseSecrets)
+		return pollResult{state: pollReadFailed}, withPhase(err, PhaseSecrets)
 	}
 	if !there || sealed.UID != owned.uid {
 		return pollResult{}, &ObjectRefusal{Rule: RuleObjectNotOwn, Kind: kindSealedSecret, Record: recordDiffers}
@@ -709,9 +720,9 @@ func pollUnsealed(owned ownedObject, read bool, remaining time.Duration) (pollRe
 		switch sealed.Synced {
 		case conditionTrue:
 		case conditionFalse:
-			missing, err := controllerFailed(owned, sealed, remaining)
-			if missing {
-				result.state = pollFailedWithoutSecret
+			state, err := controllerFailed(owned, sealed, remaining)
+			if state != pollWaiting {
+				result.state = state
 			}
 			return result, err
 		default:
@@ -720,7 +731,7 @@ func pollUnsealed(owned ownedObject, read bool, remaining time.Duration) (pollRe
 	}
 	secret, there, err := readObject(kindSecret, owned.namespace, owned.name, remaining)
 	if err != nil {
-		return pollResult{}, withPhase(err, PhaseSecrets)
+		return pollResult{state: pollReadFailed}, withPhase(err, PhaseSecrets)
 	}
 	if !there {
 		result.state = pollSecretMissing
@@ -749,20 +760,24 @@ func pollUnsealed(owned ownedObject, read bool, remaining time.Duration) (pollRe
 // does not control is refused (one the agent recorded as its own plain Secret
 // of the ECR path is a failure that names the hand step); otherwise the
 // controller could not open it, with the condition's message as the detail.
-// missing says that no Secret of the name is there, so that the wait may ask
-// the controller again before it takes the failure.
-func controllerFailed(owned ownedObject, sealed clusterObject, remaining time.Duration) (bool, error) {
+// The state is pollFailedWithoutSecret when no Secret of the name is there,
+// so that the wait may ask the controller again before it takes the failure,
+// pollReadFailed when the Secret could not be read, and pollWaiting otherwise.
+func controllerFailed(owned ownedObject, sealed clusterObject, remaining time.Duration) (pollState, error) {
 	secret, there, err := readObject(kindSecret, owned.namespace, owned.name, remaining)
 	if err != nil {
-		return false, withPhase(err, PhaseSecrets)
+		return pollReadFailed, withPhase(err, PhaseSecrets)
 	}
 	if there && !controlledBy(secret, owned) {
 		if entry, ok := findEntry(readRecord(owned.dir), kindSecret, owned.namespace, owned.name); ok && entry.UID == secret.UID {
-			return false, NewPhaseError(PhaseSecrets, errEcrSecretInTheWay, "", "")
+			return pollWaiting, NewPhaseError(PhaseSecrets, errEcrSecretInTheWay, "", "")
 		}
-		return false, &ObjectRefusal{Rule: RuleSecretNotOwn, Kind: kindSecret}
+		return pollWaiting, &ObjectRefusal{Rule: RuleSecretNotOwn, Kind: kindSecret}
 	}
-	return !there, NewPhaseError(PhaseSecrets, errControllerCannotOpen, "", sealed.SyncedMessage)
+	if !there {
+		return pollFailedWithoutSecret, NewPhaseError(PhaseSecrets, errControllerCannotOpen, "", sealed.SyncedMessage)
+	}
+	return pollWaiting, NewPhaseError(PhaseSecrets, errControllerCannotOpen, "", sealed.SyncedMessage)
 }
 
 // controlledBy says whether the first owner reference of the Secret with
