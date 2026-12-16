@@ -56,13 +56,21 @@ holds() {
 # render <args...>: helm template of the fixture chart with the post-renderer
 # flags and a new result path; sets st, out, err and result.
 render() {
+	render_with rearm-checkimages "$@"
+}
+
+# render_with <plug-in> <args...>: as render, with the named post-renderer
+# plug-in in place of rearm-checkimages (Helm takes one --post-renderer only).
+render_with() {
+	plugin=$1
+	shift
 	runs=$((runs + 1))
 	result="$work/result-$runs/check.json"
 	mkdir "$work/result-$runs" || exit 1
 	out="$work/out-$runs"
 	err="$work/err-$runs"
 	"$GATE_HELM" template gate "$chart" --namespace gate \
-		--post-renderer=rearm-checkimages \
+		--post-renderer="$plugin" \
 		--post-renderer-args=--resultfile="$result" \
 		--post-renderer-args=--tagsource="$list" \
 		--post-renderer-args=--type=text \
@@ -153,9 +161,12 @@ begin T-5246
 render --set broken=true
 [ "$st" != 0 ] || fail T-5246 "broken=true: helm ended with 0"
 [ ! -e "$result" ] || fail T-5246 "broken=true: a result file was written"
-render --post-renderer=no-such-plugin
+render_with no-such-plugin
 [ "$st" != 0 ] || fail T-5246 "no-such-plugin: helm ended with 0"
 [ ! -e "$result" ] || fail T-5246 "no-such-plugin: a result file was written"
+# the refusal is the plug-in lookup, not a command line Helm refused first
+{ holds "$err" no-such-plugin && holds "$err" 'not found'; } || { fail T-5246 "no-such-plugin: helm did not report the plug-in as not found"; show_err; }
+! holds "$err" 'more than once' || fail T-5246 "no-such-plugin: helm refused a repeated flag"
 end T-5246
 
 # T-5251: a --set stands above a values file in either order, and true in a
