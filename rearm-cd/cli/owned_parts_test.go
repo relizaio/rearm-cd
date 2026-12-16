@@ -44,7 +44,7 @@ func TestTheApplicationIsCreatedThenAppliedWithItsUidAndAForeignOneIsRefused(t *
 	SecretsNamespace = "argocd"
 	r := record(t, nil)
 	rd := goldenDeployment()
-	if err := installArgoApplication(goldenDir, rd, "argocd"); err != nil {
+	if err := installArgoApplication(goldenDir, rd); err != nil {
 		t.Fatal(err)
 	}
 	read := readOf(appRes, "argocd", goldenName)
@@ -55,7 +55,7 @@ func TestTheApplicationIsCreatedThenAppliedWithItsUidAndAForeignOneIsRefused(t *
 	}
 	uid := metaOf(r.cluster.get(appRes, "argocd", goldenName))["uid"].(string)
 	r.reset()
-	if err := installArgoApplication(goldenDir, rd, "argocd"); err != nil {
+	if err := installArgoApplication(goldenDir, rd); err != nil {
 		t.Fatal(err)
 	}
 	if got := r.lists(); !reflect.DeepEqual(got[len(got)-2:], []rec{read, apply}) {
@@ -70,12 +70,14 @@ func TestTheApplicationIsCreatedThenAppliedWithItsUidAndAForeignOneIsRefused(t *
 	writeFile(t, goldenDir+ValuesDiff, "a: 1\n")
 	r.reset()
 	DrainDeployFailures()
-	err := installArgoApplication(goldenDir, rd, "argocd")
+	err := installArgoApplication(goldenDir, rd)
 	if !ReportObjectRefusal(goldenName, goldenNs, PhaseHelmInstall, err) {
 		t.Fatalf("not a refusal: %v", err)
 	}
-	if _, serr := os.Lstat(goldenDir + ValuesDiff); !os.IsNotExist(serr) {
-		t.Errorf("the values file of the pass is still there after the refusal: %v", serr)
+	// The write removes nothing itself: the controller keeps the install due
+	// and removes the values file of the pass (TPF-372; T-4263).
+	if _, serr := os.Lstat(goldenDir + ValuesDiff); serr != nil {
+		t.Errorf("the values file of the pass is gone after the refusal: %v", serr)
 	}
 	events := DrainDeployFailures()
 	if len(events) != 1 || events[0].Message != sentenceNotOwnApp || events[0].Phase != "HELM_INSTALL" {

@@ -45,7 +45,7 @@ var (
 	watcherHelmChart  string
 	enableWatcher     bool
 	argoInfo          ArgoInfo
-	EnvMode           string
+	EnvMode           agentMode
 	DryRun            bool
 	// ForceConflicts adds --force-conflicts to helm upgrades. Off by default:
 	// it makes helm's field manager seize ownership of fields another manager
@@ -53,12 +53,6 @@ var (
 	// manual kubectl edit/set-image, but the wrong default -- it would also
 	// silently stomp legitimate out-of-band ownership.
 	ForceConflicts bool
-)
-
-const (
-	StandaloneMode   = "STANDALONE"
-	ExistingArgoMode = "EXISTING_ARGO"
-	NewArgoMode      = "NEW_ARGO"
 )
 
 // parseEnableWatcher reads the switch ENABLE_WATCHER: false, in any case of
@@ -109,10 +103,10 @@ func init() {
 
 	readWatcherSettings()
 	enableWatcher = parseEnableWatcher(os.Getenv("ENABLE_WATCHER"))
-	if len(os.Getenv("MODE")) > 0 {
-		EnvMode = os.Getenv("MODE")
-	} else {
-		EnvMode = "STANDALONE"
+	var knownMode bool
+	EnvMode, knownMode = parseMode(os.Getenv("MODE"))
+	if !knownMode {
+		sugar.Warn(unknownModeLine)
 	}
 
 	DryRun = false
@@ -138,19 +132,9 @@ func init() {
 	if DryRun {
 		sugar.Info("DRY_RUN mode is enabled - mutating helm/kubectl commands will be logged but not executed")
 	}
-	sugar.Info("Running ReARM CD in " + EnvMode + " mode.")
-	argoInfo = detectArgo()
-	if EnvMode == NewArgoMode && !argoInfo.IsArgoDetected {
-		installArgoCD()
-		argoInfo = detectArgo()
-	} else if EnvMode == NewArgoMode && argoInfo.IsArgoDetected {
-		sugar.Info("argocd Installation found, skiping new install ..")
-	}
-
-	if !argoInfo.IsArgoDetected && EnvMode != StandaloneMode {
-		sugar.Error("Mode is set to `" + EnvMode + "` but no argo installation detected on the cluster!")
-		panic("Mode is set to `" + EnvMode + "` but no argo installation detected on the cluster!")
-	}
+	sugar.Info("Running ReARM CD in " + string(EnvMode) + " mode.")
+	// Argo CD by configuration: its namespace, or a stop at start.
+	argoInfo = startArgo(EnvMode)
 
 	if argoInfo.IsArgoEnabled {
 		SecretsNamespace = argoInfo.ArgoNamespace
@@ -183,6 +167,11 @@ func checkAgentNamespace(source string, value string) error {
 // chart part is the Helm release name.
 func isStandalone() bool {
 	return !argoInfo.IsArgoEnabled
+}
+
+// IsArgoEnabled says whether the agent deploys through Argo CD.
+func IsArgoEnabled() bool {
+	return argoInfo.IsArgoEnabled
 }
 
 // helmForceConflictsArgs returns the server-side apply flags when
@@ -535,25 +524,22 @@ const unsealWaitLimit = 60 * time.Second
 // be missing before the agent asks the controller once more.
 const unsealAskAgainAfter = 5 * time.Second
 
-func IsFirstInstallDone(rd *RearmDeployment) bool {
-	isFirstInstallDone := false
-
+// IsFirstInstallDone asks whether the deployment is installed. In an Argo
+// mode the Application is the installation and helm list is not asked; in
+// standalone mode it asks helm list. An error means the agent could not ask.
+func IsFirstInstallDone(rd *RearmDeployment) (bool, error) {
 	if argoInfo.IsArgoEnabled {
-		isFirstInstallDone = IsFirstArgoInstallDone(rd)
+		state, err := argoApplicationState(rd.Name)
+		return state == installStateInstalled, err
 	}
-
-	if !isFirstInstallDone {
-		isFirstInstallDone = IsFirstHelmInstallDone(rd)
-	}
-
-	return isFirstInstallDone
+	return IsFirstHelmInstallDone(rd), nil
 }
 
 func InstallApplication(groupPath string, rd *RearmDeployment) error {
 	var err error
 
 	if argoInfo.IsArgoEnabled {
-		err = installArgoApplication(groupPath, rd, argoInfo.ArgoNamespace)
+		err = installArgoApplication(groupPath, rd)
 	} else {
 		err = InstallHelmChart(groupPath, rd)
 	}

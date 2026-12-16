@@ -309,7 +309,7 @@ func TestTheApplicationLivesInTheSecretsNamespaceAndAFailureIsOneErrorLine(t *te
 	record(t, nil)
 	logs := observeLog(t)
 	dir := t.TempDir() + "/"
-	if err := installArgoApplication(dir, goldenDeployment(), "argocd"); err == nil {
+	if err := installArgoApplication(dir, goldenDeployment()); err == nil {
 		t.Fatal("no error without a values file")
 	}
 	var lines []string
@@ -329,7 +329,7 @@ func TestTheApplicationLivesInTheSecretsNamespaceAndAFailureIsOneErrorLine(t *te
 		t.Errorf("%d lines, want one", len(lines))
 	}
 	writeValues(t, dir, "a: 1\n")
-	if err := installArgoApplication(dir, goldenDeployment(), "argocd"); err != nil {
+	if err := installArgoApplication(dir, goldenDeployment()); err != nil {
 		t.Fatal(err)
 	}
 	if got := field(manifestFile(t, dir+ArgoApplicationManifest), "metadata", "namespace"); got != goldenAgentNs {

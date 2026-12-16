@@ -2,7 +2,7 @@ package cli_test
 
 // TPF-365, mutation round 6 (mutant coder): the two claims of the README's
 // roles bullet that the fix of round 5 wrote, each held against what the agent
-// does: the start without the list of pods, and the read of the watcher's
+// does: the start without the list (since TPF-372 of ConfigMaps), and the read of the watcher's
 // Deployment on every pass. The README lies outside the Docker build context,
 // so both tests skip when it is absent.
 
@@ -35,7 +35,7 @@ func startInMode(t *testing.T, mode, kubectl string) (string, bool) {
 	}
 	cmd := exec.Command(self, "-test.run=^$")
 	for _, e := range os.Environ() {
-		if !strings.HasPrefix(e, "MODE=") && !strings.HasPrefix(e, "MY_NAMESPACE=") {
+		if !strings.HasPrefix(e, "MODE=") && !strings.HasPrefix(e, "MY_NAMESPACE=") && !strings.HasPrefix(e, "ARGO_NAMESPACE=") {
 			cmd.Env = append(cmd.Env, e)
 		}
 	}
@@ -46,34 +46,35 @@ func startInMode(t *testing.T, mode, kubectl string) (string, bool) {
 	return stderr.String(), started
 }
 
-// A role without the cluster-wide list of pods: Argo CD is there and is not
-// found, so an agent in EXISTING_ARGO stops at its start. With the list it
-// starts. The bullet says both the need and this consequence.
-func TestTheBulletSaysAStartWithoutTheListOfPodsStopsInExistingArgo(t *testing.T) {
+// TPF-372: a role without the cluster-wide list of ConfigMaps, and no
+// argoNamespace: the agent in EXISTING_ARGO stops at its start with the
+// sentence that says to set the value. With the list it starts; no pod and no
+// Secret is listed. The bullet says both the need and this consequence.
+func TestTheBulletSaysAStartWithoutTheListOfConfigMapsStopsInExistingArgo(t *testing.T) {
 	const lists = `#!/bin/sh
-if [ "$1 $2" = "get pods" ]; then
-  echo "argo-ns argocd-server-1"
-  exit 0
-fi
-echo "argo-ns argocd-initial-admin-secret Opaque"
+case "$1 $2" in
+  "get configmaps") printf 'argo-ns' ; exit 0 ;;
+  "get pods"|"get secrets") echo "a listing of $2" >&2 ; exit 1 ;;
+esac
+exit 0
 `
-	const noPods = `#!/bin/sh
-if [ "$1 $2" = "get pods" ]; then
-  echo "Error from server (Forbidden): pods is forbidden" >&2
+	const noList = `#!/bin/sh
+if [ "$1 $2" = "get configmaps" ]; then
+  echo "Error from server (Forbidden): configmaps is forbidden" >&2
   exit 1
 fi
-echo "argo-ns argocd-initial-admin-secret Opaque"
+exit 0
 `
-	if stderr, started := startInMode(t, "EXISTING_ARGO", lists); !started {
-		t.Fatalf("with both lists the agent does not start: %.3000s", stderr)
+	if stderr, started := startInMode(t, "EXISTING_ARGO", lists); !started || strings.Contains(stderr, "a listing of") {
+		t.Fatalf("with the list the agent does not start, or lists pods or Secrets: %.3000s", stderr)
 	}
-	stderr, started := startInMode(t, "EXISTING_ARGO", noPods)
-	if started || !strings.Contains(stderr, "no argo installation detected") {
-		t.Errorf("without the list of pods the agent does not stop for Argo CD (started %v): %.3000s", started, stderr)
+	stderr, started := startInMode(t, "EXISTING_ARGO", noList)
+	if started || !strings.Contains(stderr, "rearm-cd cannot start") || !strings.Contains(stderr, "may not list ConfigMaps in all namespaces") {
+		t.Errorf("without the list the agent does not stop with the sentence (started %v): %.3000s", started, stderr)
 	}
 	bullet := rolesBullet(t)
-	mustHold(t, sentenceOf(t, bullet, "lists pods"),
-		"With Argo CD the agent also lists pods and Secrets in all namespaces once at start to find Argo CD, so a role of your own then needs a cluster-wide `list` on pods and on Secrets for the start; without the list on pods Argo CD is not found, and `EXISTING_ARGO` stops at the start")
+	mustHold(t, sentenceOf(t, bullet, "`argocd-cm`"),
+		"so a role of your own then needs a cluster-wide `list` on ConfigMaps for the start; without it the agent does not start and its log says to set `argoNamespace`")
 }
 
 // The watcher's Deployment is read on every pass, in the agent's own

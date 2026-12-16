@@ -394,7 +394,7 @@ func TestTheApplicationIsAdoptedByItsLabelsAndTheLastVersionOnly(t *testing.T) {
 			SecretsNamespace = "argocd"
 			r := record(t, nil)
 			r.cluster.put(appRes, "argocd", goldenName, applicationLeft(c.labelled))
-			err := installArgoApplication(goldenDir, goldenDeployment(), "argocd")
+			err := installArgoApplication(goldenDir, goldenDeployment())
 			applies := r.cluster.writesOf("apply")
 			if !c.adopted {
 				var refusal *ObjectRefusal

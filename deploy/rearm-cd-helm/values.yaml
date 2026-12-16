@@ -57,8 +57,9 @@ rbac:
   # Override the service account name. When empty, defaults to <namespace>-<release>-rearm-cd.
   # Set this to a pre-existing service account name when createServiceAccount is false.
   serviceAccountName: ""
-  # To restrict ReARM CD to specific namespaces instead of cluster-wide access,
-  # list them here. When set, namespace-scoped Roles and RoleBindings are created
+  # Recommended wherever its limits fit (README, "RBAC Configuration"): to restrict
+  # ReARM CD to specific namespaces instead of cluster-wide access, list them here.
+  # When set, namespace-scoped Roles and RoleBindings are created
   # instead of ClusterRole/ClusterRoleBinding.
   # IMPORTANT: When using namespace-scoped RBAC, you MUST include the namespace where
   # ReARM CD itself runs (the release namespace) in this list for normal operations.
@@ -76,4 +77,11 @@ create_secret_in_chart: none # regular, none
 rearmUri: https://demo.rearmhq.com
 rearmApiId: placeholder # instance api id
 rearmApiKey: placeholder # instance api key
-argoHelmVersion: 6.6.0
+# The version of Argo CD's chart that NEW_ARGO installs. Write it in quotes
+# ("7.10", not 7.10): unquoted, YAML reads a version such as 7.10 as the number 7.1.
+argoHelmVersion: "6.6.0"
+# The namespace Argo CD runs in, for the modes EXISTING_ARGO and NEW_ARGO. Set it.
+# Empty: EXISTING_ARGO uses the one namespace that holds a ConfigMap argocd-cm (and
+# logs a warning); NEW_ARGO uses argocd, where it installs Argo CD. See the README,
+# "Argo CD modes".
+argoNamespace: ""

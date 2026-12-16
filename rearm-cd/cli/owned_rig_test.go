@@ -166,13 +166,18 @@ func (fc *fakeCluster) answer(c command) (runResult, error, bool) {
 	}
 	switch c.args[0] {
 	case "get":
-		if len(c.args) < 2 || !holdsArg(c.args, "--ignore-not-found") {
+		if len(c.args) < 2 || !holdsExactArg(c.args, "--ignore-not-found") {
 			return runResult{}, nil, false
 		}
 		ns, _ := argValue(c.args, "--namespace")
 		obj := fc.get(c.args[1], ns, c.args[len(c.args)-1])
 		if obj == nil {
 			return runResult{}, nil, true
+		}
+		if holdsExactArg(c.args, "--output=jsonpath={.metadata.uid}") {
+			// The Application read of an Argo mode (cli/argo.go): the uid.
+			uid, _ := metaOf(obj)["uid"].(string)
+			return runResult{Stdout: uid}, nil, true
 		}
 		data, _ := json.Marshal(obj)
 		return runResult{Stdout: string(data)}, nil, true
@@ -205,7 +210,7 @@ func (fc *fakeCluster) answer(c command) (runResult, error, bool) {
 	return runResult{}, nil, false
 }
 
-func holdsArg(args []string, a string) bool {
+func holdsExactArg(args []string, a string) bool {
 	for _, x := range args {
 		if x == a {
 			return true

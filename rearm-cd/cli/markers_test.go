@@ -149,11 +149,11 @@ func markerAnswers(c command) runResult {
 			return runResult{Stdout: `{"properties":[]}`}
 		}
 	case KubectlApp:
-		if len(c.args) > 1 && c.args[0] == "get" && c.args[1] == "pods" {
-			return runResult{Stdout: "NAMESPACE NAME\nargocd argocd-server-1\n"}
+		if len(c.args) > 1 && c.args[0] == "get" && c.args[1] == "configmaps" {
+			return runResult{Stdout: "argocd"}
 		}
-		if len(c.args) > 1 && c.args[0] == "get" && c.args[1] == "secrets" {
-			return runResult{Stdout: "NAMESPACE NAME\nargocd argocd-initial-admin-secret\n"}
+		if len(c.args) > 1 && c.args[0] == "get" && (c.args[1] == "configmap" || c.args[1] == "applications.argoproj.io") {
+			return runResult{Stdout: "11111111-1111-4111-8111-111111111111"}
 		}
 		if len(c.args) > 2 && c.args[0] == "get" && c.args[1] == "secret" && strings.HasPrefix(c.args[2], "--output=") {
 			name := c.args[len(c.args)-1]
@@ -249,8 +249,8 @@ func driveOwnedWrites(t *testing.T, run *markerRun) {
 	writeFile(t, goldenDir+LastVersionFile, goldenVersion)
 	readCredentialsForMarkers(rd)
 	writeFile(t, goldenDir+InstallValues, "a: b\n")
-	installArgoApplication(goldenDir, rd, goldenAgentNs)
-	installArgoApplication(goldenDir, rd, goldenAgentNs)
+	installArgoApplication(goldenDir, rd)
+	installArgoApplication(goldenDir, rd)
 }
 
 func driveObsoleteDeployment(t *testing.T, _ *markerRun) {
@@ -318,14 +318,12 @@ var markerRows = []markerRow{
 		GetComponentAuthByDeliverableDigest(goldenDigest, goldenNs)
 	}},
 	{"cli/backup.go", "runBackup", 2, func(t *testing.T, _ *markerRun) { runBackup() }},
-	{"cli/argo.go", "detectArgo", 2, func(t *testing.T, _ *markerRun) {
-		withArgoMode(t)
-		detectArgo()
-	}},
-	{"cli/argo.go", "IsFirstArgoInstallDone", 1, func(t *testing.T, _ *markerRun) { IsFirstArgoInstallDone(goldenDeployment()) }},
-	{"cli/argo.go", "installArgoCD", 4, func(t *testing.T, _ *markerRun) {
+	{"cli/argo.go", "argoSettingsIn", 1, func(t *testing.T, _ *markerRun) { argoSettingsIn(uncheckedNamespace("argocd")) }},
+	{"cli/argo.go", "argoSettingsAnywhere", 1, func(t *testing.T, _ *markerRun) { argoSettingsAnywhere() }},
+	{"cli/argo.go", "argoApplicationState", 1, func(t *testing.T, _ *markerRun) { argoApplicationState(goldenDeployment().Name) }},
+	{"cli/argo.go", "installArgoCD", 3, func(t *testing.T, _ *markerRun) {
 		t.Setenv("ARGO_HELM_VERSION", "7.0.0")
-		installArgoCD()
+		installArgoCD(uncheckedNamespace("argocd"))
 	}},
 	{"cli/deployfailure.go", "ReportDeployFailures", 1, func(t *testing.T, _ *markerRun) {
 		printed := markersAsPrinted(echoedMarkers)

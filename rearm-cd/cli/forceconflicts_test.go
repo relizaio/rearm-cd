@@ -38,7 +38,7 @@ func TestHelmForceConflictsComposesIntoValidCommand(t *testing.T) {
 	t.Setenv("REARM_URI", "https://hub.example.com")
 	withWatcherConfig(t, "", "0.1.25", "oci://registry.example.com/library/rearm-watcher")
 	r := record(t, func(c command, _ int) (runResult, error) {
-		if c.program == KubectlApp && c.args[0] == "get" && !holdsArg(c.args, "--ignore-not-found") {
+		if c.program == KubectlApp && c.args[0] == "get" && !holdsExactArg(c.args, "--ignore-not-found") {
 			return runResult{Stdout: "NAME\nns-a\n"}, nil
 		}
 		return runResult{}, nil

@@ -392,7 +392,7 @@ func TestNoWriteOfAnObjectForcesOrMergesAndApplyIsForApplicationsOnly(t *testing
 	rd := goldenDeployment()
 	for i := 0; i < 2; i++ {
 		ResolveSealedCredentials(rd, sealedAuth, GetHelmRepoInfoFromDeployment(rd), CredentialsCreds)
-		installArgoApplication(goldenDir, rd, "argocd")
+		installArgoApplication(goldenDir, rd)
 		applyWatcherSecret()
 	}
 	ecr := ecrDeployment()

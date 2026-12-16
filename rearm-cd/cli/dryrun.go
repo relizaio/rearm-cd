@@ -49,7 +49,9 @@ func PreviewDeployment(rd *RearmDeployment) DryRunPreview {
 		result = PreviewDownloadAndInstall
 	} else if !regularFileInDeployment(groupPath, GetChartNameFromDeployment(rd)+"/Chart.yaml") {
 		result = PreviewDownloadAndInstall
-	} else if !IsFirstInstallDone(rd) {
+	} else if done, err := IsFirstInstallDone(rd); err != nil || !done {
+		// A read that could not answer previews the install the real step
+		// would not make; the real step fails the deployment instead.
 		result = PreviewInstall
 	}
 	switch result {

@@ -26,9 +26,11 @@ func isReplaceOf(program string, args []string, file string) bool {
 }
 
 // A role that lacks patch on Applications fails every deployment of the Argo
-// CD modes, of any credential type, with HELM_INSTALL and RBAC_FORBIDDEN, on
-// every pass after the one that created the Application (TPF-366: the first
-// pass creates it).
+// CD modes, of any credential type, whose Application is to be written again,
+// with HELM_INSTALL and RBAC_FORBIDDEN, on every pass until the role has it
+// (TPF-366 with TPF-372: the rig's Applications are there from an earlier
+// version, so the first pass applies each; a refused write keeps the install
+// due, so every later pass applies it again).
 func TestInArgoModeAMissingPatchOnApplicationsFailsEveryDeploymentOfAnyCredentialType(t *testing.T) {
 	bullet := rolesBullet(t)
 	rig := newRolesRig(t, true, false)
@@ -38,18 +40,12 @@ func TestInArgoModeAMissingPatchOnApplicationsFailsEveryDeploymentOfAnyCredentia
 		})
 		for _, g := range []string{"ns-a---app1", "ns-a---app2", "ns-a---app3"} {
 			got := eventsOf(p, g)
-			if pass == 1 {
-				if len(got) != 0 {
-					t.Errorf("pass 1, %s: the create of the Application failed: %+v", g, got)
-				}
-				continue
-			}
 			if len(got) != 1 || got[0].Phase != "HELM_INSTALL" || got[0].FailureClass != "RBAC_FORBIDDEN" {
 				t.Errorf("pass %d, %s: events %+v", pass, g, got)
 				continue
 			}
 			// The bullet says so in the words of the event.
-			if !says(bullet, []string{"Applications", "every deployment, of any credential type", got[0].Phase, got[0].FailureClass, "after the one that created it"}, []string{"patch"}) {
+			if !says(bullet, []string{"Applications", "every deployment, of any credential type", "whose Application is to be written again", got[0].Phase, got[0].FailureClass, "on every pass until the role has it"}, []string{"patch"}) {
 				t.Errorf("the bullet does not say that a missing patch on Applications fails every deployment with %s and %s", got[0].Phase, got[0].FailureClass)
 			}
 		}

@@ -64,7 +64,7 @@ func TestTheArgoApplicationIsAppliedAfterItsNamespaceIsMade(t *testing.T) {
 	if err := os.WriteFile(dir+InstallValues, []byte("a: 1\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := installArgoApplication(dir, goldenDeployment(), "argocd"); err != nil {
+	if err := installArgoApplication(dir, goldenDeployment()); err != nil {
 		t.Fatal(err)
 	}
 	assertCommands(t, r,

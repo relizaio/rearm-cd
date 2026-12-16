@@ -468,7 +468,7 @@ func TestNoApplicationIsWrittenOrAppliedWithoutItsValuesFile(t *testing.T) {
 	withAgentState(t)
 	r := record(t, nil)
 	dir := t.TempDir() + "/"
-	err := noPanic(t, "the application", func() error { return installArgoApplication(dir, goldenDeployment(), "argocd") })
+	err := noPanic(t, "the application", func() error { return installArgoApplication(dir, goldenDeployment()) })
 	if err == nil {
 		t.Fatal("no error without install-values.yaml")
 	}

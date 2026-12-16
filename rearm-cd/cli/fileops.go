@@ -49,44 +49,6 @@ func countLines(s string) int {
 	return strings.Count(s, "\n")
 }
 
-// outputLines splits a program's output into its lines, without the empty
-// text after a final line break.
-func outputLines(s string) []string {
-	if s == "" {
-		return nil
-	}
-	lines := strings.Split(s, "\n")
-	if lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
-	return lines
-}
-
-// linesHolding is `grep <text>` with a plain text, not a pattern: the lines
-// of the output that hold the text.
-func linesHolding(s string, text string) []string {
-	var held []string
-	for _, line := range outputLines(s) {
-		if strings.Contains(line, text) {
-			held = append(held, line)
-		}
-	}
-	return held
-}
-
-// firstFieldsJoined is `awk '{ print $1 }'` followed by the removal of the
-// line breaks that the callers did: the first blank-separated field of every
-// line, joined with nothing.
-func firstFieldsJoined(lines []string) string {
-	var b strings.Builder
-	for _, line := range lines {
-		if fields := strings.Fields(line); len(fields) > 0 {
-			b.WriteString(fields[0])
-		}
-	}
-	return b.String()
-}
-
 // removeChartFiles removes the unpacked chart from a deployment's directory:
 // `rm -rf <dir><chart>/`. The archives are not touched: the stored archive is
 // replaced by the download (cli/workspace.go). A chart part of "." or ".." is

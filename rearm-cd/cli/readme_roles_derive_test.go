@@ -139,9 +139,13 @@ func factsOf(c cli.Rec, files map[string][]byte, into roleFacts) {
 			// The Application carries a finalizer, and kubectl waits for it.
 			into.add(optionOf(a, "--namespace="), kind, "watch")
 		}
-	case c.Program == cli.KubectlApp && len(a) > 2 && a[0] == "get" && a[2] == "-A":
-		// Every namespace at once: the start's search for Argo CD.
-		into.add("*", map[string]string{"pods": "Pod", "secrets": "Secret"}[a[1]], "list")
+	case c.Program == cli.KubectlApp && len(a) > 2 && a[0] == "get" && a[1] == "configmaps" && a[2] == "--all-namespaces":
+		// Every namespace at once: the start's search for Argo CD without a value.
+		into.add("*", "ConfigMap", "list")
+	case c.Program == cli.KubectlApp && len(a) > 1 && a[0] == "get" && (a[1] == "configmap" || a[1] == "applications.argoproj.io"):
+		// A read by name: Argo CD's settings at the start, an Application in a pass.
+		kind := map[string]string{"configmap": "ConfigMap", "applications.argoproj.io": "Application"}[a[1]]
+		into.add(optionOf(a, "--namespace="), kind, "get")
 	case c.Program == cli.KubectlApp && len(a) > 1 && a[0] == "get" && (a[1] == "ns" || a[1] == "namespaces"):
 		into.add("", "Namespace", "get", "list")
 	case c.Program == cli.KubectlApp && len(a) > 1 && a[0] == "create" && a[1] == "ns":
@@ -163,6 +167,9 @@ type rolesRig struct {
 	files map[string][]byte
 	// deployment is the answer to a read of the watcher's Deployment ("" fails).
 	deployment string
+	// argo: the Applications of an earlier version are in the cluster before
+	// the first pass (seeded once).
+	argo, seeded bool
 }
 
 func newRolesRig(t *testing.T, argo, dry bool) *rolesRig {
@@ -198,7 +205,7 @@ func newRolesRig(t *testing.T, argo, dry bool) *rolesRig {
 			}
 		}
 	}
-	return &rolesRig{t: t, w: world{export: cli.ExportJSON(creds, entry("ns-a---app2", chartAddress+"b"), ecr), namespaces: "ns-a"}}
+	return &rolesRig{t: t, argo: argo, w: world{export: cli.ExportJSON(creds, entry("ns-a---app2", chartAddress+"b"), ecr), namespaces: "ns-a"}}
 }
 
 // pass runs one pass. deny gives the standard error of a command that the
@@ -229,12 +236,6 @@ func (r *rolesRig) pass(deny func(program string, args []string) (string, bool))
 					r.t.Errorf("the values of the pass: %v", err)
 				}
 			}
-		case program == string(cli.KubectlApp) && joined == "kubectl get applications -A":
-			// kubectl has no command of that name: it fails and sends no request.
-			return "", "Error: unknown command \"kubectl\" for \"kubectl\"", true
-		case program == string(cli.KubectlApp) && joined == "get applications -A":
-			// What the cluster would answer to the question the agent means to ask.
-			return "NAMESPACE NAME SYNC\nargo-ns ns-a---app1 Synced\nargo-ns ns-a---app2 Synced\nargo-ns ns-a---app3 Synced\n", "", false
 		case program == string(cli.KubectlApp) && strings.HasPrefix(joined, "get deployment") && r.deployment != "":
 			return r.deployment, "", false
 		case program == string(cli.KubectlApp) && len(args) > 1 && strings.HasPrefix(args[1], "--filename=workspace/"):
@@ -245,6 +246,16 @@ func (r *rolesRig) pass(deny func(program string, args []string) (string, bool))
 		out, failed := r.w.answer(program, args)
 		return out, "", failed
 	})
+	if r.argo && !r.seeded {
+		// The Applications an earlier version wrote, with the agent's two
+		// labels: the first pass takes each over (adoption KNOWN, last_version
+		// is there) and applies it, and every later pass reads it by name.
+		r.seeded = true
+		for i, g := range []string{"ns-a---app1", "ns-a---app2", "ns-a---app3"} {
+			p.Cluster().Put("applications.argoproj.io", rolesArgoNs, g, fmt.Sprintf(`{"apiVersion":"argoproj.io/v1alpha1","kind":"Application",`+
+				`"metadata":{"name":%q,"namespace":%q,"uid":"5555555%d-5555-4555-8555-555555555555","labels":{"reliza.io/type":"cdresource","reliza.io/name":%q}}}`, g, rolesArgoNs, i, g))
+		}
+	}
 	controller.RunPass()
 	return p
 }

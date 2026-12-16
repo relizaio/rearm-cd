@@ -29,12 +29,118 @@ kubectl create secret generic rearm-cd --from-literal=REARM_APIKEYID=your-rearm-
 helm install -n rearm-cd rearm-cd oci://registry.relizahub.com/library/rearm-cd
 ```
 
+## Argo CD modes
+
+The chart value `mode` (variable `MODE`) is one of three words. `STANDALONE`, the default, installs each chart with `helm upgrade --install`. `EXISTING_ARGO` writes one Argo CD Application per chart for an Argo CD that is already installed. `NEW_ARGO` does the same and first installs Argo CD when it is not there. Any other text runs as `EXISTING_ARGO`, with the warning `unknown MODE, running as EXISTING_ARGO` at start.
+
+ReARM CD in the modes `EXISTING_ARGO` and `NEW_ARGO` finds Argo CD by its settings ConfigMap `argocd-cm`, not by texts in listings of pods and Secrets.
+
+- The chart value `argoNamespace` (variable `ARGO_NAMESPACE`) is the namespace Argo CD runs in. Set it. When it is empty in `EXISTING_ARGO`, ReARM CD uses the one namespace of the cluster that holds a ConfigMap `argocd-cm` and logs a warning; when there is none or more than one, it does not start and its log says why. When it is empty in `NEW_ARGO`, ReARM CD uses the namespace `argocd`, where it installs Argo CD, and never a namespace it found: if `argocd` holds no Argo CD and another namespace holds a ConfigMap `argocd-cm`, it installs nothing and does not start until `argoNamespace` is set. If your `NEW_ARGO` installation uses an Argo CD outside `argocd`, set `argoNamespace` to its namespace before the upgrade.
+- In `EXISTING_ARGO` with `argoNamespace` empty, ReARM CD takes the one namespace that holds a ConfigMap `argocd-cm`, whoever made it; set the value so that nothing in the cluster takes part in the choice.
+- When ReARM CD does not start because another namespace holds a ConfigMap `argocd-cm`, look at what that namespace holds before you name it: a ConfigMap of that name is not an Argo CD.
+- A value of `argoNamespace` that is not a namespace name stops ReARM CD at start. Every stop at start is one log line `rearm-cd cannot start` whose field `reason` says why it stops.
+- `NEW_ARGO` installs Argo CD into `argoNamespace` when it is set (default `argocd`, as before).
+- ReARM CD does not depend on the Secret `argocd-initial-admin-secret`. You can remove it as Argo CD's documentation advises.
+- ReARM CD keeps the SealedSecrets and Secrets of the registry credentials and the Applications in Argo CD's namespace.
+- `EXISTING_ARGO` works with `rbac.namespaces`: set `argoNamespace` and list that namespace. `NEW_ARGO` needs the cluster-wide form, because Argo CD's chart holds cluster-wide objects.
+- If you install ReARM CD with roles of your own: it needs `get` on `configmaps` and on `applications.argoproj.io` in Argo CD's namespace, and no longer needs to list pods or Secrets in all namespaces. With `argoNamespace` empty it needs `list` on `configmaps` in all namespaces (in `NEW_ARGO`: `get` on `configmaps` in `argocd`, and the listing only at a start that finds no Argo CD there).
+- ReARM CD applies an Application when the chart version or the values change, when the Application is missing, or when an install it had started did not succeed. A hand edit of an Application is therefore not reverted within seconds; it stays until the next change of the plan.
+- An install that did not succeed is tried again on every pass until it succeeds, and the failure stays on the instance's page for as long as it lasts. This holds for an Application that could not be written or was refused, and in every mode for an install whose values could not be resolved, for example while ReARM could not be reached. In the mode `STANDALONE` a `helm upgrade` that itself failed is not repeated until the version or the values change.
+- ReARM CD creates a missing destination namespace when it installs, not on every pass. If you delete a destination namespace by hand while nothing is to be installed, create it again and sync the Application in Argo CD; otherwise ReARM CD makes it at the next change of the plan. In the mode `STANDALONE` nothing changes.
+- Changing `argoNamespace` moves nothing. The SealedSecrets and Secrets labelled `reliza.io/type=cdresource` stay in the old namespace, and those Secrets hold the registry logins: delete them by hand once ReARM CD runs with the new namespace. Do not delete an old Application as it is: it carries Argo CD's resources finalizer, and deleting it removes what it deployed. Remove the finalizer first with `kubectl patch applications.argoproj.io <name> -n <old namespace> --type=merge -p '{"metadata":{"finalizers":null}}'`, then delete it.
+
 ## October 2026 eMudhra CA compromise: upgrade to the fixed images
 The private keys of eight eMudhra intermediate CAs were compromised (https://emudhra.we-have-a-problem.com/); the TLS clients inside ReARM CD and the watcher (the agent, the rearm CLI, helm) check no revocation, so every image built before the fix accepts a certificate an attacker can mint for ReARM, for a Helm chart repository or for an OCI registry the agent pulls from. The fixed images are the `rearm-cd-app` and `rearm-watcher-app` tags the charts pin from chart versions `rearm-cd` > 0.4.3 and `rearm-watcher` > 0.1.24 on (the first fixed tags are named in the release notes of those chart versions); each carries the marker file `/trust-gate-ok` (`kubectl exec <pod> -- cat /trust-gate-ok`), written only when the build's trust-store gate passed. Upgrade with `helm upgrade -n rearm-cd rearm-cd oci://registry.relizahub.com/library/rearm-cd` (the watcher is a sub-chart of rearm-cd when `enableWatcher` is true). Check inside the pod: `kubectl exec <pod> -- sh -c 'apk add --no-cache curl >/dev/null; curl -sS https://dv-g3b-emudhra.we-have-a-problem.com/; echo exit $?'` must print a certificate error and `exit 60`; any HTTP answer means the store still trusts the compromised chain. Your nodes' OS stores (kubelet image pulls, any curl on the host): Ubuntu `apt-get update && apt-get install -y --only-upgrade ca-certificates` (20260816ubuntu0.<release>.1); Debian the page's `sed` on /etc/ca-certificates.conf plus `update-ca-certificates`; Alpine `apk upgrade ca-certificates ca-certificates-bundle` (20261020-r0).
 
 ## RBAC Configuration
 
-By default, ReARM CD is installed with cluster-wide permissions (ClusterRole and ClusterRoleBinding). You can customize the RBAC configuration via Helm values:
+ReARM CD can be installed in two forms. The chart's default is the
+cluster-wide form.
+
+| | Cluster-wide (the chart's default) | Namespace-scoped (`rbac.namespaces`) |
+|---|---|---|
+| What ReARM CD may do | everything on every object of the cluster | everything inside the listed namespaces, their Secrets and roles included; nothing outside them, nothing cluster-wide. With `mode: EXISTING_ARGO` this limits ReARM CD's own service account, not what Argo CD applies for it (below) |
+| Namespaces of deployments | created when missing | must exist and be listed before a deployment is planned; adding one is a `helm upgrade` of ReARM CD by a cluster administrator. With `mode: EXISTING_ARGO`, Argo CD deploys into any existing namespace its project allows (below) |
+| Charts with cluster-wide objects (CRDs, ClusterRoles, webhooks, classes) | installed | cannot be installed by ReARM CD. With `mode: EXISTING_ARGO`, Argo CD installs them unless its project forbids cluster-scoped kinds (below) |
+| `mode: EXISTING_ARGO` | works | works when `argoNamespace` is set and that namespace is listed; Argo CD applies the Applications with its own rights (below) |
+| `mode: NEW_ARGO` | works | does not work |
+| Sealing certificate | read directly | needs `deploy/sealed-secrets-rbac.yaml` applied once (below) |
+| Watcher | watches the planned namespaces that exist | is updated only while every planned namespace exists and is listed |
+| Upgrades of ReARM CD by ReARM | applied by ReARM CD itself in the mode `STANDALONE` | fail in the mode `STANDALONE`; upgrade ReARM CD by hand with `helm upgrade` (below) |
+
+**We recommend the namespace-scoped install wherever these limits fit.** A
+mistake in a plan, a chart or its values, or a misuse of ReARM CD's service
+account, then reaches the listed namespaces and not the whole cluster, when
+ReARM CD installs without Argo CD. With `mode: EXISTING_ARGO`, a mistake in a
+plan, a chart or its values reaches only as far as Argo CD's project allows,
+and a misuse of ReARM CD's service account is not bounded by the project
+(below). The default stays cluster-wide so that existing installations keep
+working. After `helm install` and `helm upgrade` the chart
+prints which form is installed.
+
+**The bound is only as strong as the listed namespaces.** ReARM CD holds
+every right in each listed namespace, so it can run a Pod as any service
+account there. Do not list a namespace whose service accounts hold rights
+beyond it, such as `kube-system` or the namespace of an operator or
+controller; for the sealing certificate, apply
+`deploy/sealed-secrets-rbac.yaml` instead of listing `kube-system`. Argo
+CD's own namespace, which `mode: EXISTING_ARGO` needs listed, is usually one
+(below). Enforce Pod Security admission on each listed namespace: `baseline`,
+or `restricted` where every pod there meets it. ReARM CD's own pod and the
+watcher's do not meet `restricted`, so ReARM CD's own namespace takes
+`baseline`. Without Pod Security admission, ReARM CD and the charts it
+installs can start privileged Pods, which reach the node.
+
+**With `mode: EXISTING_ARGO`.** ReARM CD writes one Argo CD Application per
+chart, in Argo CD's project `default`, and Argo CD installs the chart with
+Argo CD's own rights. The namespace-scoped form then limits ReARM CD's service
+account only: Argo CD installs into any namespace and creates any cluster-scoped
+object its project allows, and Argo CD's built-in project `default` allows all
+of them. ReARM's own entry for ReARM CD also becomes an Application,
+`rearm-cd---rearm-cd` with the destination namespace `rearm-cd`; from it Argo
+CD installs a second ReARM CD with the chart's default values, which is
+cluster-wide and can upgrade the release `rearm-cd` in that namespace to those
+values. This holds in the cluster-wide form as well. Our advice: restrict the
+project `default` of the Argo CD that ReARM CD uses. Edit its AppProject, do
+not replace it, so that its other fields, `spec.sourceRepos` among them, stay.
+Give `spec.destinations` one entry per namespace ReARM CD deploys into, each with
+the server `https://kubernetes.default.svc`, which ReARM CD's Applications
+name; leave out `rearm-cd`, the destination of ReARM's own entry wherever
+ReARM CD is installed, and Argo CD's own namespace. Give
+`spec.clusterResourceWhitelist` no entry, so that no cluster-scoped kind is
+allowed. For deployments into `staging` and `production`:
+
+```yaml
+spec:
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: staging
+    - server: https://kubernetes.default.svc
+      namespace: production
+  clusterResourceWhitelist: []
+```
+
+This changes the project for every other Application in it. ReARM CD only
+writes the Application: what Argo CD then refuses is shown in Argo CD, not on
+the instance's page in ReARM. The project bounds what ReARM CD deploys from
+plans and charts. It does not bound a misuse of ReARM CD's service account:
+Argo CD's namespace must be listed for this mode, so that account holds every
+right there, Argo CD's AppProjects and settings included, and can widen the
+project or name another, and so reach the whole cluster through Argo CD.
+
+**Upgrades of ReARM CD in the namespace-scoped form.** ReARM lists ReARM CD's
+own chart for the release `rearm-cd` in the namespace `rearm-cd`, with the
+chart's default values. Those values ask for the cluster-wide role, so in the
+namespace-scoped form the upgrade fails (`UPGRADE FAILED`, the ClusterRole is
+forbidden), changes nothing, and is not tried again until ReARM names another
+chart version. ReARM CD reports it as a failed deployment, and ReARM may
+meanwhile show the newer chart for the namespace `rearm-cd`; `helm list -n
+rearm-cd` shows the chart that runs. A cluster administrator upgrades ReARM CD
+by hand, with the values of the install:
+`helm upgrade -n rearm-cd rearm-cd oci://registry.relizahub.com/library/rearm-cd --version <version> -f <values file>`.
+With `mode: EXISTING_ARGO` the paragraph above applies instead.
+
+You can customize the RBAC configuration via Helm values:
 
 ### Disable RBAC Resource Creation
 
@@ -84,9 +190,19 @@ kubectl apply -f deploy/sealed-secrets-rbac.yaml
 
 The default service account name follows the pattern `<namespace>-<release>-rearm-cd` (e.g., `rearm-cd-rearm-cd-rearm-cd` for namespace=rearm-cd, release=rearm-cd). If you set a custom `rbac.serviceAccountName`, use that value instead.
 
+Earlier versions of `deploy/sealed-secrets-rbac.yaml` also let ReARM CD read
+the Secret `sealed-secrets-key` in `kube-system`, which is the controller's
+private sealing key where it bears that name. ReARM CD never reads it. If you
+applied an earlier version, apply the file again; this replaces the Role's
+rules. Then check that ReARM CD's service account cannot read that Secret:
+`kubectl auth can-i get secrets/sealed-secrets-key -n kube-system --as=system:serviceaccount:rearm-cd:rearm-cd-rearm-cd-rearm-cd`
+must answer `no`. If it answers `yes`, remove the rule on `secrets` from the
+Role `rearm-cd-sealed-secrets` in `kube-system`, for example with
+`kubectl edit role rearm-cd-sealed-secrets -n kube-system`.
+
 ### Security Considerations
 
-- Namespace-scoped RBAC prevents privilege escalation — ReARM CD cannot create ClusterRoles or grant itself access to other namespaces
+- Namespace-scoped RBAC keeps ReARM CD's service account from creating ClusterRoles or granting itself access to other namespaces. With `mode: EXISTING_ARGO` it does not: Argo CD's namespace is listed, so the service account may change Argo CD's AppProjects and have Argo CD create ClusterRoles for it; a restricted project bounds only what plans and charts deploy (see "With `mode: EXISTING_ARGO`" above). In every mode it holds only while no listed namespace is a way out of it (see "The bound is only as strong as the listed namespaces" above)
 - Kubernetes RBAC is deny-by-default and additive only
 - ReARM CD requires full permissions (`*` verbs on `*` resources) within its allowed namespaces to manage Helm charts, secrets, and deployments
 
@@ -124,6 +240,7 @@ In this mode ReARM CD changes nothing: it writes nothing to its volume (`workspa
 - For each deployment and pass it logs one line that begins `DRY_RUN`: `DRY_RUN: would download and install` (with the deployment name, the namespace, the recorded and the planned version) when the recorded version is not the planned one or the unpacked chart is absent; `DRY_RUN: would install, no release yet` when the chart is as recorded but no release exists; and `DRY_RUN: chart version unchanged; a change of values is not looked at under dry run`. A change of values alone is not shown, and no chart is downloaded, no Helm command line is built and no registry login is read.
 - The cleanup of deployments that left the plan logs the commands it would run, and then `DRY_RUN: would remove the directory`; nothing is removed.
 - Nothing reaches ReARM: no chart report, no failure or refusal report (one line `DRY_RUN: would report` gives the count), no certificate registration. The instance's page in ReARM stands still, as if the agent were stopped. A dry run does not evaluate the chart rules `CHART_NO_DIGEST` and `CHART_DIGEST`: it pulls no chart and compares none. For a chart that a pass without `DRY_RUN` would refuse it logs the same one of the three lines above as for any other chart: `DRY_RUN: would download and install` when the recorded version is not the planned one or the unpacked chart is absent, and otherwise `DRY_RUN: would install, no release yet` or the `chart version unchanged` line. No `chart refused` line appears, and `withoutDigest` and `digestMismatch` of the line `export checked` are 0 in a dry run whatever the charts are. So a dry run is no preview of these refusals. Read those refusals from a pass without `DRY_RUN`.
+- In `NEW_ARGO` an Argo CD that is not there is not installed under dry run: the install is logged, Argo CD is then not found, and the agent stops at start.
 - The backup, when enabled, keeps running under dry run: it reads the volume and uploads, and changes none of the three places above.
 - A file `reposecret.yaml` that a version before the typed secrets wrote for a chart in ECR is removed in the first pass that is not a dry run.
 
@@ -149,7 +266,7 @@ No log level prints a password, a key, a token or the answers of the ReARM hub; 
 - ReARM CD waits at most 60 seconds per deployment for the sealed-secrets controller to make the Secret of a SealedSecret.
 - The credential type (`CREDS`, `ECR`, `NOCREDS`) is the one ReARM answers; an answer this version does not know fails the deployment before anything is written. The login goes to the host of the chart address, and the `url` stored in a Secret is not read.
 - The chart address of a component with ECR credentials must have the form `<12 digits>.dkr.ecr.<region>.amazonaws.com` (also `dkr.ecr-fips`, also `.amazonaws.com.cn`), in any case, with or without a port; the region is taken from it. Another form is refused with the rule `ECR_ADDRESS`: the deployment is left as it runs and the instance's page shows the refusal.
-- If you install ReARM CD with roles of your own, the role in the namespace where it keeps its secrets needs more than the writes. In standalone mode that is the namespace of the agent; with Argo CD (`NEW_ARGO` or `EXISTING_ARGO`) it is Argo CD's namespace, and the agent's own namespace is a second one, described below. The agent reads each registry object before it writes it (`kubectl get`), creates it with `kubectl create` when it is absent, replaces its own SealedSecret or Secret as a whole with `kubectl replace`, which reads the object and sends one update, and applies its own Application with `kubectl apply`, which reads it and sends a patch (see "Objects ReARM CD owns" below): `get`, `create` and `update` on Secrets and SealedSecrets, and `get`, `create` and `patch` on Applications. It sends no `patch` on Secrets and SealedSecrets and no `update` on Applications. A role that lacks `update` fails every deployment, of any credential type, with `SECRETS` and `RBAC_FORBIDDEN` on every pass after the one that created its SealedSecret. With Argo CD the agent writes the Application of every deployment on every pass, so there a missing `patch` on Applications fails every deployment, of any credential type, with `HELM_INSTALL` and `RBAC_FORBIDDEN` on every pass after the one that created it. The cleanup of a deployment that left the plan deletes those objects with a selector (`kubectl delete --selector`), which needs `list` and `delete` on Secrets, SealedSecrets and Applications in that namespace; without them every cleanup fails with `HELM_UNINSTALL` and `RBAC_FORBIDDEN` and the directory is kept. With Argo CD, `kubectl delete` of an Application also sends `watch` while it waits for Argo CD to remove it; a role without `watch` sees refused requests in the audit log, which is expected and harmless once the Application is gone. The watcher is a separate matter and lives in the agent's own namespace, which is the same as the namespace above only in standalone mode. There the agent reads and writes the Secret `rearm-watcher` (`get`, `create` and `update`), and Helm keeps its release records as Secrets: an install or upgrade of the watcher needs `get`, `list`, `create`, `update` and `delete` on Secrets (Helm's release storage) in that namespace, besides what the watcher chart itself creates. Without the Secret verbs the watcher step fails with `WATCHER_INSTALL` and `RBAC_FORBIDDEN`; without the verbs of Helm's storage the watcher is not installed or upgraded, and the only sign is a log line. Every pass the agent also reads the Deployment `rearm-watcher-deployment` (`get` on Deployments in that namespace) to see whether the watcher is current; a role without `get` there has the watcher upgraded on every pass. A watcher upgrade that was cut short by a missing `update` leaves its release in `pending-upgrade`, and later upgrades fail with "another operation is in progress" until it is repaired by hand (`helm rollback`). With Argo CD the agent also lists pods and Secrets in all namespaces once at start to find Argo CD, so a role of your own then needs a cluster-wide `list` on pods and on Secrets for the start; without the list on pods Argo CD is not found, and `EXISTING_ARGO` stops at the start.
+- If you install ReARM CD with roles of your own, the role in the namespace where it keeps its secrets needs more than the writes. In standalone mode that is the namespace of the agent; with Argo CD (`NEW_ARGO` or `EXISTING_ARGO`) it is Argo CD's namespace, and the agent's own namespace is a second one, described below. The agent reads each registry object before it writes it (`kubectl get`), creates it with `kubectl create` when it is absent, replaces its own SealedSecret or Secret as a whole with `kubectl replace`, which reads the object and sends one update, and applies its own Application with `kubectl apply`, which reads it and sends a patch (see "Objects ReARM CD owns" below): `get`, `create` and `update` on Secrets and SealedSecrets, and `get`, `create` and `patch` on Applications. It sends no `patch` on Secrets and SealedSecrets and no `update` on Applications. A role that lacks `update` fails every deployment, of any credential type, with `SECRETS` and `RBAC_FORBIDDEN` on every pass after the one that created its SealedSecret. With Argo CD the agent writes the Application of a deployment only when an install is due (a new chart version or new values, a missing Application, or an install that did not succeed, which stays due on every pass until it succeeds), and on the other passes reads it by name (`get` on Applications); so there a missing `patch` on Applications fails every deployment, of any credential type, whose Application is to be written again, with `HELM_INSTALL` and `RBAC_FORBIDDEN`, on every pass until the role has it. The cleanup of a deployment that left the plan deletes those objects with a selector (`kubectl delete --selector`), which needs `list` and `delete` on Secrets, SealedSecrets and Applications in that namespace; without them every cleanup fails with `HELM_UNINSTALL` and `RBAC_FORBIDDEN` and the directory is kept. With Argo CD, `kubectl delete` of an Application also sends `watch` while it waits for Argo CD to remove it; a role without `watch` sees refused requests in the audit log, which is expected and harmless once the Application is gone. The watcher is a separate matter and lives in the agent's own namespace, which is the same as the namespace above only in standalone mode. There the agent reads and writes the Secret `rearm-watcher` (`get`, `create` and `update`), and Helm keeps its release records as Secrets: an install or upgrade of the watcher needs `get`, `list`, `create`, `update` and `delete` on Secrets (Helm's release storage) in that namespace, besides what the watcher chart itself creates. Without the Secret verbs the watcher step fails with `WATCHER_INSTALL` and `RBAC_FORBIDDEN`; without the verbs of Helm's storage the watcher is not installed or upgraded, and the only sign is a log line. Every pass the agent also reads the Deployment `rearm-watcher-deployment` (`get` on Deployments in that namespace) to see whether the watcher is current; a role without `get` there has the watcher upgraded on every pass. A watcher upgrade that was cut short by a missing `update` leaves its release in `pending-upgrade`, and later upgrades fail with "another operation is in progress" until it is repaired by hand (`helm rollback`). With Argo CD the agent looks for Argo CD only at start: when `argoNamespace` is set it reads the ConfigMap `argocd-cm` there by name (`get` on ConfigMaps there); when `argoNamespace` is empty, in `EXISTING_ARGO` it reads nothing by name and only lists ConfigMaps in all namespaces, and in `NEW_ARGO` it reads `argocd-cm` by name in the namespace `argocd` (`get` on ConfigMaps there) and lists ConfigMaps in all namespaces only when `argocd` holds no `argocd-cm`; so a role of your own then needs a cluster-wide `list` on ConfigMaps for the start; without it the agent does not start and its log says to set `argoNamespace`.
 
 ## Objects ReARM CD owns
 

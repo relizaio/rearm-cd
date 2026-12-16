@@ -18,8 +18,8 @@ const ecrAddressSentence = "refused by rearm-cd before any credentials are used,
 	" Correct the chart address of the release, or the credential type of the component."
 
 // T-4101: a failed write of the Application is a failure of the phase
-// HELM_INSTALL, and the values file of the pass is removed so that the install
-// stays due.
+// HELM_INSTALL. Since TPF-372 the write removes no file itself: the controller
+// removes the values file of the pass so that the install stays due (T-4258).
 func TestAFailedWriteOfTheApplicationIsAFailureAndLeavesTheInstallDue(t *testing.T) {
 	withAgentState(t)
 	dir := t.TempDir() + "/"
@@ -31,13 +31,13 @@ func TestAFailedWriteOfTheApplicationIsAFailureAndLeavesTheInstallDue(t *testing
 		}
 		return runResult{}, nil
 	})
-	err := installArgoApplication(dir, goldenDeployment(), "argocd")
+	err := installArgoApplication(dir, goldenDeployment())
 	pe, ok := err.(*PhaseError)
 	if !ok || pe.Phase != PhaseHelmInstall || !strings.Contains(pe.Detail, "is forbidden") {
 		t.Fatalf("the error %#v", err)
 	}
-	if _, statErr := os.Stat(dir + ValuesDiff); !os.IsNotExist(statErr) {
-		t.Fatalf("the values file of the pass is still there: %v", statErr)
+	if _, statErr := os.Stat(dir + ValuesDiff); statErr != nil {
+		t.Fatalf("the write removed the values file of the pass: %v", statErr)
 	}
 	if got := ClassifyFailure(pe.Detail); got != ClassRbacForbidden {
 		t.Fatalf("the cause %s", got)
@@ -46,7 +46,7 @@ func TestAFailedWriteOfTheApplicationIsAFailureAndLeavesTheInstallDue(t *testing
 	// With a write that succeeds nothing is removed and there is no error.
 	writeFile(t, dir+ValuesDiff, "a: 1\n")
 	record(t, nil)
-	if err := installArgoApplication(dir, goldenDeployment(), "argocd"); err != nil {
+	if err := installArgoApplication(dir, goldenDeployment()); err != nil {
 		t.Fatal(err)
 	}
 	if _, statErr := os.Stat(dir + ValuesDiff); statErr != nil {
@@ -206,7 +206,7 @@ func TestTheDetailOfAFailedWritePassesTheOutputRule(t *testing.T) {
 		return runResult{}, nil
 	})
 	logs := observeLog(t)
-	err := installArgoApplication(dir, goldenDeployment(), "argocd")
+	err := installArgoApplication(dir, goldenDeployment())
 	pe, ok := err.(*PhaseError)
 	if !ok || strings.Contains(pe.Detail, "MARKER-04") || !strings.Contains(pe.Detail, "is invalid") {
 		t.Fatalf("the detail %#v", err)
