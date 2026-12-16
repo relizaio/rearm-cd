@@ -505,7 +505,7 @@ In the namespace of rearm-cd the release `rearm-watcher` may in the same way sti
 
 ## The watcher
 
-The watcher (image `rearm-watcher-app`, chart `rearm-watcher`) runs beside ReARM CD and reports to ReARM which images run in the namespaces it watches. On every pass, every 30 seconds plus 5 seconds per namespace, it lists the pods of each namespace and, when they changed since its last pass, sends that namespace's pod list with the rearm CLI under the sender id `<SENDER_ID><namespace>` (by default `default<namespace>`). A new pod sends every namespace once, because it starts with nothing to compare with.
+The watcher (image `rearm-watcher-app`, chart `rearm-watcher`) runs beside ReARM CD and reports to ReARM which images run in the namespaces it watches. On every pass, every 30 seconds plus 5 seconds per namespace, it lists the pods of each namespace and, when they changed since its last pass, sends that namespace's pod list with the rearm CLI under the sender id `<SENDER_ID><namespace>` (by default `default<namespace>`). A pod that has no container statuses yet, one that is not scheduled for example, is left out of the list and is reported once its containers have a status. A new pod sends every namespace once, because it starts with nothing to compare with.
 
 ### How ReARM CD installs the watcher
 

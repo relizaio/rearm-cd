@@ -100,7 +100,8 @@ watch_namespace() {
     local new="$resources/ns/${ns}_images_new"
     local old="$resources/ns/${ns}_images"
     local status
-    if ! kubectl get pods --namespace="$ns" --output=json | jq '[.items[] | {namespace:.metadata.namespace, labels:.metadata.labels, annotations:.metadata.annotations, pod:.metadata.name, status:.status.containerStatuses[]}]' > "$new"; then
+    # A pod without container statuses (not scheduled yet) adds nothing to the list.
+    if ! kubectl get pods --namespace="$ns" --output=json | jq '[.items[] | {namespace:.metadata.namespace, labels:.metadata.labels, annotations:.metadata.annotations, pod:.metadata.name, status:(.status.containerStatuses // [])[]}]' > "$new"; then
         echo "could not read the pods of namespace $ns; nothing is sent for it in this pass"
         rm -f -- "$new"
         return 0
