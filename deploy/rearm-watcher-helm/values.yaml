@@ -7,7 +7,7 @@ enabled: true
 replicaCount: 1
 
 image:
-  repository: registry.relizahub.com/library/rearm-watcher-app:26.10.1@sha256:43e3113e55169bbf8bc602ae9dbb38cc422ad03e637437b884bad95aa8f94006
+  repository: registry.relizahub.com/library/rearm-watcher-app:26.11.3@sha256:b12e754621d93176fcff1755f7aa39a0cc2ac78ffa61a2e330785adf642bb34b
   pullPolicy: IfNotPresent
 
 nameOverride: ""
