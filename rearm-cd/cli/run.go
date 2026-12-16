@@ -397,11 +397,12 @@ type dashSubcommand struct {
 // subcommandsTakingDash lists the only sub-commands at which values() may put
 // positional values behind "--". Each line was read in the tool's own source
 // at the version the image ships: kubectl 1.36.6, helm 4.3.2 and the ReARM
-// CLI 26.11.10. kubectl create, run, exec and debug read the position of the
-// dash themselves and refuse a name behind it, which is why a positional
-// value elsewhere goes through plain(). When the Dockerfile moves a tool to a
-// new version, read these lines again in its source before relying on them;
-// a new line here needs the same reading.
+// CLI 26.12.4 (its line read again at 26.12.4: cmd/values.go and its cobra
+// and pflag versions are those of 26.11.12). kubectl create, run, exec and
+// debug read the position of the dash themselves and refuse a name behind it,
+// which is why a positional value elsewhere goes through plain(). When the
+// Dockerfile moves a tool to a new version, read these lines again in its
+// source before relying on them; a new line here needs the same reading.
 var subcommandsTakingDash = []dashSubcommand{
 	{HelmApp, []word{"registry", "login"}},        // helm pkg/cmd/registry_login.go
 	{HelmApp, []word{"pull"}},                     // helm pkg/cmd/pull.go

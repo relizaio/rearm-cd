@@ -1,0 +1,16 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gate-sub
+spec:
+  selector:
+    matchLabels:
+      app: gate-sub
+  template:
+    metadata:
+      labels:
+        app: gate-sub
+    spec:
+      containers:
+        - name: sub
+          image: {{ .Values.image | quote }}

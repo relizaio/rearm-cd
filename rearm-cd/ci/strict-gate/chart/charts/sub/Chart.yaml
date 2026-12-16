@@ -1,0 +1,5 @@
+apiVersion: v2
+name: sub
+description: Sub-chart of the strict image gate's fixture chart.
+type: application
+version: 0.1.0

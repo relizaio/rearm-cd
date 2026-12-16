@@ -1,0 +1,3 @@
+example/gate-a@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+example/gate-hook@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+example/gate-sub@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
