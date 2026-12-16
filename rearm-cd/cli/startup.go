@@ -19,6 +19,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 // agentMode is the setting MODE (chart value mode), parsed once at start.
@@ -65,17 +68,28 @@ const cannotStartMessage = "rearm-cd cannot start"
 // test puts a buffer here.
 var stopOutput io.Writer = maskedStderr()
 
+// noStack enables zap's stacktrace field at no level.
+var noStack = zap.LevelEnablerFunc(func(zapcore.Level) bool { return false })
+
+// stopLog is the agent's logger for the lines of a stop at start: the same
+// logger and output, without the stacktrace field the production
+// configuration adds to every error line. A stop is a configuration answer,
+// not a crash, and needs no stack.
+func stopLog() *zap.SugaredLogger {
+	return sugar.WithOptions(zap.AddStacktrace(noStack))
+}
+
 // StopAtStart ends the process before its first pass: one error line with the
 // message "rearm-cd cannot start", the field reason and the fields given, then
 // exit status 1. Kubernetes starts the process again with its back-off. It is
-// a configuration answer, not a crash, so it logs no stack. Before the agent's
-// logger exists (it could not be built) the line is written to the standard
-// error stream as plain text with the reason only.
+// a configuration answer, not a crash, so it logs no stack (stopLog). Before
+// the agent's logger exists (it could not be built) the line is written to the
+// standard error stream as plain text with the reason only.
 func StopAtStart(reason string, fields ...interface{}) {
 	if sugar == nil {
 		fmt.Fprintln(stopOutput, cannotStartMessage+": "+reason)
 	} else {
-		sugar.Errorw(cannotStartMessage, append([]interface{}{"reason", reason}, fields...)...)
+		stopLog().Errorw(cannotStartMessage, append([]interface{}{"reason", reason}, fields...)...)
 	}
 	exitProcess(1)
 }
