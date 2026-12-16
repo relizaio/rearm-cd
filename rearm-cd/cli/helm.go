@@ -17,68 +17,63 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
+
+	cdx "github.com/CycloneDX/cyclonedx-go"
 )
 
 const (
-	HelmApp               = "tools/helm"
-	KubectlApp            = "tools/kubectl"
-	WorkValues            = "work-values.yaml"
-	ValuesDiff            = "values-diff.yaml"
-	ValuesDiffPrev        = "values-diff-prev.yaml"
-	LastVersionFile       = "last_version"
-	InstallValues         = "install-values.yaml"
-	RecordedDeloyedData   = "recorded-deployed-data.json"
-	WatcherHelmDataSuffix = "-watcher-helm.json"
-	CustomValuesFile      = "rearm-custom-values.yaml"
+	WorkValues          = "work-values.yaml"
+	ValuesDiff          = "values-diff.yaml"
+	ValuesDiffPrev      = "values-diff-prev.yaml"
+	LastVersionFile     = "last_version"
+	InstallValues       = "install-values.yaml"
+	RecordedDeloyedData = "recorded-deployed-data.json"
+	CustomValuesFile    = "rearm-custom-values.yaml"
 )
 
-func InstallSealedCertificates() {
-	sugar.Error("Sealed Secrets controller is not installed in the cluster.")
-	sugar.Error("Please install it manually using Helm:")
-	sugar.Error("  helm install sealed-secrets -n kube-system --set-string fullnameOverride=sealed-secrets-controller oci://registry.relizahub.com/library/sealed-secrets")
-	sugar.Error("For more information, see: https://github.com/bitnami-labs/sealed-secrets#helm-chart")
-	panic("Sealed Secrets controller not found - installation required")
+// sealingControllerNotFound is the reason of the stop at start when the
+// sealing certificate could not be fetched.
+const sealingControllerNotFound = "the sealed-secrets controller was not found; install it and rearm-cd starts again"
+
+// StopWithoutSealingController ends the process before its first pass when
+// the sealing certificate could not be fetched at start: every deployment is
+// written as a SealedSecret, so nothing can be installed without the
+// controller. Four lines of advice, then the stop through the one door; like
+// the stop's line, the advice carries no stack (stopLog).
+func StopWithoutSealingController() {
+	advice := stopLog()
+	advice.Error("Sealed Secrets controller is not installed in the cluster.")
+	advice.Error("Please install it manually using Helm:")
+	advice.Error("  helm install sealed-secrets -n kube-system --set-string fullnameOverride=sealed-secrets-controller oci://registry.relizahub.com/library/sealed-secrets")
+	advice.Error("For more information, see: https://github.com/bitnami-labs/sealed-secrets#helm-chart")
+	StopAtStart(sealingControllerNotFound)
 }
 
-func ResolveHelmAuthSecret(secretName string) ComponentAuth {
-	var pa ComponentAuth
-	username, _, _ := shellout(KubectlApp + " get secret " + secretName + " -o jsonpath={.data.username} -n " + SecretsNamespace + " | base64 -d")
-	password, _, _ := shellout(KubectlApp + " get secret " + secretName + " -o jsonpath={.data.password} -n " + SecretsNamespace + " | base64 -d")
-	url, _, _ := shellout(KubectlApp + " get secret " + secretName + " -o jsonpath={.data.url} -n " + SecretsNamespace + " | base64 -d")
-	pa.Type = "CREDS"
-	if strings.Contains(url, ".dkr.ecr.") && strings.Contains(url, "amazonaws.com") {
-		pa.Type = "ECR"
-	}
-	pa.Url = url
-	pa.Login = username
-	pa.Password = password
-	return pa
-}
-
-func KubectlApply(path string) {
-	dryRunShellout(KubectlApp + " apply -f " + path)
-}
-
-func cleanupHelmChart(helmChartPath string) {
-	shellout("rm -rf " + helmChartPath + "/")
-	shellout("rm -rf " + helmChartPath + "*.tgz")
+// cleanupHelmChart removes the unpacked chart and its archives from the
+// deployment's directory. It takes a checked chart part, so an empty part,
+// which would name the deployment directory itself, cannot reach it.
+func cleanupHelmChart(dir string, chart ChartPart) {
+	removeChartFiles(dir, chart.String())
 }
 
 func GetHelmRepoInfoFromDeployment(rd *RearmDeployment) HelmRepoInfo {
 	var helmRepoInfo HelmRepoInfo
 
+	artUri := rd.ArtUri.String()
 	helmRepoInfo.ChartName = GetChartNameFromDeployment(rd)
-	lastSlash := strings.LastIndex(rd.ArtUri, "/")
+	lastSlash := strings.LastIndex(artUri, "/")
 	if lastSlash > 0 {
-		helmRepoInfo.RepoUri = rd.ArtUri[:lastSlash]
+		helmRepoInfo.RepoUri = artUri[:lastSlash]
 	} else {
-		helmRepoInfo.RepoUri = rd.ArtUri
+		helmRepoInfo.RepoUri = artUri
 	}
 
 	// OCI unless the chart address says otherwise. Every deployment reaching here comes from a BOM
@@ -90,10 +85,10 @@ func GetHelmRepoInfoFromDeployment(rd *RearmDeployment) HelmRepoInfo {
 	// A classic repository is still used when the address asks for one: an explicit http:// or
 	// https:// scheme, or a Harbor /chartrepo/ path.
 	helmRepoInfo.UseOci = true
-	if strings.HasPrefix(rd.ArtUri, "oci://") {
-		helmRepoInfo.OciUri = rd.ArtUri
-	} else if strings.HasPrefix(rd.ArtUri, "http://") || strings.HasPrefix(rd.ArtUri, "https://") ||
-		strings.Contains(rd.ArtUri, "/chartrepo/") {
+	if strings.HasPrefix(artUri, "oci://") {
+		helmRepoInfo.OciUri = artUri
+	} else if strings.HasPrefix(artUri, "http://") || strings.HasPrefix(artUri, "https://") ||
+		strings.Contains(artUri, "/chartrepo/") {
 		helmRepoInfo.UseOci = false
 	}
 
@@ -159,36 +154,87 @@ func (hri HelmRepoInfo) classicRepoUri() string {
 	return "https://" + hri.RepoHost
 }
 
-func pullHelmChartOci(path string, rd *RearmDeployment, pa *ComponentAuth, hri HelmRepoInfo) error {
+// pullHelmChartOci logs in to the registry, unless the chart needs no
+// credentials, and pulls. The password reaches helm on its standard input;
+// the login is an argument, shown as [REDACTED] on any line that prints the
+// command. An empty login or password starts nothing and is an error.
+func pullHelmChartOci(path string, rd *RearmDeployment, pa *RegistryCredentials, hri HelmRepoInfo) error {
 	var err error
 	if pa.Type != "NOCREDS" {
-		_, _, err = shellout(HelmApp + " registry login " + hri.RegistryHost + " --username " + pa.Login + " --password " + pa.Password)
+		_, err = run(newCommand(HelmApp, "registry", "login").
+			hidden("--username", pa.Login).
+			words("--password-stdin").
+			values(hri.RegistryHost).
+			secretInput(pa.Password, "registry password").
+			build())
 	}
 	if err == nil {
-		_, _, err = shellout(HelmApp + " pull " + hri.ociRef() + " --version " + rd.ArtVersion + " -d " + path)
+		_, err = run(newCommand(HelmApp, "pull").
+			opt("--version", rd.ArtVersion.String()).
+			opt("--destination", path).
+			values(hri.ociRef()).
+			build())
 	}
 	return err
 }
 
-func pullHelmChartClassic(path string, rd *RearmDeployment, pa *ComponentAuth, hri HelmRepoInfo) error {
+// pullHelmChartClassic adds the repository, updates it and pulls. With
+// credentials the password reaches helm on its standard input; helm reads it
+// there only when the user name is not empty, so an empty login or password
+// starts nothing and is an error.
+func pullHelmChartClassic(path string, rd *RearmDeployment, pa *RegistryCredentials, hri HelmRepoInfo) error {
 	var err error
 	repoUri := hri.classicRepoUri()
+	repoAdd := newCommand(HelmApp, "repo", "add").words("--force-update")
 	if pa.Type != "NOCREDS" {
-		_, _, err = shellout(HelmApp + " repo add " + hri.ChartName + " " + repoUri + " --force-update --username " + pa.Login + " --password " + pa.Password)
-	} else {
-		_, _, err = shellout(HelmApp + " repo add " + hri.ChartName + " " + repoUri + " --force-update")
+		repoAdd.hidden("--username", pa.Login).words("--password-stdin").secretInput(pa.Password, "repository password")
 	}
+	_, err = run(repoAdd.values(hri.ChartName, repoUri).build())
 	if err == nil {
-		shellout(HelmApp + " repo update " + hri.ChartName)
+		run(newCommand(HelmApp, "repo", "update").values(hri.ChartName).build())
 		// This pull error used to be discarded, which made a failed pull after a
 		// successful `repo add` look like success. The retry below needs it.
-		_, _, err = shellout(HelmApp + " pull " + hri.ChartName + "/" + hri.ChartName + " --version " + rd.ArtVersion + " -d " + path)
+		_, err = run(newCommand(HelmApp, "pull").
+			opt("--version", rd.ArtVersion.String()).
+			opt("--destination", path).
+			values(hri.ChartName + "/" + hri.ChartName).
+			build())
 	}
 	return err
 }
 
-func DownloadHelmChart(path string, rd *RearmDeployment, pa *ComponentAuth, helmRepoInfo HelmRepoInfo) error {
-	cleanupHelmChart(path + helmRepoInfo.ChartName)
+// DownloadHelmChart downloads the deployment's chart into the deployment
+// directory at path. helm writes into a download directory of its own,
+// <dir>.pull/, that is empty before every pull and is removed on every way
+// out. What comes out of it is looked at before anything of the deployment
+// directory changes (cli/workspace.go): exactly one regular file ending in
+// .tgz of at most 32 MiB. It is compared with the digests ReARM names and
+// unpacked beside the chart directory (cli/chartverify.go); only then it is
+// stored as <chart>.tgz, the chart directory is swapped and last_version is
+// written. A failed or refused download leaves what is in place.
+func DownloadHelmChart(path string, rd *RearmDeployment, pa *RegistryCredentials, helmRepoInfo HelmRepoInfo) error {
+	d, err := openDeployment(path)
+	if err == nil {
+		defer d.Close()
+		_, err = d.downloadChart(rd, pa, helmRepoInfo, rd.ArtUri.Part().String())
+	}
+	if err != nil {
+		sugar.Errorw("Failed to download helm chart",
+			"product", rd.Product.String(),
+			"version", rd.ArtVersion.String(),
+			"chartName", helmRepoInfo.ChartName,
+			"namespace", rd.Namespace.String(),
+			"repoUri", helmRepoInfo.RepoUri,
+			"error", err)
+	}
+	return err
+}
+
+// pullChart pulls the chart into <dir>.pull/pad/out, trying the other
+// transport when the first fails, and looks at what came out. It gives the
+// name of the one archive file there.
+func (d *deploymentDir) pullChart(rd *RearmDeployment, pa *RegistryCredentials, helmRepoInfo HelmRepoInfo) (string, error) {
+	destination := d.path + downloadDestination
 
 	primary, secondary := pullHelmChartClassic, pullHelmChartOci
 	primaryKind, secondaryKind := "classic", "oci"
@@ -197,7 +243,10 @@ func DownloadHelmChart(path string, rd *RearmDeployment, pa *ComponentAuth, helm
 		primaryKind, secondaryKind = "oci", "classic"
 	}
 
-	err := primary(path, rd, pa, helmRepoInfo)
+	if err := d.freshDownloadDir(); err != nil {
+		return "", err
+	}
+	err := primary(destination, rd, pa, helmRepoInfo)
 	if err != nil {
 		// Transport selection is a hostname heuristic, so it cannot know every
 		// registry: a failure on the guessed transport is not conclusive. Retry
@@ -205,35 +254,26 @@ func DownloadHelmChart(path string, rd *RearmDeployment, pa *ComponentAuth, helm
 		// chart on an unrecognised OCI registry deployable without an allowlist
 		// entry, and vice versa.
 		sugar.Infow("Helm chart download failed, retrying with the other transport",
-			"product", rd.Product,
+			"product", rd.Product.String(),
 			"chartName", helmRepoInfo.ChartName,
 			"tried", primaryKind,
 			"retryingWith", secondaryKind,
 			"error", err)
-		cleanupHelmChart(path + helmRepoInfo.ChartName)
-		if fallbackErr := secondary(path, rd, pa, helmRepoInfo); fallbackErr == nil {
-			err = nil
-		} else {
+		if err := d.freshDownloadDir(); err != nil {
+			return "", err
+		}
+		fallbackErr := secondary(destination, rd, pa, helmRepoInfo)
+		if fallbackErr != nil {
 			sugar.Errorw("Helm chart download failed on both transports",
-				"product", rd.Product,
+				"product", rd.Product.String(),
 				"chartName", helmRepoInfo.ChartName,
 				primaryKind+"Error", err,
 				secondaryKind+"Error", fallbackErr)
+			return "", err
 		}
 	}
-	if err == nil {
-		_, _, err = shellout("tar -xzvf " + path + "*.tgz -C " + path)
-	}
-	if err != nil {
-		sugar.Errorw("Failed to download helm chart",
-			"product", rd.Product,
-			"version", rd.ArtVersion,
-			"chartName", helmRepoInfo.ChartName,
-			"namespace", rd.Namespace,
-			"repoUri", helmRepoInfo.RepoUri,
-			"error", err)
-	}
-	return err
+	// A transport reported success: look at what it left.
+	return d.checkDownload()
 }
 
 // resolveCustomValuesFromHub fetches CUSTOM_VALUES from the hub and writes them
@@ -244,31 +284,38 @@ func DownloadHelmChart(path string, rd *RearmDeployment, pa *ComponentAuth, helm
 // otherwise a transient hub outage produces a values diff and triggers a
 // spurious redeploy.
 func resolveCustomValuesFromHub(groupPath string, rd *RearmDeployment) (bool, error) {
-	custValCmd := RearmCliApp + " devops instprops --property CUSTOM_VALUES --usenamespaceproduct=true --namespace " + rd.Namespace + " --product '" + rd.Product + "'"
-	sugar.Debug("Fetching CUSTOM_VALUES for product: ", rd.Product, " namespace: ", rd.Namespace)
-	sugar.Debug("Command: ", custValCmd)
-	propsFromCli, stderr, err := shellout(custValCmd)
+	custValCmd := newCommand(RearmCliApp, "devops", "instprops").
+		words("--property=CUSTOM_VALUES", "--usenamespaceproduct=true").
+		opt("--namespace", rd.Namespace.String()).
+		optEmptyOk("--product", rd.Product.String()).
+		build()
+	sugar.Debug("Fetching CUSTOM_VALUES for product: ", rd.Product.String(), " namespace: ", rd.Namespace.String())
+	sugar.Debug("Command: ", custValCmd.display())
+	res, err := run(custValCmd)
+	propsFromCli, stderr := res.Stdout, res.Stderr
 	if err != nil {
 		sugar.Errorw("Failed to fetch CUSTOM_VALUES from hub",
-			"product", rd.Product,
-			"namespace", rd.Namespace,
+			"product", rd.Product.String(),
+			"namespace", rd.Namespace.String(),
 			"stderr", stderr,
 			"error", err)
-		return false, fmt.Errorf("fetch CUSTOM_VALUES for %s/%s: %w", rd.Namespace, rd.Product, err)
+		return false, fmt.Errorf("fetch CUSTOM_VALUES for %s/%s: %w", rd.Namespace.String(), rd.Product.String(), err)
 	}
-	sugar.Debug("custValues response = ", propsFromCli)
+	// The answer holds values, which can hold secrets: its length and the
+	// names of its properties are logged, never a value.
 	var secretPropsResp SecretPropsCliResponse
 	if unmarshalErr := json.Unmarshal([]byte(propsFromCli), &secretPropsResp); unmarshalErr != nil {
 		sugar.Errorw("Failed to unmarshal CUSTOM_VALUES response",
-			"product", rd.Product,
-			"namespace", rd.Namespace,
-			"response", propsFromCli,
+			"product", rd.Product.String(),
+			"namespace", rd.Namespace.String(),
+			"responseBytes", len(propsFromCli),
 			"error", unmarshalErr)
-		return false, fmt.Errorf("unmarshal CUSTOM_VALUES for %s/%s: %w", rd.Namespace, rd.Product, unmarshalErr)
+		return false, fmt.Errorf("unmarshal CUSTOM_VALUES for %s/%s: %w", rd.Namespace.String(), rd.Product.String(), unmarshalErr)
 	}
+	sugar.Debugw("custValues response", "responseBytes", len(propsFromCli), "properties", propertyKeys(secretPropsResp.Properties))
 
 	if len(secretPropsResp.Properties) == 0 {
-		sugar.Debug("No CUSTOM_VALUES found for product: ", rd.Product, " namespace: ", rd.Namespace)
+		sugar.Debug("No CUSTOM_VALUES found for product: ", rd.Product.String(), " namespace: ", rd.Namespace.String())
 		return false, nil
 	}
 
@@ -279,20 +326,27 @@ func resolveCustomValuesFromHub(groupPath string, rd *RearmDeployment) (bool, er
 	}
 
 	helmChartName := GetChartNameFromDeployment(rd)
-	customValuesFilePath := groupPath + helmChartName + "/" + CustomValuesFile
-	sugar.Debug("Writing CUSTOM_VALUES to: ", customValuesFilePath)
-	shellout("rm -rf " + customValuesFilePath)
-	customValuesFile, err := os.Create(customValuesFilePath)
+	customValuesFilePath := helmChartName + "/" + CustomValuesFile
+	sugar.Debug("Writing CUSTOM_VALUES to: ", groupPath+customValuesFilePath)
+	d, err := openDeployment(groupPath)
 	if err != nil {
-		return false, fmt.Errorf("create custom values file %s: %w", customValuesFilePath, err)
+		return false, fmt.Errorf("open the deployment directory %s: %w", groupPath, err)
 	}
-	defer customValuesFile.Close()
-	bytesWritten, writeErr := customValuesFile.WriteString(custValues)
-	if writeErr != nil {
-		return false, fmt.Errorf("write custom values to %s: %w", customValuesFilePath, writeErr)
+	defer d.Close()
+	if err := d.writeFile(customValuesFilePath, []byte(custValues), 0644); err != nil {
+		return false, fmt.Errorf("write custom values to %s: %w", groupPath+customValuesFilePath, err)
 	}
-	sugar.Debug("Wrote ", bytesWritten, " bytes to custom-values.yaml")
+	sugar.Debug("Wrote ", len(custValues), " bytes to custom-values.yaml")
 	return true, nil
+}
+
+// propertyKeys are the names of the properties of an answer, never a value.
+func propertyKeys(props []ResolvedProperty) []string {
+	keys := make([]string, 0, len(props))
+	for _, p := range props {
+		keys = append(keys, p.Key)
+	}
+	return keys
 }
 
 func MergeHelmValues(groupPath string, rd *RearmDeployment) error {
@@ -305,67 +359,143 @@ func MergeHelmValues(groupPath string, rd *RearmDeployment) error {
 		return custValErr
 	}
 	helmChartName := GetChartNameFromDeployment(rd)
-	valuesFlags := " -f " + rd.ConfigFile
+	merge := newCommand(RearmCliApp, "devops", "helmvalues").opt("--values", rd.ConfigFile.String())
 	if hasCustomValues {
-		valuesFlags += " -f " + CustomValuesFile
+		merge.opt("--values", CustomValuesFile)
 		sugar.Debug("Merging with CUSTOM_VALUES")
 	} else {
 		sugar.Debug("No CUSTOM_VALUES to merge, using default values only")
 	}
-	helmValuesCmd := RearmCliApp + " devops helmvalues " + groupPath + helmChartName + valuesFlags + " --outfile " + groupPath + WorkValues
-	sugar.Debug("Merge command: ", helmValuesCmd)
-	stdout, stderr, err := shellout(helmValuesCmd)
+	if err := clearOutputs(groupPath, WorkValues); err != nil {
+		return NewPhaseError(PhaseValuesMerge, err, "", "")
+	}
+	helmValuesCmd := merge.opt("--outfile", groupPath+WorkValues).values(groupPath + helmChartName).build()
+	sugar.Debug("Merge command: ", helmValuesCmd.display())
+	res, err := run(helmValuesCmd)
+	stdout, stderr := res.Stdout, res.Stderr
 	if err != nil {
 		sugar.Error("Failed to merge helm values: ", err)
-		sugar.Error("stdout: ", stdout)
+		sugar.Error("stdout: ", shown(stdout))
 		sugar.Error("stderr: ", stderr)
 		// Carry the subprocess output so the controller can classify and report
-		// this to ReARM. Only stdout/stderr -- never the command, which can
-		// contain credentials.
+		// this to ReARM. Only stdout/stderr -- never the argument list, which
+		// can contain credentials.
 		return NewPhaseError(PhaseValuesMerge, err, stdout, stderr)
 	}
-	sugar.Debug("✅ Helm values merged successfully")
+	sugar.Debug("Helm values merged successfully")
+	return nil
+}
+
+// clearOutputs prepares the paths of files a program is going to write: what
+// is there and is not a regular file (a link) is removed first.
+func clearOutputs(groupPath string, names ...string) error {
+	d, err := openDeployment(groupPath)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	for _, name := range names {
+		if err := d.clearOutput(name); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
 func ResolvePreviousDiffFile(groupPath string) error {
-	os.RemoveAll(groupPath + ValuesDiffPrev)
-	_, _, err := shellout("cp " + groupPath + ValuesDiff + " " + groupPath + ValuesDiffPrev +
-		" || echo 'no prev values file present yet' > " + groupPath + ValuesDiffPrev)
+	d, err := openDeployment(groupPath)
+	if err == nil {
+		defer d.Close()
+		err = d.removeAll(ValuesDiffPrev)
+		if err == nil {
+			err = copyPrevValues(d)
+		}
+	}
+	if err != nil {
+		sugar.Error("Failed to keep the previous values diff: ", err)
+	}
 	return err
 }
 
+// KeepInstallDue removes <dir>values-diff.yaml and nothing else, through the
+// workspace helper: the next pass then has no earlier values to compare with,
+// which counts as a change, so an install that was due and did not succeed is
+// due again. A file that is not there is no error; a directory at that name is
+// not removed. It is the only statement of the agent that removes the file.
+func KeepInstallDue(groupPath string) error {
+	return removeInDeployment(groupPath, ValuesDiff)
+}
+
+// KeepDeploymentInstallDue logs one info line "install stays due" with the
+// deployment's name, its namespace and the outcome's word in the field after,
+// then removes the values file of the pass (KeepInstallDue). A removal that
+// fails is one error line; the deployment's failure is reported already.
+func KeepDeploymentInstallDue(rd *RearmDeployment, after string) {
+	sugar.Infow("install stays due",
+		"deploymentName", rd.Name.String(),
+		"namespace", rd.Namespace.String(),
+		"after", after)
+	if err := KeepInstallDue(rd.Name.Dir()); err != nil {
+		sugar.Errorw("Failed to remove the values diff file",
+			"deploymentName", rd.Name.String(),
+			"namespace", rd.Namespace.String(),
+			"error", err)
+	}
+}
+
 func ReplaceTagsForDiff(groupPath string, namespace string) error {
-	replaceTagsCmd := RearmCliApp + " devops replacetags --infile " + groupPath + WorkValues + " --outfile " + groupPath + ValuesDiff + " --fordiff=true --resolveprops=true --namespace " + namespace
-	_, _, err := shellout(replaceTagsCmd)
+	if err := clearOutputs(groupPath, ValuesDiff); err != nil {
+		return err
+	}
+	_, err := run(newCommand(RearmCliApp, "devops", "replacetags").
+		opt("--infile", groupPath+WorkValues).
+		opt("--outfile", groupPath+ValuesDiff).
+		words("--fordiff=true", "--resolveprops=true").
+		opt("--namespace", namespace).
+		build())
 	return err
 }
 
 func ReplaceTagsForInstall(groupPath string, namespace string) error {
-	replaceTagsCmd := RearmCliApp + " devops replacetags --infile " + groupPath + WorkValues + " --outfile " + groupPath + InstallValues + " --resolveprops=true --namespace " + namespace
-	sugar.Info("Replacing tags for install, command: ", replaceTagsCmd)
-	stdout, stderr, err := shellout(replaceTagsCmd)
+	if err := clearOutputs(groupPath, InstallValues); err != nil {
+		return NewPhaseError(PhaseTagReplace, err, "", "")
+	}
+	replaceTagsCmd := newCommand(RearmCliApp, "devops", "replacetags").
+		opt("--infile", groupPath+WorkValues).
+		opt("--outfile", groupPath+InstallValues).
+		words("--resolveprops=true").
+		opt("--namespace", namespace).
+		build()
+	sugar.Info("Replacing tags for install, command: ", replaceTagsCmd.display())
+	res, err := run(replaceTagsCmd)
+	stdout, stderr := res.Stdout, res.Stderr
 	if err != nil {
 		sugar.Error("Failed to replace tags: ", err)
-		sugar.Error("stdout: ", stdout)
+		sugar.Error("stdout: ", shown(stdout))
 		sugar.Error("stderr: ", stderr)
 		return NewPhaseError(PhaseTagReplace, err, stdout, stderr)
 	}
-	sugar.Info("✅ Tags replaced successfully, install-values.yaml created")
+	sugar.Info("Tags replaced successfully, install-values.yaml created")
 	return nil
 }
 
 func IsValuesDiff(groupPath string) bool {
 	isDiff := false
-	prevVal, err := os.ReadFile(groupPath + ValuesDiffPrev)
-	if err != nil && os.IsNotExist(err) {
+	d, err := openDeployment(groupPath)
+	if err != nil {
+		sugar.Error(err)
+		return true
+	}
+	defer d.Close()
+	prevVal, err := d.readFile(ValuesDiffPrev, maxValuesFileBytes)
+	if err != nil && errors.Is(err, os.ErrNotExist) {
 		isDiff = true
 	} else if err != nil {
 		sugar.Error(err)
 	}
 
 	if !isDiff {
-		newVal, err := os.ReadFile(groupPath + ValuesDiff)
+		newVal, err := d.readFile(ValuesDiff, maxValuesFileBytes)
 		if err != nil {
 			sugar.Error(err)
 		}
@@ -378,66 +508,237 @@ func IsValuesDiff(groupPath string) bool {
 }
 
 func IsFirstHelmInstallDone(rd *RearmDeployment) bool {
-	isFirstInstallDone := false
 	helmChartName := GetChartNameFromDeployment(rd)
-	helmListOut, _, _ := shellout(HelmApp + " list -f \"^" + helmChartName + "$\" -n " + rd.Namespace + " | wc -l")
-	helmListOut = strings.Replace(helmListOut, "\n", "", -1)
-	helmListOutInt, err := strconv.Atoi(helmListOut)
-	if err != nil {
-		sugar.Error(err)
-	} else if helmListOutInt > 1 {
-		isFirstInstallDone = true
-	}
-	return isFirstInstallDone
+	res, _ := run(newCommand(HelmApp, "list").
+		opt("--filter", "^"+regexp.QuoteMeta(helmChartName)+"$").
+		opt("--namespace", rd.Namespace.String()).
+		quiet().
+		build())
+	// The listing has a header line; a second line is the release.
+	return countLines(res.Stdout) > 1
 }
 
 func SetHelmChartAppVersion(groupPath string, rd *RearmDeployment) error {
 	var err error
-	if len(rd.AppVersion) > 0 {
+	if len(rd.AppVersion.String()) > 0 {
 		helmChartName := GetChartNameFromDeployment(rd)
-		_, _, err = shellout("sed -i \"s/^appVersion:.*$/appVersion: " + rd.AppVersion + "/\" " + groupPath + helmChartName + "/Chart.yaml")
+		var d *deploymentDir
+		d, err = openDeployment(groupPath)
+		if err == nil {
+			defer d.Close()
+			err = setChartAppVersion(d, helmChartName+"/Chart.yaml", rd.AppVersion.String())
+		}
+		if err != nil {
+			sugar.Error("Failed to set the chart's appVersion: ", err)
+		}
 	}
 	return err
 }
 
 func InstallHelmChart(groupPath string, rd *RearmDeployment) error {
+	if strictImages == strictOn {
+		return installHelmChartStrict(groupPath, rd)
+	}
 	helmChartName := GetChartNameFromDeployment(rd)
-	sugar.Info("Installing chart ", helmChartName, " for namespace ", rd.Namespace)
-	CreateNamespaceIfMissing(rd.Namespace)
-	helmCmd := HelmApp + " upgrade --install " + HelmForceConflictsFlag() + helmChartName + " -n " + rd.Namespace + " -f " + groupPath + InstallValues + " " + groupPath + helmChartName
-	sugar.Info("Helm install command: ", helmCmd)
+	sugar.Info("Installing chart ", helmChartName, " for namespace ", rd.Namespace.String())
+	CreateNamespaceIfMissing(rd.Namespace.String())
+	helmCmd := newCommand(HelmApp, "upgrade", "--install").
+		words(helmForceConflictsArgs()...).
+		opt("--namespace", rd.Namespace.String()).
+		opt("--values", groupPath+InstallValues).
+		values(helmChartName, groupPath+helmChartName).
+		build()
+	sugar.Info("Helm install command: ", helmCmd.display())
 	sugar.Info("Using values file: ", groupPath+InstallValues)
-	stdout, stderr, err := dryRunShellout(helmCmd)
+	res, err := runMutating(helmCmd)
+	stdout, stderr := res.Stdout, res.Stderr
 	if err == nil {
-		sugar.Info("Successfully deployed chart ", helmChartName, " version ", rd.ArtVersion, " to namespace ", rd.Namespace)
+		sugar.Info("Successfully deployed chart ", helmChartName, " version ", rd.ArtVersion.String(), " to namespace ", rd.Namespace.String())
 		return nil
 	}
 	sugar.Error("Failed to install chart: ", err)
-	sugar.Error("stdout: ", stdout)
+	sugar.Error("stdout: ", shown(stdout))
 	sugar.Error("stderr: ", stderr)
 	return NewPhaseError(PhaseHelmInstall, err, stdout, stderr)
 }
 
+// installHelmChartStrict is the install step in strict image mode. For the
+// agent's own release it first refuses a chart without the value
+// strictImages and otherwise keeps the value true with one --set. Then: a
+// fresh directory for the result, the files of crds/ checked, the namespace,
+// and the install command with the check as Helm's post-renderer, whose
+// result file and exit decide the verdict (README, Strict image mode). Under
+// DRY_RUN the install command is logged and nothing is checked.
+func installHelmChartStrict(groupPath string, rd *RearmDeployment) error {
+	helmChartName := GetChartNameFromDeployment(rd)
+	ns := rd.Namespace.String()
+	own := isOwnRelease(ns, helmChartName)
+	if own && !chartDeclaresStrictImages(groupPath, helmChartName) {
+		sugar.Warnw("own chart has no strictImages value, install refused",
+			"deployment", rd.Name.String(),
+			"namespace", ns)
+		return &CheckError{Kind: OwnChartWithoutMode}
+	}
+	dir, err := makeCheckDir()
+	if err != nil {
+		sugar.Errorw("the directory of the image check could not be made", "error", err)
+		return notRun("", "")
+	}
+	defer removeCheckDir(dir)
+	if hubURI == "" {
+		sugar.Error("strict image mode needs REARM_URI; the image check cannot run")
+		return notRun("", "")
+	}
+	resultPath := dir + "/" + checkResultFile
+	b := newCommand(HelmApp, "upgrade", "--install").
+		words(helmForceConflictsArgs()...).
+		opt("--namespace", ns).
+		opt("--values", groupPath+InstallValues)
+	if own {
+		b = b.opt("--set", "strictImages=true")
+		sugar.Info("strict image mode is kept on for the own release")
+	}
+	helmCmd := b.opt("--post-renderer", checkPlugin).
+		opt("--post-renderer-args", "--namespace="+ns).
+		opt("--post-renderer-args", "--resultfile="+resultPath).
+		opt("--post-renderer-args", "--uri="+hubURI).
+		secretEnv("REARM_APIKEYID", hubKeyID).
+		secretEnv("REARM_APIKEY", hubKey).
+		values(helmChartName, groupPath+helmChartName).
+		build()
+	if DryRun {
+		if _, err := runMutating(helmCmd); err != nil {
+			return notRun("", "")
+		}
+		return nil
+	}
+	if err := checkChartCrds(groupPath, helmChartName, ns); err != nil {
+		if err.Kind == CheckRefused {
+			logRefusal(rd, err)
+		}
+		return err
+	}
+	CreateNamespaceIfMissing(ns)
+	sugar.Info("Installing chart ", helmChartName, " for namespace ", ns, " in strict image mode")
+	sugar.Info("Helm install command: ", helmCmd.display())
+	res, helmErr := runMutating(helmCmd)
+	result, ok := readCheckResult(resultPath)
+	verdict := judge(result, ok)
+	switch {
+	case helmErr == nil && verdict == resultPass:
+		logPass(rd, result)
+		sugar.Info("Successfully deployed chart ", helmChartName, " version ", rd.ArtVersion.String(), " to namespace ", ns)
+		return nil
+	case helmErr == nil:
+		sugar.Errorw("Helm ended with success without a passed image check; the release is installed and NOT checked",
+			"deployment", rd.Name.String(),
+			"namespace", ns)
+		return &CheckError{Kind: InstalledUnchecked}
+	case verdict == resultPass:
+		sugar.Error("Failed to install chart: ", helmErr)
+		return NewPhaseError(PhaseHelmInstall, helmErr, res.Stdout, res.Stderr)
+	case verdict == resultRefusal:
+		refused := &CheckError{Kind: CheckRefused, checked: checkedManifests, result: result}
+		logRefusal(rd, refused)
+		return refused
+	}
+	sugar.Errorw("the image check gave no verdict; nothing was installed",
+		"deployment", rd.Name.String(),
+		"namespace", ns)
+	return notRun(res.Stdout, res.Stderr)
+}
+
+// checkChartCrds checks the files of the chart's crds/ directory, which Helm
+// creates before it renders and without the post-renderer: helm show crds
+// prints them, and the plain form of the check reads that text. No file, or
+// only blanks: nothing to check. A pass is exit status 0 with a passing
+// result; exit status 3 with a refusing result is a refusal; anything else is
+// CHECK_NOT_RUN.
+func checkChartCrds(groupPath string, chartName string, ns string) *CheckError {
+	crds, err := run(newCommand(HelmApp, "show", "crds").plain(groupPath + chartName).build())
+	if err != nil {
+		return notRun(crds.Stdout, crds.Stderr)
+	}
+	if strings.TrimSpace(crds.Stdout) == "" {
+		return nil
+	}
+	res, err := run(newCommand(RearmCliApp, "devops", "checkimages").
+		words("--rendered=-", "--format=json").
+		opt("--namespace", ns).
+		input([]byte(crds.Stdout)).
+		build())
+	result, ok := parseCheckResult([]byte(res.Stdout))
+	verdict := judge(result, ok)
+	switch {
+	case err == nil && verdict == resultPass:
+		return nil
+	case err != nil && res.ExitCode == 3 && verdict == resultRefusal:
+		return &CheckError{Kind: CheckRefused, checked: checkedCrds, result: result}
+	}
+	return notRun("", res.Stderr)
+}
+
+// deployedRecord is recorded-deployed-data.json, with today's field names, so
+// a record written by an earlier version of the agent is read by this one and
+// the other way round.
+type deployedRecord struct {
+	Name            string
+	Namespace       string
+	Product         string
+	ArtUri          string
+	ArtVersion      string
+	ArtHash         cdx.Hash
+	ConfigFile      string
+	AppVersion      string
+	IntegrationType string
+}
+
+// maxRecordBytes is the largest record the cleanup reads.
+const maxRecordBytes = 64 * 1024
+
+func recordOf(rd *RearmDeployment) deployedRecord {
+	return deployedRecord{
+		Name:            rd.Name.String(),
+		Namespace:       rd.Namespace.String(),
+		Product:         rd.Product.String(),
+		ArtUri:          rd.ArtUri.String(),
+		ArtVersion:      rd.ArtVersion.String(),
+		ArtHash:         cdx.Hash{Algorithm: cdx.HashAlgorithm(rd.ArtHash.exportSpelling()), Value: rd.ArtHash.Hex()},
+		ConfigFile:      rd.ConfigFile.String(),
+		AppVersion:      rd.AppVersion.String(),
+		IntegrationType: string(rd.IntegrationType),
+	}
+}
+
 func RecordDeployedData(groupPath string, rd *RearmDeployment) {
-	rdJson, err := json.Marshal(rd)
+	rdJson, err := json.Marshal(recordOf(rd))
 	if err != nil {
 		sugar.Error(err)
 	}
-	rdFile, err := os.Create(groupPath + RecordedDeloyedData)
+	d, err := openDeployment(groupPath)
 	if err != nil {
 		sugar.Error(err)
+		return
 	}
-	rdFile.Write(rdJson)
-	rdFile.Close()
+	defer d.Close()
+	if err := d.writeFile(RecordedDeloyedData, rdJson, 0644); err != nil {
+		sugar.Error(err)
+	}
 }
 
-func RecordHelmChartVersion(groupPath string, rd *RearmDeployment) {
-	shellout("echo " + rd.ArtVersion + " > " + groupPath + LastVersionFile)
-}
-
+// GetLastHelmVersion is the version in last_version. A content that does not
+// pass VERSION reads as none, which makes the agent download the chart again.
 func GetLastHelmVersion(groupPath string) string {
-	lastVerOut, _, _ := shellout("cat " + groupPath + LastVersionFile + " || echo -n 'none'")
+	d, err := openDeployment(groupPath)
+	if err != nil {
+		return noLastVersion
+	}
+	defer d.Close()
+	lastVerOut := readLastVersion(d)
 	lastVerOut = strings.Replace(lastVerOut, "\n", "", -1)
+	if _, err := parseVersion(lastVerOut); err != nil {
+		return noLastVersion
+	}
 	return lastVerOut
 }
 
@@ -462,97 +763,181 @@ func StreamHelmChartMetadataToHub(ppn *PathsPerNamespace) {
 		images = " " // required otherwise cli looks for images in file
 	}
 
-	sendMetaCmd := RearmCliApp + " devops instdata --images \"" + images + "\" --namespace " + ppn.Namespace + " --sender helmsender" + ppn.Namespace
-	sugar.Info(sendMetaCmd)
-	_, _, err := shellout(RearmCliApp + " devops instdata --images \"" + images + "\" --namespace " + ppn.Namespace + " --sender helmsender" + ppn.Namespace)
-	if err == nil {
-		recordStreamedHelmData(ppn, images)
+	sendMetaCmd := newCommand(RearmCliApp, "devops", "instdata").
+		opt("--images", images).
+		opt("--namespace", ppn.Namespace).
+		opt("--sender", "helmsender"+ppn.Namespace).
+		build()
+	sugar.Info(sendMetaCmd.display())
+	runMutating(sendMetaCmd)
+	if !DryRun {
+		waitBeforeRetry(1 * time.Second)
 	}
-	time.Sleep(1 * time.Second)
 }
 
 func getHelmChartDigest(groupPath string) string {
-	digest, _, _ := shellout("sha256sum " + groupPath + "*.tgz | cut -f 1 -d ' '")
-	digest = strings.ReplaceAll(digest, "\n", "")
-	return "sha256:" + digest
-}
-
-func recordStreamedHelmData(ppn *PathsPerNamespace, images string) {
-	var nsImages NamespaceImages
-	nsImages.Namespace = ppn.Namespace
-	nsImages.Images = images
-
-	nsiJson, err := json.Marshal(nsImages)
-	if err != nil {
-		sugar.Error(err)
-	}
-	nsiFile, err := os.Create("workspace/" + ppn.Namespace + WatcherHelmDataSuffix)
-	if err != nil {
-		sugar.Error(err)
-	}
-	nsiFile.Write(nsiJson)
-	nsiFile.Close()
+	return "sha256:" + chartDigests(groupPath)
 }
 
 func GetChartNameFromDeployment(rd *RearmDeployment) string {
-	helmChartSplit := strings.Split(rd.ArtUri, "/")
-	return helmChartSplit[len(helmChartSplit)-1]
+	return rd.ArtUri.Part().String()
 }
 
 func CreateNamespaceIfMissing(namespace string) {
-	nsListOut, _, _ := shellout(KubectlApp + " get ns " + namespace + " | wc -l")
-	nsListOut = strings.Replace(nsListOut, "\n", "", -1)
-	nsListOutInt, err := strconv.Atoi(nsListOut)
-	if err != nil {
-		sugar.Error(err)
-	} else if nsListOutInt < 2 {
-		dryRunShellout(KubectlApp + " create ns " + namespace)
+	res, _ := run(newCommand(KubectlApp, "get", "ns").values(namespace).quiet().build())
+	// The listing has a header line; a second line is the namespace.
+	if countLines(res.Stdout) < 2 {
+		// No "--" here: kubectl create reads the position of the dash itself
+		// and refuses a name behind it. plain() refuses a leading dash instead.
+		runMutating(newCommand(KubectlApp, "create", "ns").plain(namespace).build())
 	}
 }
 
-func DeleteObsoleteDeployment(groupPath string) {
+// DeleteObsoleteDeployment removes a deployment that left the plan, in this
+// order: its Helm release (or Argo Application), its repository objects and
+// its directory. The name passed DIRECTORY_NAME. The release or Application is
+// removed only on a record that passes the rule RECORD (its name is the
+// directory's, its namespace is the one in that name and the last part of its
+// chart address passes CHART_PART); a refused record uninstalls and deletes
+// nothing, keeps the directory and is reported on every pass. Without a record
+// no workload is removed, but the repository objects and the directory are.
+// Without Argo CD the release is kept when another owner in owners runs it.
+// The directory goes last and only when every step before it worked; the
+// first failed step is reported and the next pass tries again.
+func DeleteObsoleteDeployment(name DeploymentName, owners ReleaseOwners) error {
+	groupPath := name.Dir()
 	recordedDataPath := groupPath + RecordedDeloyedData
 
-	// Check if recorded deployment data file exists
-	if _, err := os.Stat(recordedDataPath); os.IsNotExist(err) {
-		sugar.Warnw("Recorded deployment data not found for obsolete deployment, skipping cleanup",
-			"path", recordedDataPath)
-		// Still remove the directory to clean up
-		os.RemoveAll(groupPath)
-		return
+	// The record: absent skips the workload, refused ends the cleanup.
+	d, err := openDeployment(groupPath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// Not a real directory (a link, say): nothing is uninstalled and
+		// nothing is followed; the entry is left for a person.
+		sugar.Warnw("obsolete deployment directory is not usable", "key", escapeText(name.String()))
+		return nil
 	}
-
-	recordedData, err := os.ReadFile(recordedDataPath)
-	if err != nil {
-		sugar.Error(err)
-	} else {
-		var rd RearmDeployment
-		json.Unmarshal(recordedData, &rd)
-		helmChartName := GetChartNameFromDeployment(&rd)
-		if !argoInfo.IsArgoEnabled {
-			sugar.Info("Uninstalling chart ", helmChartName, " from namespace ", rd.Namespace)
-			dryRunShellout(HelmApp + " uninstall " + helmChartName + " -n " + rd.Namespace)
-		} else {
-			sugar.Info("Uninstalling argo application for release", rd.Name, " from namespace ", rd.Namespace)
-			dryRunShellout(KubectlApp + " delete application -l 'reliza.io/type=cdresource' -l 'reliza.io/name=" + rd.Name + "' -n " + SecretsNamespace)
+	hasRecord := false
+	var chart ChartPart
+	recordOK := false
+	if err == nil {
+		hasRecord = d.exists(RecordedDeloyedData)
+		if hasRecord {
+			chart, recordOK = checkedRecord(d, name)
 		}
-
-		dryRunShellout(KubectlApp + " delete sealedsecret -l 'reliza.io/type=cdresource' -l 'reliza.io/name=" + rd.Name + "' -n " + SecretsNamespace)
-		dryRunShellout(KubectlApp + " delete sealedsecret -l 'reliza.io/type=cdresource' -l 'reliza.io/name=ecr-" + rd.Name + "' -n " + SecretsNamespace)
-		dryRunShellout(KubectlApp + " delete secret -l 'reliza.io/type=cdresource' -l 'reliza.io/name=" + rd.Name + "' -n " + SecretsNamespace)
-		os.RemoveAll(groupPath)
+		d.Close()
 	}
+	if !hasRecord {
+		sugar.Warnw("Recorded deployment data not found for obsolete deployment, no release or Application is removed",
+			"path", recordedDataPath)
+	} else {
+		if !recordOK {
+			sugar.Warnw("record refused", "key", escapeText(name.String()))
+			RecordRefusal(name.String(), name.Namespace().String(), PhaseHelmUninstall, []Rule{RuleRecord})
+			return nil
+		}
+		if !argoInfo.IsArgoEnabled {
+			if owner, kept := owners.otherThan(name, name.Namespace().String(), chart); kept {
+				sugar.Infow(releaseKept,
+					"directory", escapeText(name.String()),
+					"owner", escapeText(owner),
+					"namespace", name.Namespace().String(),
+					"chart", chart.String())
+			} else {
+				sugar.Info("Uninstalling chart ", chart.String(), " from namespace ", name.Namespace().String())
+				res, err := runMutating(newCommand(HelmApp, "uninstall").
+					opt("--namespace", name.Namespace().String()).
+					words("--ignore-not-found").
+					values(chart.String()).
+					build())
+				if err != nil {
+					return cleanupFailed(name, err, res)
+				}
+			}
+		} else {
+			sugar.Info("Uninstalling argo application for release", name.String(), " from namespace ", name.Namespace().String())
+			if res, err := deleteCdResources("application", name.String()); err != nil {
+				return cleanupFailed(name, err, res)
+			}
+		}
+	}
+
+	// The repository objects, with or without a record. The ECR name is
+	// skipped when it cannot be a label value: the agent made no such object.
+	if res, err := deleteCdResources("sealedsecret", name.String()); err != nil {
+		return cleanupFailed(name, err, res)
+	}
+	if ecrName, err := name.EcrSecretName(); err == nil {
+		if res, err := deleteCdResources("sealedsecret", ecrName); err != nil {
+			return cleanupFailed(name, err, res)
+		}
+	}
+	if res, err := deleteCdResources("secret", name.String()); err != nil {
+		return cleanupFailed(name, err, res)
+	}
+	if DryRun {
+		sugar.Infow("DRY_RUN: would remove the directory", "directory", escapeText(name.String()))
+		return nil
+	}
+	RemoveDeploymentDirectory(groupPath)
+	return nil
+}
+
+// cleanupFailed reports the failed step of the cleanup of one directory, in
+// the phase HELM_UNINSTALL, and gives the error. The directory stays.
+func cleanupFailed(name DeploymentName, err error, res runResult) error {
+	failure := NewPhaseError(PhaseHelmUninstall, err, res.Stdout, res.Stderr)
+	sugar.Errorw("Cleanup of an obsolete deployment failed, its directory is kept and the next pass tries again",
+		"directory", escapeText(name.String()))
+	RecordDeployFailure(EscapedName(name), asWrittenText(name.Namespace().String(), maxReportNameBytes), PhaseHelmUninstall, failure)
+	return failure
+}
+
+// checkedRecord reads the record of a deployment directory and checks the
+// three fields the cleanup uses (rule RECORD). It gives the chart part to
+// uninstall, or false for a refused record: larger than 64 KiB, not JSON, or
+// failing one of the checks.
+func checkedRecord(d *deploymentDir, name DeploymentName) (ChartPart, bool) {
+	var none ChartPart
+	data, err := d.readFile(RecordedDeloyedData, maxRecordBytes)
+	if err != nil {
+		var notRegular *notRegularError
+		directory := errors.As(err, &notRegular) && notRegular.isDirectory()
+		if !errors.Is(err, errTooLarge) && !directory {
+			sugar.Error("Failed to read the record of an obsolete deployment: ", err)
+		}
+		return none, false
+	}
+	var rec deployedRecord
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return none, false
+	}
+	if rec.Name != name.String() {
+		return none, false
+	}
+	if ns, err := ParseNamespace(rec.Namespace); err != nil || ns != name.Namespace() {
+		return none, false
+	}
+	chart, err := parseChartPart(lastPart(rec.ArtUri), isStandalone())
+	if err != nil {
+		return none, false
+	}
+	return chart, true
+}
+
+// deleteCdResources deletes the agent's objects of one kind that carry both of
+// the agent's labels, the second with this value. One selector holds both
+// requirements, so kubectl uses both. Objects that are gone are no failure.
+func deleteCdResources(kind word, labelValue string) (runResult, error) {
+	return runMutating(newCommand(KubectlApp, "delete", kind).
+		opt("--selector", "reliza.io/type=cdresource,reliza.io/name="+labelValue).
+		opt("--namespace", SecretsNamespace).
+		build())
 }
 
 type PathsPerNamespace struct {
 	Namespace string
 	Paths     []string
 	isEmpty   bool
-}
-
-type NamespaceImages struct {
-	Namespace string
-	Images    string
 }
 
 type SecretPropsCliResponse struct {

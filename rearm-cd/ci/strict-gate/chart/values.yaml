@@ -1,0 +1,6 @@
+# Image of the pre-install and pre-upgrade hook Job.
+hookImage: "example/gate-hook@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+# When true, templates/broken.yaml fails the render.
+broken: false
+# Printed by templates/strict.yaml (T-5251); the chart has no other use for it.
+strictImages: false

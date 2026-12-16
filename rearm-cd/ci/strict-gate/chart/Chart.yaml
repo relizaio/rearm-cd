@@ -1,0 +1,5 @@
+apiVersion: v2
+name: gate
+description: Fixture chart of the strict image gate (ci/strict-gate/strict-gate.sh); never installed.
+type: application
+version: 0.1.0

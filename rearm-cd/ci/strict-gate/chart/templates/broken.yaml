@@ -1,0 +1,3 @@
+{{- if .Values.broken }}
+{{- fail "the value broken is true" }}
+{{- end }}

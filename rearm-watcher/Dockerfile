@@ -9,6 +9,8 @@ RUN sha256sum -c tools.${TARGETARCH}.sha256
 RUN unzip rearm-26.11.10-linux-${TARGETARCH}.zip
 RUN go version -m rearm | head -n 1
 RUN apk add --no-cache openssl && sh ci/trust-gate/selftest.sh
+# Lint of the script and its tests (not shipped); the tests themselves run in the stage script-test.
+RUN apk add --no-cache shellcheck && shellcheck --shell=bash --severity=warning entrypoint.sh tests/run.sh tests/stubs/* tests/stubs-run/*
 
 FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS runtime-base
 # Upgrade every package: alpine:3.24.4 still ships zlib 1.3.2-r1 (CVE-2026-4738) and libssl3/libcrypto3
@@ -67,5 +69,14 @@ RUN apk add --no-cache curl openssl
 COPY ci/trust-gate/ /gate/
 RUN sh /gate/trust-gate.sh && echo "trust-gate ok $(date -u +%FT%TZ)" > /gate/ok
 
+# Script tests: tests/run.sh runs the cases of the watcher's script with the
+# bash, jq and busybox this image ships, as the user the pod runs as, with
+# stand-ins for kubectl and the rearm CLI. The release stage copies the marker,
+# which is what makes BuildKit build this stage, so a failing case fails the build.
+FROM release-stage AS script-test
+COPY --chown=apprunner:apprunner tests/ /tests/
+RUN bash /tests/run.sh && echo "script-test ok $(date -u +%FT%TZ)" > /tmp/script-test-ok
+
 FROM release-stage AS release
 COPY --from=trust-gate /gate/ok /trust-gate-ok
+COPY --from=script-test /tmp/script-test-ok /script-test-ok

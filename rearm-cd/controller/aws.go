@@ -18,27 +18,27 @@ package controller
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/credentials"
 	ecr "github.com/aws/aws-sdk-go-v2/service/ecr"
 	"github.com/relizaio/rearm-cd/cli"
 )
 
-func getRegionFromPaUrl(pa *cli.ComponentAuth) string {
-	urlParts := strings.Split(pa.Url, ".")
-	return urlParts[3]
-}
-
-func getEcrToken(pa *cli.ComponentAuth) string {
-	region := getRegionFromPaUrl(pa)
+// getEcrToken asks AWS for a registry token with the ECR key pair, in the
+// region the caller computed from the entry's chart address. The key pair
+// reaches the AWS library through cli.AWSCredentials only. The token is a
+// Secret from the moment the answer is decoded. An error of the library is
+// returned, and the caller makes it a failure of the entry: it never stops
+// the agent.
+func getEcrToken(region string, keyID string, key cli.Secret) (cli.Secret, error) {
+	var none cli.Secret
 	cfg, err := config.LoadDefaultConfig(context.TODO(),
 		config.WithRegion(region),
-		config.WithCredentialsProvider(
-			credentials.NewStaticCredentialsProvider(pa.Login, pa.Password, "")))
+		config.WithCredentialsProvider(cli.AWSCredentials(keyID, key)))
 	if err != nil {
-		sugar.Error(err)
+		return none, err
 	}
 
 	client := ecr.NewFromConfig(cfg)
@@ -46,16 +46,23 @@ func getEcrToken(pa *cli.ComponentAuth) string {
 
 	auth, err := client.GetAuthorizationToken(context.TODO(), &authParams)
 	if err != nil {
-		sugar.Error(err)
+		return none, err
 	}
+	return tokenFromAnswer(auth)
+}
 
+// tokenFromAnswer decodes the token of AWS's answer: an answer without an
+// entry, an entry without a token and a token that is not base64 are errors,
+// and no text of the answer is in them.
+func tokenFromAnswer(answer *ecr.GetAuthorizationTokenOutput) (cli.Secret, error) {
+	var none cli.Secret
+	if answer == nil || len(answer.AuthorizationData) == 0 || answer.AuthorizationData[0].AuthorizationToken == nil {
+		return none, errors.New("the answer of AWS holds no authorization token")
+	}
 	// token is in form AWS:token, all base64-d
-	authToken := *auth.AuthorizationData[0].AuthorizationToken
-
-	decodedAuthToken, err := base64.StdEncoding.DecodeString(authToken)
+	decodedAuthToken, err := base64.StdEncoding.DecodeString(*answer.AuthorizationData[0].AuthorizationToken)
 	if err != nil {
-		sugar.Error(err)
+		return none, errors.New("the authorization token of AWS is not base64")
 	}
-
-	return strings.Replace(string(decodedAuthToken), "AWS:", "", -1)
+	return cli.NewSecret(strings.Replace(string(decodedAuthToken), "AWS:", "", -1)), nil
 }

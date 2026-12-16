@@ -3,8 +3,28 @@ imagePullPolicy: IfNotPresent
 images:
   rearmcdImage: registry.relizahub.com/library/rearm-cd-app:26.10.5@sha256:018f292320c30bbb6011e6e074bb154a2feb35f0d3f080034c218cd637540e14
 
+# enableWatcher: false installs no watcher. A watcher this agent installed
+# earlier, and has a record of on its workspace volume, is uninstalled once:
+# the Helm release rearm-watcher in the agent's namespace. Without that record
+# the agent removes nothing and, when a watcher is there, logs one warning per
+# start (README, The watcher: removing it by hand). The Secret rearm-watcher is
+# left in place.
 enableWatcher: true
+# adoptObjects: what a SealedSecret, Secret or Argo CD Application that is
+# there without a record of ReARM CD needs to be taken over (README, Objects
+# ReARM CD owns). KNOWN (the default): the labels of ReARM CD, no other agent's
+# annotation, and a chart of that deployment downloaded before by this
+# workspace. LABELLED: the labels and no other agent's annotation only; set it
+# for one start after a lost or new volume, check the lines "object adopted",
+# and set it back to KNOWN.
+adoptObjects: KNOWN
+# The watcher's chart is pulled at watcherHelmVersion and installed only when
+# its archive matches watcherHelmDigest: "sha256:" and what sha256sum prints
+# for that version's .tgz. The two move together; if you set
+# watcherHelmVersion yourself, set watcherHelmDigest as well, or the watcher
+# keeps running, is not upgraded, and the log says "chart refused" for watcher.
 watcherHelmVersion: "0.1.25"
+watcherHelmDigest: "sha256:b456b2fd236cdf0aa0be592922cbf9daee2752f91b2d9a220c9dbc6e92521c8f"
 watcherHelmChart: "oci://registry.relizahub.com/library/rearm-watcher"
 # Adds --server-side=true --force-conflicts to helm upgrades issued by ReARM CD.
 #
@@ -24,6 +44,34 @@ watcherHelmChart: "oci://registry.relizahub.com/library/rearm-watcher"
 # back off.
 helmForceConflicts: false
 
+# Strict image mode. Off by default. The check works in mode STANDALONE.
+#
+# In an Argo CD mode (EXISTING_ARGO, NEW_ARGO) the check is not available:
+# while this value is true no Application is written, so no deployment is
+# installed or updated, and each one is shown as failed in ReARM. Leave the
+# value false in an Argo CD mode.
+#
+# When true, ReARM CD installs a deployment only if every container image in
+# the manifests Helm is about to apply is registered on ReARM for this
+# instance and namespace and is written with that digest
+# (name@sha256:... or name:tag@sha256:...). Otherwise nothing is installed
+# for that deployment, the failure is shown on the instance in ReARM with the
+# images that failed, and the install is tried again on every pass.
+#
+# Before turning it on, read "Strict image mode" in the README: third-party
+# images must be registered on ReARM, and a chart that cannot write a digest
+# into its image fields is refused.
+#
+# When ReARM upgrades this agent, the values of that install come from ReARM
+# (this chart's defaults and the CUSTOM_VALUES that ReARM holds for the
+# agent), not from the values given to helm by hand. While the mode is on the
+# agent keeps this value true in its own install, whatever ReARM's values
+# say, and it does not install a ReARM CD chart that has no such value. So
+# setting it to false on ReARM does not turn the mode off: run helm upgrade
+# by hand on the cluster for that. The agent's other values are not guarded
+# in this way. See "Strict image mode" in the README.
+strictImages: false
+
 backup:
   enabled: false
   schedule: "0 2 * * *" # cron schedule for backup, default is 2 AM daily
@@ -37,8 +85,9 @@ rbac:
   # Override the service account name. When empty, defaults to <namespace>-<release>-rearm-cd.
   # Set this to a pre-existing service account name when createServiceAccount is false.
   serviceAccountName: ""
-  # To restrict ReARM CD to specific namespaces instead of cluster-wide access,
-  # list them here. When set, namespace-scoped Roles and RoleBindings are created
+  # Recommended wherever its limits fit (README, "RBAC Configuration"): to restrict
+  # ReARM CD to specific namespaces instead of cluster-wide access, list them here.
+  # When set, namespace-scoped Roles and RoleBindings are created
   # instead of ClusterRole/ClusterRoleBinding.
   # IMPORTANT: When using namespace-scoped RBAC, you MUST include the namespace where
   # ReARM CD itself runs (the release namespace) in this list for normal operations.
@@ -56,4 +105,11 @@ create_secret_in_chart: none # regular, none
 rearmUri: https://demo.rearmhq.com
 rearmApiId: placeholder # instance api id
 rearmApiKey: placeholder # instance api key
-argoHelmVersion: 6.6.0
+# The version of Argo CD's chart that NEW_ARGO installs. Write it in quotes
+# ("7.10", not 7.10): unquoted, YAML reads a version such as 7.10 as the number 7.1.
+argoHelmVersion: "6.6.0"
+# The namespace Argo CD runs in, for the modes EXISTING_ARGO and NEW_ARGO. Set it.
+# Empty: EXISTING_ARGO uses the one namespace that holds a ConfigMap argocd-cm (and
+# logs a warning); NEW_ARGO uses argocd, where it installs Argo CD. See the README,
+# "Argo CD modes".
+argoNamespace: ""

@@ -1,0 +1,4 @@
+#!/bin/bash
+# Stand-in for sleep, put first on PATH only by the case that runs the script as
+# a program: it ends the process that started it, which stops the loop.
+kill -TERM "$PPID"

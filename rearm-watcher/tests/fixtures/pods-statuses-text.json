@@ -1,0 +1,1 @@
+{"items":[{"metadata":{"namespace":"ns-a","name":"web-1","labels":{"app":"web-1"},"annotations":{"note":"fixture"}},"status":{"containerStatuses":"main"}}]}

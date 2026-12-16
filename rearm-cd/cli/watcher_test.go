@@ -111,12 +111,12 @@ func TestParseWatcherNamespacesFromJson_NoNamespaceEnv(t *testing.T) {
 	}
 }
 
+// The namespaces are sorted and joined with a plain comma, with no backslash.
 func TestWatcherNamespaceAggregation(t *testing.T) {
-	namespacesForWathcer := make(map[string]bool)
-	namespacesForWathcer["default"] = true
-	namespacesForWathcer["myns1"] = true
-	nsForWatcherStr := constructNamespaceStringFromMap(&namespacesForWathcer)
-	expectedStr := "default\\,myns1"
+	withClusterNamespaces(t, []string{"default", "myns1"}, nil)
+	list, _ := watcherNamespaces([]string{"myns1", "default"})
+	nsForWatcherStr := joinNamespaces(list)
+	expectedStr := "default,myns1"
 	if expectedStr != nsForWatcherStr {
 		t.Fatalf("actual nsForWatcherStr = %s , expected = %s", nsForWatcherStr, expectedStr)
 	}

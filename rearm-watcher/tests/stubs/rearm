@@ -1,0 +1,25 @@
+#!/bin/bash
+# Stand-in for the rearm CLI in tests/run.sh. Appends a record of its call to
+# $STUB_LOG (program, number of arguments, each argument on a line of its own)
+# and, for each variable named in $STUB_ASK, whether it is set and its value to
+# $STUB_ENV_LOG. Ends with the status in $STUB_FIXTURES/N.rearm-exit for the
+# argument --namespace=N (0 when missing).
+{
+    printf 'program rearm\nargc %s\n' "$#"
+    for a in "$@"; do printf 'arg %s\n' "$a"; done
+} >> "$STUB_LOG"
+for v in ${STUB_ASK-}; do
+    if [ -n "${!v+set}" ]; then
+        printf 'rearm set %s=%s\n' "$v" "${!v}"
+    else
+        printf 'rearm unset %s\n' "$v"
+    fi
+done >> "$STUB_ENV_LOG"
+ns=
+for a in "$@"; do
+    case "$a" in
+        --namespace=*) ns="${a#--namespace=}" ;;
+    esac
+done
+if [ -f "$STUB_FIXTURES/$ns.rearm-exit" ]; then exit "$(cat -- "$STUB_FIXTURES/$ns.rearm-exit")"; fi
+exit 0
