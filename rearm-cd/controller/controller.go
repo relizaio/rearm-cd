@@ -467,6 +467,9 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 
 	if !isError && doInstall {
 		err = cli.InstallApplication(groupPath, rd)
+		// Set before the refusal returns: a refused Application is not
+		// written, so the install stays due (T-4263).
+		outcome = installOutcomeOf(err, cli.IsArgoEnabled())
 		if cli.ReportObjectRefusal(name, namespace, cli.PhaseHelmInstall, err) {
 			// An Application of the name that is not the agent's own: the
 			// entry is refused, which is no error of the pass.
@@ -474,7 +477,6 @@ func processSingleDeployment(rd *cli.RearmDeployment) (bool, error) {
 		}
 		cli.RecordDeployFailure(name, namespace, cli.PhaseHelmInstall, err)
 		isError = (err != nil)
-		outcome = installOutcomeOf(err, cli.IsArgoEnabled())
 	}
 
 	if !isError && doInstall {
