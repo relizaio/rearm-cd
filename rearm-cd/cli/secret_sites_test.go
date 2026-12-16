@@ -140,6 +140,8 @@ func TestWatcherSecretIsAppliedFromTheInputAndNamedInADryRun(t *testing.T) {
 		return runResult{}, nil
 	}
 	buf := logToBuffer(t)
+	// Failures that an earlier test left in the buffer are not this step's.
+	DrainDeployFailures()
 	installWatcherRoutine("a")
 	if len(r.cmds) != 1 || r.cmds[0].Program != KubectlApp {
 		t.Fatalf("a failed read must stop the install: %v", r.cmds)
