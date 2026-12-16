@@ -9,6 +9,8 @@ package cli
 
 import (
 	"encoding/json"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -87,4 +89,45 @@ func TestTheStopWithoutTheSealingControllerCarriesNoStack(t *testing.T) {
 			t.Errorf("line %d (%v) carries a stack: %v", i+1, line["msg"], st)
 		}
 	}
+}
+
+// The lines of a stop at start are the agent's ordinary error lines without
+// the stack and nothing else changed: the same fields of the logger (level,
+// ts, caller, msg), no logger name and no added field, and the caller is the
+// statement that stopped, so that the pod log says where the stop came from.
+func TestTheStopLinesHoldOnlyTheLoggersOwnFields(t *testing.T) {
+	check := func(t *testing.T, line map[string]any, file string, fields ...string) {
+		t.Helper()
+		want := append([]string{"caller", "level", "msg", "ts"}, fields...)
+		sort.Strings(want)
+		got := make([]string, 0, len(line))
+		for key := range line {
+			got = append(got, key)
+		}
+		sort.Strings(got)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("fields of %v: %v, want %v", line["msg"], got, want)
+		}
+		if caller, _ := line["caller"].(string); !strings.HasPrefix(caller, file+":") {
+			t.Errorf("caller of %v: %q, want %s", line["msg"], caller, file)
+		}
+	}
+
+	t.Run("a stop at start", func(t *testing.T) {
+		lines := stopLines(t, func() { StopAtStart("r", "argoNamespace", "gitops") })
+		if len(lines) != 1 {
+			t.Fatalf("lines %v", lines)
+		}
+		check(t, lines[0], "cli/startup.go", "argoNamespace", "reason")
+	})
+	t.Run("without the sealing controller", func(t *testing.T) {
+		lines := stopLines(t, StopWithoutSealingController)
+		if len(lines) != 5 {
+			t.Fatalf("lines %v", lines)
+		}
+		for _, line := range lines[:4] {
+			check(t, line, "cli/helm.go")
+		}
+		check(t, lines[4], "cli/startup.go", "reason")
+	})
 }
