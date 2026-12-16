@@ -61,6 +61,11 @@ var elsewhere = map[string]bool{
 	"cli/watcher.go:writeWatcherValues":       true,
 	"cli/watcher.go:removeWatcherOnce":        true,
 	"cli/watcher.go:uninstallRecordedWatcher": true,
+	// The directory of one strict install and its result file, in the
+	// container's temporary directory (TPF-383).
+	"cli/strict.go:newCheckDir":     true,
+	"cli/strict.go:removeCheckDir":  true,
+	"cli/strict.go:readCheckResult": true,
 }
 
 // elsewhereVariables are the same for a package-level variable that holds a

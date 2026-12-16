@@ -129,11 +129,15 @@ func TestTheModuleReachesFilesOnlyThroughTheHelperAndTheCountedPlaces(t *testing
 		"cli/retired.go:RemoveRetiredFiles":         {"os.ReadDir", "os.Remove"},
 		"cli/sealcert.go:CheckSealingCertificate":   {"os.ReadFile"},
 		"cli/sealcert.go:writeSealedCertCopy":       {"os.Chmod", "os.CreateTemp", "os.Remove", "os.Rename"},
-		"cli/watcher.go:isWatcherConfigUpdated":     {"os.ReadFile"},
-		"cli/watcher.go:recordWatcherConfig":        {"os.Create", "os.MkdirAll"},
-		"cli/watcher.go:removeWatcherOnce":          {"os.Stat"},
-		"cli/watcher.go:uninstallRecordedWatcher":   {"os.Remove"},
-		"cli/watcher.go:writeWatcherValues":         {"os.CreateTemp", "os.MkdirAll", "os.Remove", "os.Rename"},
+		// The directory of one strict install and its result file (TPF-383).
+		"cli/strict.go:newCheckDir":               {"os.MkdirTemp"},
+		"cli/strict.go:readCheckResult":           {"os.Open"},
+		"cli/strict.go:removeCheckDir":            {"os.RemoveAll"},
+		"cli/watcher.go:isWatcherConfigUpdated":   {"os.ReadFile"},
+		"cli/watcher.go:recordWatcherConfig":      {"os.Create", "os.MkdirAll"},
+		"cli/watcher.go:removeWatcherOnce":        {"os.Stat"},
+		"cli/watcher.go:uninstallRecordedWatcher": {"os.Remove"},
+		"cli/watcher.go:writeWatcherValues":       {"os.CreateTemp", "os.MkdirAll", "os.Remove", "os.Rename"},
 	}
 	got, err := fileReferences(moduleSources(t))
 	if err != nil {

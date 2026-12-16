@@ -284,7 +284,7 @@ func TestTheCheckOfTheOtherPackagesFailsOnAPlantedCallInMainAndInANewPackage(t *
 }
 
 // The list of the places that may touch a file beside the helper is one list:
-// it is these ten and one variable, each function is one that exists in its file (a name of a
+// it is these thirteen and one variable, each function is one that exists in its file (a name of a
 // function that was removed would exempt a new one of the same name), and a new
 // entry is a deliberate change of this test.
 func TestTheListOfPlacesBesideTheHelperNamesFunctionsThatExist(t *testing.T) {
@@ -294,6 +294,9 @@ func TestTheListOfPlacesBesideTheHelperNamesFunctionsThatExist(t *testing.T) {
 		"cli/retired.go:RemoveRetiredFiles",
 		"cli/sealcert.go:CheckSealingCertificate",
 		"cli/sealcert.go:writeSealedCertCopy",
+		"cli/strict.go:newCheckDir",
+		"cli/strict.go:readCheckResult",
+		"cli/strict.go:removeCheckDir",
 		"cli/watcher.go:isWatcherConfigUpdated",
 		"cli/watcher.go:recordWatcherConfig",
 		"cli/watcher.go:removeWatcherOnce",

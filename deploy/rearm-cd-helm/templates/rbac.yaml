@@ -4,9 +4,9 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   labels:
-    app.kubernetes.io/name: {{ $saName }}
-    app.kubernetes.io/part-of: {{ $saName }}
-  name: {{ $saName }}
+    app.kubernetes.io/name: {{ $saName | quote }}
+    app.kubernetes.io/part-of: {{ $saName | quote }}
+  name: {{ $saName | quote }}
   namespace: {{ .Release.Namespace }}
 {{- end }}
 
@@ -16,8 +16,8 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   labels:
-    app.kubernetes.io/name: {{ $saName }}
-  name: {{ $saName }}
+    app.kubernetes.io/name: {{ $saName | quote }}
+  name: {{ $saName | quote }}
 rules:
 - apiGroups: ["*"]
   resources: ["*"]
@@ -29,15 +29,15 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ $saName }}
+  name: {{ $saName | quote }}
 subjects:
 - kind: ServiceAccount
-  name: {{ $saName }}
+  name: {{ $saName | quote }}
   namespace: {{ .Release.Namespace }}
   apiGroup: ""
 roleRef:
   kind: ClusterRole
-  name: {{ $saName }}
+  name: {{ $saName | quote }}
   apiGroup: ""
 {{- end }}
 
@@ -49,9 +49,9 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   labels:
-    app.kubernetes.io/name: {{ $saName }}
-  name: {{ $saName }}
-  namespace: {{ . }}
+    app.kubernetes.io/name: {{ $saName | quote }}
+  name: {{ $saName | quote }}
+  namespace: {{ . | quote }}
 rules:
 - apiGroups: ["*"]
   resources: ["*"]
@@ -60,16 +60,16 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ $saName }}
-  namespace: {{ . }}
+  name: {{ $saName | quote }}
+  namespace: {{ . | quote }}
 subjects:
 - kind: ServiceAccount
-  name: {{ $saName }}
-  namespace: {{ $relNamespace }}
+  name: {{ $saName | quote }}
+  namespace: {{ $relNamespace | quote }}
   apiGroup: ""
 roleRef:
   kind: Role
-  name: {{ $saName }}
+  name: {{ $saName | quote }}
   apiGroup: rbac.authorization.k8s.io
 {{- end }}
 {{- end }}

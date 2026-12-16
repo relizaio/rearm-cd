@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"regexp"
 	"strings"
@@ -159,6 +160,13 @@ func RecordDeployFailure(deploymentName string, namespace string, phase string, 
 	if err == nil {
 		return
 	}
+	var checkErr *CheckError
+	if errors.As(err, &checkErr) {
+		// Strict image mode builds its own failure: a fixed message and a
+		// detail made from the bounded result, never classified by patterns.
+		appendFailure(checkErr.failure(deploymentName, namespace))
+		return
+	}
 	detail := ""
 	if pe, ok := err.(*PhaseError); ok {
 		detail = pe.Detail
@@ -188,6 +196,17 @@ func RecordDeployFailure(deploymentName string, namespace string, phase string, 
 	bufferedFails = append(bufferedFails, f)
 	if len(bufferedFails) > maxBufferedFailures {
 		// Drop oldest: the most recent reconcile's picture is the accurate one.
+		bufferedFails = bufferedFails[len(bufferedFails)-maxBufferedFailures:]
+	}
+}
+
+// appendFailure buffers one failure built by its error, dropping the oldest
+// past the bound.
+func appendFailure(f DeployFailure) {
+	failureMu.Lock()
+	defer failureMu.Unlock()
+	bufferedFails = append(bufferedFails, f)
+	if len(bufferedFails) > maxBufferedFailures {
 		bufferedFails = bufferedFails[len(bufferedFails)-maxBufferedFailures:]
 	}
 }
